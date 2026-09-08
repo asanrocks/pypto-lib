@@ -1,13 +1,6 @@
 [
  {
   "case": 0,
-  "detail": "attention_csa_test: Structural equality assertion failed at: params[0]",
-  "module": "decode_attention_csa",
-  "tier": "eager",
-  "verdict": "DIFFER"
- },
- {
-  "case": 0,
   "detail": "attention_hca_test: Structural equality assertion failed at: params[0]; scatter_",
   "module": "decode_attention_hca",
   "tier": "eager",
@@ -31,13 +24,6 @@
   "case": 0,
   "detail": "compressor_test: Structural equality assertion failed at: body.body[17].value[0]",
   "module": "decode_compressor_ratio4",
-  "tier": "eager",
-  "verdict": "DIFFER"
- },
- {
-  "case": 0,
-  "detail": "function-set mismatch: tracing-only=[] ast-only=['comb_sinkhorn_4', 'comb_sinkho",
-  "module": "decode_fwd",
   "tier": "eager",
   "verdict": "DIFFER"
  },
@@ -106,20 +92,6 @@
  },
  {
   "case": 0,
-  "detail": "gate_test: Structural equality assertion failed at: params",
-  "module": "gate",
-  "tier": "lazy",
-  "verdict": "DIFFER"
- },
- {
-  "case": 0,
-  "detail": "hc_head_test: Structural equality assertion failed at: params[0]",
-  "module": "hc_head",
-  "tier": "eager",
-  "verdict": "DIFFER"
- },
- {
-  "case": 0,
   "detail": "3 functions",
   "module": "hc_post",
   "tier": "eager",
@@ -148,13 +120,6 @@
  },
  {
   "case": 0,
-  "detail": "combine_wait: Structural equality assertion failed at: params[0]; dispatch_meta:",
-  "module": "moe",
-  "tier": "lazy",
-  "verdict": "DIFFER"
- },
- {
-  "case": 0,
   "detail": "8 functions",
   "module": "mtp_projection",
   "tier": "eager",
@@ -166,28 +131,6 @@
   "module": "mtp_projection",
   "tier": "eager",
   "verdict": "EQUAL"
- },
- {
-  "case": 0,
-  "detail": "passes: Exception: Verification failed after 'ConvertToSSA' for properties {SSAForm}:\nIR Verification Report\n======================\nTotal diagnostics: 2 (2 errors, 0 warnings)\n\n[1] ERROR - SSAVerify\n ",
-  "module": "prefill_attention_csa",
-  "pinned": "2026-09-08T06:15:09",
-  "tier": "eager",
-  "verdict": "BUILD_ERROR"
- },
- {
-  "case": 0,
-  "detail": "ast/compare: Exception: Verification failed after 'ConvertToSSA' for properties",
-  "module": "prefill_attention_hca",
-  "tier": "eager",
-  "verdict": "BUILD_ERROR"
- },
- {
-  "case": 0,
-  "detail": "ast/compare: Exception: Verification failed after 'ConvertToSSA' for properties",
-  "module": "prefill_attention_swa",
-  "tier": "eager",
-  "verdict": "BUILD_ERROR"
  },
  {
   "case": 0,
@@ -205,13 +148,6 @@
  },
  {
   "case": 0,
-  "detail": "ast/compare: Exception: Verification failed after 'ConvertToSSA' for properties",
-  "module": "prefill_fwd",
-  "tier": "eager",
-  "verdict": "BUILD_ERROR"
- },
- {
-  "case": 0,
   "detail": "prefill_idx_c4_softmax_pool: Structural equality assertion failed at: params; pr",
   "module": "prefill_indexer",
   "tier": "eager",
@@ -223,20 +159,6 @@
   "module": "prefill_indexer_compressor",
   "tier": "eager",
   "verdict": "DIFFER"
- },
- {
-  "case": 0,
-  "detail": "ast/compare: Exception: Verification failed after 'ConvertToSSA' for properties",
-  "module": "prefill_layer",
-  "tier": "eager",
-  "verdict": "BUILD_ERROR"
- },
- {
-  "case": 0,
-  "detail": "ast/compare: Exception: Verification failed after 'ConvertToSSA' for properties",
-  "module": "prefill_mtp",
-  "tier": "eager",
-  "verdict": "BUILD_ERROR"
  },
  {
   "case": 0,
@@ -275,6 +197,94 @@
   "detail": "gather_kv: Structural equality assertion failed at: params; gather_kv_spmd: Structural equality assertion failed at: params; merge_norm: Structural equality assertion failed at: params; merge_norm_spmd: Structural equality assertion failed at: params",
   "module": "prefill_sparse_attn",
   "pinned": "2026-09-08T06:16:26",
+  "tier": "eager",
+  "verdict": "DIFFER"
+ },
+ {
+  "case": 0,
+  "detail": "ffn_norm_spmd: Structural equality assertion failed at: return_types.value; gate_test: Structural equality assertion failed at: params",
+  "module": "gate",
+  "pinned": "2026-09-08T06:38:51",
+  "tier": "lazy",
+  "verdict": "DIFFER"
+ },
+ {
+  "case": 0,
+  "detail": "attention_csa_test: Structural equality assertion failed at: params[0]",
+  "module": "decode_attention_csa",
+  "pinned": "2026-09-08T06:39:54",
+  "tier": "eager",
+  "verdict": "DIFFER"
+ },
+ {
+  "case": 0,
+  "detail": "hc_head_test: Structural equality assertion failed at: params[0]",
+  "module": "hc_head",
+  "pinned": "2026-09-08T06:40:02",
+  "tier": "eager",
+  "verdict": "DIFFER"
+ },
+ {
+  "case": 0,
+  "detail": "function-set mismatch: tracing-only=[] ast-only=['comb_sinkhorn_4', 'comb_sinkhorn_5', 'comb_sinkhorn_6', 'comb_sinkhorn_7', 'comb_sinkhorn_8', 'comb_sinkhorn_spmd_4', 'comb_sinkhorn_spmd_5', 'comb_sinkhorn_spmd_6', 'comb_sinkhorn_spmd_7', 'comb_sinkhorn_spmd_8', 'combine', 'combine_0', 'combine_1', 'combine_2', 'combine_3', 'combine_spmd', 'combine_spmd_0', 'combine_spmd_1', 'combine_spmd_2', 'combine_spmd_3', 'combine_wait', 'combine_wait_0', 'combine_wait_1', 'combine_wait_2', 'combine_wait_3', 'dispatch_gather', 'dispatch_gather_0', 'dispatch_gather_1', 'dispatch_gather_2', 'dispatch_gather_3', 'dispatch_gather_spmd', 'dispatch_gather_spmd_0', 'dispatch_gather_spmd_1', 'dispatch_gather_spmd_2', 'dispatch_gather_spmd_3', 'dispatch_meta', 'dispatch_meta_0', 'dispatch_meta_1', 'dispatch_meta_2', 'dispatch_meta_3', 'dispatch_push', 'dispatch_push_0', 'dispatch_push_1', 'dispatch_push_2', 'dispatch_push_3', 'dispatch_push_spmd', 'dispatch_push_spmd_0', 'dispatch_push_spmd_1', 'dispatch_push_spmd_2', 'dispatch_push_spmd_3', 'dispatch_wait', 'dispatch_wait_0', 'dispatch_wait_1', 'dispatch_wait_2', 'dispatch_wait_3', 'exp_gate_mm', 'exp_gate_mm_0', 'exp_gate_mm_1', 'exp_gate_mm_2', 'exp_gate_mm_3', 'exp_gate_mm_spmd', 'exp_gate_mm_spmd_0', 'exp_gate_mm_spmd_1', 'exp_gate_mm_spmd_2', 'exp_gate_mm_spmd_3', 'exp_gate_up_act', 'exp_gate_up_act_0', 'exp_gate_up_act_1', 'exp_gate_up_act_2', 'exp_gate_up_act_3', 'exp_gate_up_act_spmd', 'exp_gate_up_act_spmd_0', 'exp_gate_up_act_spmd_1', 'exp_gate_up_act_spmd_2', 'exp_gate_up_act_spmd_3', 'exp_h_q', 'exp_h_q_0', 'exp_h_q_1', 'exp_h_q_2', 'exp_h_q_3', 'exp_up_mm', 'exp_up_mm_0', 'exp_up_mm_1', 'exp_up_mm_2', 'exp_up_mm_3', 'exp_up_mm_spmd', 'exp_up_mm_spmd_0', 'exp_up_mm_spmd_1', 'exp_up_mm_spmd_2', 'exp_up_mm_spmd_3', 'exp_w2_act', 'exp_w2_act_0', 'exp_w2_act_1', 'exp_w2_act_2', 'exp_w2_act_3', 'exp_w2_act_spmd', 'exp_w2_act_spmd_0', 'exp_w2_act_spmd_1', 'exp_w2_act_spmd_2', 'exp_w2_act_spmd_3', 'exp_w2_mm', 'exp_w2_mm_0', 'exp_w2_mm_1', 'exp_w2_mm_2', 'exp_w2_mm_3', 'exp_w2_mm_spmd', 'exp_w2_mm_spmd_0', 'exp_w2_mm_spmd_1', 'exp_w2_mm_spmd_2', 'exp_w2_mm_spmd_3', 'ffn_norm', 'ffn_norm_0', 'ffn_norm_1', 'ffn_norm_2', 'ffn_norm_3', 'ffn_norm_spmd', 'ffn_norm_spmd_0', 'ffn_norm_spmd_1', 'ffn_norm_spmd_2', 'ffn_norm_spmd_3', 'gate', 'gate_0', 'gate_0_aic', 'gate_0_aiv', 'gate_1', 'gate_1_aic', 'gate_1_aiv', 'gate_2', 'gate_2_aic', 'gate_2_aiv', 'gate_3', 'gate_3_aic', 'gate_3_aiv', 'gate_aic', 'gate_aiv', 'gate_pre_route', 'gate_pre_route_0', 'gate_pre_route_1', 'gate_pre_route_2', 'gate_pre_route_3', 'gate_spmd', 'gate_spmd_0', 'gate_spmd_1', 'gate_spmd_2', 'gate_spmd_3', 'hc_post_4', 'hc_post_5', 'hc_post_6', 'hc_post_7', 'hc_post_8', 'hc_post_spmd_4', 'hc_post_spmd_5', 'hc_post_spmd_6', 'hc_post_spmd_7', 'hc_post_spmd_8', 'hc_pre_linear_4', 'hc_pre_linear_5', 'hc_pre_linear_6', 'hc_pre_linear_7', 'hc_pre_linear_8', 'hc_pre_linear_spmd_4', 'hc_pre_linear_spmd_5', 'hc_pre_linear_spmd_6', 'hc_pre_linear_spmd_7', 'hc_pre_linear_spmd_8', 'hc_pre_rms_4', 'hc_pre_rms_5', 'hc_pre_rms_6', 'hc_pre_rms_7', 'hc_pre_rms_8', 'hc_pre_rms_spmd_4', 'hc_pre_rms_spmd_5', 'hc_pre_rms_spmd_6', 'hc_pre_rms_spmd_7', 'hc_pre_rms_spmd_8', 'hc_pre_seed_4', 'hc_pre_seed_5', 'hc_pre_seed_6', 'hc_pre_seed_7', 'hc_pre_seed_8', 'mix_x_4', 'mix_x_5', 'mix_x_6', 'mix_x_7', 'mix_x_8', 'mix_x_spmd_4', 'mix_x_spmd_5', 'mix_x_spmd_6', 'mix_x_spmd_7', 'mix_x_spmd_8', 'route_hash', 'route_hash_0', 'route_hash_1', 'route_hash_spmd', 'route_hash_spmd_0', 'route_hash_spmd_1', 'route_sort', 'route_sort_0', 'route_sort_1', 'route_sort_spmd', 'route_sort_spmd_0', 'route_sort_spmd_1', 'sh_gate_mm', 'sh_gate_mm_0', 'sh_gate_mm_1', 'sh_gate_mm_2', 'sh_gate_mm_3', 'sh_gate_mm_spmd', 'sh_gate_mm_spmd_0', 'sh_gate_mm_spmd_1', 'sh_gate_mm_spmd_2', 'sh_gate_mm_spmd_3', 'sh_gate_up_act_q', 'sh_gate_up_act_q_0', 'sh_gate_up_act_q_1', 'sh_gate_up_act_q_2', 'sh_gate_up_act_q_3', 'sh_gate_up_act_q_spmd', 'sh_gate_up_act_q_spmd_0', 'sh_gate_up_act_q_spmd_1', 'sh_gate_up_act_q_spmd_2', 'sh_gate_up_act_q_spmd_3', 'sh_up_mm', 'sh_up_mm_0', 'sh_up_mm_1', 'sh_up_mm_2', 'sh_up_mm_3', 'sh_up_mm_spmd', 'sh_up_mm_spmd_0', 'sh_up_mm_spmd_1', 'sh_up_mm_spmd_2', 'sh_up_mm_spmd_3', 'sh_w2_act', 'sh_w2_act_0', 'sh_w2_act_1', 'sh_w2_act_2', 'sh_w2_act_3', 'sh_w2_act_spmd', 'sh_w2_act_spmd_0', 'sh_w2_act_spmd_1', 'sh_w2_act_spmd_2', 'sh_w2_act_spmd_3', 'sh_w2_mm', 'sh_w2_mm_0', 'sh_w2_mm_1', 'sh_w2_mm_2', 'sh_w2_mm_3', 'sh_w2_mm_spmd', 'sh_w2_mm_spmd_0', 'sh_w2_mm_spmd_1', 'sh_w2_mm_spmd_2', 'sh_w2_mm_spmd_3', 'shared_routed', 'split_pre_post_4', 'split_pre_post_5', 'split_pre_post_6', 'split_pre_post_7', 'split_pre_post_8', 'split_pre_post_spmd_4', 'split_pre_post_spmd_5', 'split_pre_post_spmd_6', 'split_pre_post_spmd_7', 'split_pre_post_spmd_8', 'x_norm_quant', 'x_norm_quant_0', 'x_norm_quant_1', 'x_norm_quant_2', 'x_norm_quant_3']",
+  "module": "decode_fwd",
+  "pinned": "2026-09-08T06:42:58",
+  "tier": "eager",
+  "verdict": "DIFFER"
+ },
+ {
+  "case": 0,
+  "detail": "gather_kv: Structural equality assertion failed at: params; gather_kv_spmd: Structural equality assertion failed at: params; hc_post_prefill: Structural equality assertion failed at: params[2]; hc_post_prefill_spmd: Structural equality assertion failed at: params[2]",
+  "module": "prefill_attention_csa",
+  "pinned": "2026-09-08T09:00:35",
+  "tier": "eager",
+  "verdict": "DIFFER"
+ },
+ {
+  "case": 0,
+  "detail": "gather_kv: Structural equality assertion failed at: params; gather_kv_spmd: Structural equality assertion failed at: params; hc_post_prefill: Structural equality assertion failed at: params[2]; hc_post_prefill_spmd: Structural equality assertion failed at: params[2]",
+  "module": "prefill_attention_hca",
+  "pinned": "2026-09-08T09:01:14",
+  "tier": "eager",
+  "verdict": "DIFFER"
+ },
+ {
+  "case": 0,
+  "detail": "gather_kv: Structural equality assertion failed at: params; gather_kv_spmd: Structural equality assertion failed at: params; hc_post_prefill: Structural equality assertion failed at: params[2]; hc_post_prefill_spmd: Structural equality assertion failed at: params[2]",
+  "module": "prefill_attention_swa",
+  "pinned": "2026-09-08T09:01:48",
+  "tier": "eager",
+  "verdict": "DIFFER"
+ },
+ {
+  "case": 0,
+  "detail": "function-set mismatch: tracing-only=['build_bias_0', 'build_bias_1', 'build_bias_spmd_0', 'build_bias_spmd_1', 'comb_sinkhorn_1', 'comb_sinkhorn_2', 'comb_sinkhorn_spmd_1', 'comb_sinkhorn_spmd_2', 'gather_kv_0', 'gather_kv_1', 'gather_kv_spmd_0', 'gather_kv_spmd_1', 'hc_post_inactive_pad_0', 'hc_post_inactive_pad_1', 'hc_post_inactive_pad_spmd_0', 'hc_post_inactive_pad_spmd_1', 'hc_post_prefill_0', 'hc_post_prefill_1', 'hc_post_prefill_spmd_0', 'hc_post_prefill_spmd_1', 'hc_pre_linear_1', 'hc_pre_linear_2', 'hc_pre_linear_spmd_1', 'hc_pre_linear_spmd_2', 'hc_pre_rms_1', 'hc_pre_rms_2', 'hc_pre_rms_spmd_1', 'hc_pre_rms_spmd_2', 'hc_pre_seed_1', 'hc_pre_seed_2', 'kv_proj_matmul_0', 'kv_proj_matmul_1', 'kv_proj_matmul_spmd_0', 'kv_proj_matmul_spmd_1', 'kv_proj_seed_0', 'kv_proj_seed_1', 'kv_rms_norm_rope_0', 'kv_rms_norm_rope_1', 'kv_rms_norm_rope_spmd_0', 'kv_rms_norm_rope_spmd_1', 'merge_norm_0', 'merge_norm_1', 'merge_norm_spmd_0', 'merge_norm_spmd_1', 'mix_x_1', 'mix_x_2', 'mix_x_spmd_1', 'mix_x_spmd_2', 'prefill_hca_c128_kv_finalize', 'prefill_hca_c128_kv_score_proj', 'prefill_hca_c128_kv_score_proj_spmd', 'prefill_hca_c128_norm_pad_init', 'prefill_hca_c128_rmsnorm_rope', 'prefill_hca_c128_softmax_pool', 'prefill_hca_c128_softmax_pool_spmd', 'prefill_hca_c128_state_scatter_pre', 'prefill_hca_c128_state_scatter_pre_spmd', 'prefill_hca_c128_write_map', 'prefill_hca_cache_write', 'prefill_hca_sparse_indices', 'prefill_swa_cache_write', 'prefill_swa_dummy_cmp_table', 'prefill_swa_empty_cmp_meta', 'prefill_swa_window_indices', 'proj_a_mm_0', 'proj_a_mm_1', 'proj_b_act_0', 'proj_b_act_1', 'proj_b_act_spmd_0', 'proj_b_act_spmd_1', 'proj_b_mm_0', 'proj_b_mm_1', 'q_rope_prepare_0', 'q_rope_prepare_1', 'q_rope_prepare_spmd_0', 'q_rope_prepare_spmd_1', 'qk_pv_0', 'qk_pv_0_aic', 'qk_pv_0_aiv', 'qk_pv_1', 'qk_pv_1_aic', 'qk_pv_1_aiv', 'qk_pv_spmd_0', 'qk_pv_spmd_1', 'qkv_rope_rows_0', 'qkv_rope_rows_1', 'qkv_rope_rows_spmd_0', 'qkv_rope_rows_spmd_1', 'qproj_dequant_rms_nope_rope_0', 'qproj_dequant_rms_nope_rope_1', 'qproj_dequant_rms_nope_rope_spmd_0', 'qproj_dequant_rms_nope_rope_spmd_1', 'qproj_matmul_0', 'qproj_matmul_1', 'qproj_matmul_spmd_0', 'qproj_matmul_spmd_1', 'qr_proj_matmul_0', 'qr_proj_matmul_1', 'qr_proj_matmul_spmd_0', 'qr_proj_matmul_spmd_1', 'qr_proj_seed_0', 'qr_proj_seed_1', 'qr_rms_norm_quant_0', 'qr_rms_norm_quant_1', 'qr_rms_norm_quant_spmd_0', 'qr_rms_norm_quant_spmd_1', 'quant_0', 'quant_1', 'rms_norm_0', 'rms_norm_1', 'rms_norm_spmd_0', 'rms_norm_spmd_1', 'rope_0', 'rope_1', 'rope_cs_0', 'rope_cs_1', 'rope_cs_spmd_0', 'rope_cs_spmd_1', 'rope_spmd_0', 'rope_spmd_1', 'route_sort', 'route_sort_spmd', 'split_pre_post_1', 'split_pre_post_2', 'split_pre_post_spmd_1', 'split_pre_post_spmd_2'] ast-only=['shared_routed']",
+  "module": "prefill_layer",
+  "pinned": "2026-09-08T09:05:46",
+  "tier": "eager",
+  "verdict": "DIFFER"
+ },
+ {
+  "case": 0,
+  "detail": "function-set mismatch: tracing-only=[] ast-only=['shared_routed']",
+  "module": "prefill_fwd",
+  "pinned": "2026-09-08T09:19:28",
+  "tier": "eager",
+  "verdict": "DIFFER"
+ },
+ {
+  "case": 0,
+  "detail": "combine_wait: Structural equality assertion failed at: params[0]; dispatch_meta: Structural equality assertion failed at: params[2]; dispatch_push: Structural equality assertion failed at: params[0]; dispatch_push_spmd: Structural equality assertion failed at: params[0]",
+  "module": "moe",
+  "pinned": "2026-09-08T09:34:02",
+  "tier": "lazy",
+  "verdict": "DIFFER"
+ },
+ {
+  "case": 0,
+  "detail": "combine_wait: Structural equality assertion failed at: params[0]; dispatch_meta: Structural equality assertion failed at: params; dispatch_push: Structural equality assertion failed at: params; dispatch_push_spmd: Structural equality assertion failed at: params",
+  "module": "prefill_mtp",
+  "pinned": "2026-09-08T09:47:02",
   "tier": "eager",
   "verdict": "DIFFER"
  }

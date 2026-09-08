@@ -189,8 +189,17 @@ def _build_tracing_program(case: dict[str, Any], mod_globals: dict[str, Any], co
     fn = case["fn"]
     closure_pool = [*corpus_mods, SimpleNamespace(**mod_globals)]
     if isinstance(fn, ir.Function):
-        # eager lane: the module-level fn is already traced; close over the
-        # corpus modules' ir.Function globals.
+        import pypto.language.tracer.decorators.jit as J
+
+        record = J._eager_trace_record(fn)
+        if record is not None:
+            # A jit-eager entrance: the decoration trace owned an assembly —
+            # in-trace callees specialized into it (per-call variants), so
+            # the program is the entry plus exactly those callees. The
+            # closure text-scan cannot see variant functions (minted at call
+            # sites, never bound to module globals).
+            return ir.Program([fn, *record.assembly.functions], fn.name, ir.Span.unknown())
+        # a pl.function-traced entrance (no jit record): closure scan
         return ir.Program(_close_program([fn], closure_pool), fn.name, ir.Span.unknown())
     # lazy lane (tier-2): per-call value specialization — the
     # verify_parity.build_tracing recipe, parametrized by the captured specs.

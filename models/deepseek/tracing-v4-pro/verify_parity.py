@@ -89,63 +89,17 @@ TRACING_DIR = pathlib.Path(__file__).resolve().parent
 
 
 def _apply_callee_lane_patches() -> None:
-    """P1/P2: the experimental callee lane (see module docstring)."""
-    import pypto.language.tracer.decorators.jit as J
-    from pypto.language.ambient import active_frame
-    from pypto.language.op.marker import Marker
-    from pypto.language.typing import annotation_to_type
-    from pypto.pypto_core import ir
+    """Retired: the callee lane landed in-tree (pypto-2 jit.py).
 
-    def _emit_detached_call_baked(self: Any, args: tuple[Any, ...], kwargs: dict | None = None) -> Any:
-        annotations: dict[str, object] = {}
-        for name, arg in zip(self._param_names, args):
-            annotations[name] = J._in_trace_annotation(name, arg, self.kernel.__name__)
-        assembly = J._ACTIVE_ASSEMBLY.get()
-        key: tuple[Any, ...] | None = None
-        callee: ir.Function | None = None
-        if assembly is not None:
-            # The key carries host VALUES (the specializer's ScalarCacheInfo
-            # semantics) — str(annotation_type) alone would collide across bakes.
-            key = (
-                id(self),
-                *tuple(
-                    ("host", type(a).__name__, a)
-                    if isinstance(a, (bool, int, float))
-                    else str(annotation_to_type(a))
-                    for a in annotations.values()
-                ),
-            )
-            callee = assembly.by_key.get(key)
-        if callee is None:
-            callee = self._trace_with(annotations)
-            if assembly is not None and key is not None:
-                assembly.register(callee, key=key)
-        # Drop call-site args whose value was baked into the callee body
-        # (their params vanished from the traced signature).
-        surviving = {v.name_hint for v in callee.params}
-        call_args = [a for a, n in zip(args, self._param_names) if n in surviving]
-        return Marker._from_ir_function(callee)(*call_args, **(kwargs or {}))
-
-    def _call_kwargs_ok(self: Any, *args: Any, **kwargs: Any) -> Any:
-        if kwargs and (active_frame() is None or set(kwargs) - {"device", "attrs"}):
-            raise TypeError(
-                f"call to {self.kernel.__name__!r}: keyword arguments are not accepted "
-                f"on a jit call (parser-aligned — pass all arguments positionally)"
-            )
-        if len(args) != len(self._param_names):
-            raise TypeError(
-                f"call to {self.kernel.__name__!r} expects {len(self._param_names)} "
-                f"argument(s), got {len(args)}"
-            )
-        if active_frame() is not None:
-            return self._emit_detached_call(args, kwargs)
-        bridged, has_torch = self._bridge_args(args)
-        if has_torch:
-            return self._dispatch(args, bridged)
-        return self._trace_with(dict(zip(self._param_names, bridged)))
-
-    J._JitSpecializer._emit_detached_call = _emit_detached_call_baked
-    J._JitSpecializer.__call__ = _call_kwargs_ok
+    The fork's three patches — host-value variant keys (the specializer's
+    ScalarCacheInfo semantics), parser-aligned in-trace kwargs
+    (device=/attrs=), and baked-arg filtering at the emitted ir.Call — are
+    now ``_JitSpecializer._emit_detached_call`` / ``_LazyGlobalFn`` in the
+    tracer itself, which additionally specializes *eagerly traced* callees
+    per call site (the per-call variant lane) and mints unique variant
+    names. Kept as a no-op so callers (the parity checker, golden_tracing)
+    stay source-compatible.
+    """
 
 
 def _fixpoint_close_program(program_fns: list[Any], modules: list[Any]) -> list[Any]:
