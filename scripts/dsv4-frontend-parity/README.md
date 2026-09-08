@@ -26,6 +26,36 @@ launcher with ``LD_LIBRARY_PATH=<root>/lib``). The box default ptoas may be
 ahead of the branch pin; the tcvt/tgather tightenings (0.57/0.58+) fail this
 branch's codegen regardless of frontend.
 
+## The two-tier verification strategy (2026-09)
+
+An entrance whose post-pass IR is structurally equivalent to its AST-corpus
+counterpart inherits that corpus's device validation (the daily CI sweeps
+every v4-pro entrance) — both frontends share one compiler from IR onward.
+Device golden runs are owed exactly where the IR differs.
+
+``check_entrance_parity.py`` computes that split per entrance module. Results
+are pinned in ``entrance_parity_manifest.json`` (rerunning skips pinned
+modules unless ``--refresh``): the live check is expensive — both frontends
+are built per module, run through the Default pipeline, and structurally
+compared — and the pass pipeline is per-process nondeterministic (see the
+investigation notes), so DIFFER verdicts are absorbed from fresh retries
+(a flake only ever *adds* diffs). ``--timeout`` bounds each module; a timeout
+pins ``TIMEOUT`` and stays on the device backlog.
+
+First pinning (2026-09-08, 39 cases / 36 modules):
+
+- **15 EQUAL — trusted** (decode_compressor_ratio128, decode_sparse_attn
+  and its hca/swa variants, expert_routed, expert_shared, hc_post, hc_pre,
+  mtp_projection, qkv_proj_rope, rmsnorm).
+- **18 DIFFER — device-test backlog**: the known baked-scalar class
+  (``gate``, ``moe`` — moe already device-PASSed via ``golden_tracing.py``),
+  an untriaged ``params[0]`` cluster (decode_attention_csa/hca/swa, hc_head),
+  function-set mismatches on the L3 entrances (decode_fwd, decode_layer,
+  decode_mtp), and prefill compressor/indexer/sparse-attn diffs.
+- **6 BUILD_ERROR — backlog, needs triage**: prefill-scale
+  ``ConvertToSSA`` verification failure inside the pass pipeline (side not
+  yet isolated).
+
 ## What each script shows
 
 | Script | Finding |
@@ -39,6 +69,8 @@ branch's codegen regardless of frontend.
 | ``golden_tracing.py`` | **On-device golden run** (2026-09: PASS, layer_id=0/T=8/EP=2, 2 cards): builds the tracing program per call, drops the baked-scalar specs, compiles under ptoas 0.54, dispatches, validates ``x_next`` vs the torch golden. Self-sufficient bootstrap: ptoas-0.54 shim, worktree runtime on sys.path (never ``pip install ./runtime`` — the installed copy network-clones pto-isa into site-packages at dispatch time and hangs in a task), pto-isa seeded from the local sibling at the pin. |
 | ``run_golden_tracing.sh`` | One-command reproduction of the golden run: host compile-only smoke, then the 2-card device run via task-submit. Passthrough args after ``--`` (e.g. ``-- --layer-id 1``); ``--compile-only`` stops after stage 1. |
 | ``INVESTIGATION-postpass-nondeterminism.md`` | Post-pass parity flakiness: root-caused to two C++ pointer-keyed ``unordered_set`` iteration walks (InlineFunctions name suffixes; OutlineIncoreScopes result-tuple order) — per-process ASLR order, self-consistent programs, numerically irrelevant. Also the residual classification of the 8 post-pass DIFFERs. |
+| ``check_entrance_parity.py`` | The two-tier sweep above: per-entrance post-pass IR parity (tracing vs AST-jit), module ``__main__``s captured via a patched ``golden.run_jit`` so every entrance works with zero per-module glue. |
+| ``entrance_parity_manifest.json`` | The pinned verdicts (module, case, tier, verdict, detail, date). The sweep resumes from it; ``--refresh`` recomputes selected modules. |
 
 ## The three frontend gaps the fork experiment surfaced
 

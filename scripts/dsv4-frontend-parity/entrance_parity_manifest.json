@@ -1,0 +1,281 @@
+[
+ {
+  "case": 0,
+  "detail": "attention_csa_test: Structural equality assertion failed at: params[0]",
+  "module": "decode_attention_csa",
+  "tier": "eager",
+  "verdict": "DIFFER"
+ },
+ {
+  "case": 0,
+  "detail": "attention_hca_test: Structural equality assertion failed at: params[0]; scatter_",
+  "module": "decode_attention_hca",
+  "tier": "eager",
+  "verdict": "DIFFER"
+ },
+ {
+  "case": 0,
+  "detail": "attention_swa_test: Structural equality assertion failed at: params[0]",
+  "module": "decode_attention_swa",
+  "tier": "eager",
+  "verdict": "DIFFER"
+ },
+ {
+  "case": 0,
+  "detail": "5 functions",
+  "module": "decode_compressor_ratio128",
+  "tier": "eager",
+  "verdict": "EQUAL"
+ },
+ {
+  "case": 0,
+  "detail": "compressor_test: Structural equality assertion failed at: body.body[17].value[0]",
+  "module": "decode_compressor_ratio4",
+  "tier": "eager",
+  "verdict": "DIFFER"
+ },
+ {
+  "case": 0,
+  "detail": "function-set mismatch: tracing-only=[] ast-only=['comb_sinkhorn_4', 'comb_sinkho",
+  "module": "decode_fwd",
+  "tier": "eager",
+  "verdict": "DIFFER"
+ },
+ {
+  "case": 0,
+  "detail": "indexer_test: Structural equality assertion failed at: body.body[63].value.args;",
+  "module": "decode_indexer",
+  "tier": "eager",
+  "verdict": "DIFFER"
+ },
+ {
+  "case": 0,
+  "detail": "compressor_test: Structural equality assertion failed at: body.body[21].value[0]",
+  "module": "decode_indexer_compressor",
+  "tier": "eager",
+  "verdict": "DIFFER"
+ },
+ {
+  "case": 0,
+  "detail": "function-set mismatch: tracing-only=['build_valid', 'build_valid_spmd', 'comb_si",
+  "module": "decode_layer",
+  "tier": "eager",
+  "verdict": "DIFFER"
+ },
+ {
+  "case": 0,
+  "detail": "function-set mismatch: tracing-only=[] ast-only=['comb_sinkhorn_0', 'comb_sinkho",
+  "module": "decode_mtp",
+  "tier": "eager",
+  "verdict": "DIFFER"
+ },
+ {
+  "case": 0,
+  "detail": "17 functions",
+  "module": "decode_sparse_attn",
+  "tier": "eager",
+  "verdict": "EQUAL"
+ },
+ {
+  "case": 0,
+  "detail": "20 functions",
+  "module": "decode_sparse_attn_hca",
+  "tier": "eager",
+  "verdict": "EQUAL"
+ },
+ {
+  "case": 0,
+  "detail": "18 functions",
+  "module": "decode_sparse_attn_swa",
+  "tier": "eager",
+  "verdict": "EQUAL"
+ },
+ {
+  "case": 0,
+  "detail": "12 functions",
+  "module": "expert_routed",
+  "tier": "eager",
+  "verdict": "EQUAL"
+ },
+ {
+  "case": 0,
+  "detail": "11 functions",
+  "module": "expert_shared",
+  "tier": "eager",
+  "verdict": "EQUAL"
+ },
+ {
+  "case": 0,
+  "detail": "gate_test: Structural equality assertion failed at: params",
+  "module": "gate",
+  "tier": "lazy",
+  "verdict": "DIFFER"
+ },
+ {
+  "case": 0,
+  "detail": "hc_head_test: Structural equality assertion failed at: params[0]",
+  "module": "hc_head",
+  "tier": "eager",
+  "verdict": "DIFFER"
+ },
+ {
+  "case": 0,
+  "detail": "3 functions",
+  "module": "hc_post",
+  "tier": "eager",
+  "verdict": "EQUAL"
+ },
+ {
+  "case": 0,
+  "detail": "12 functions",
+  "module": "hc_pre",
+  "tier": "eager",
+  "verdict": "EQUAL"
+ },
+ {
+  "case": 1,
+  "detail": "12 functions",
+  "module": "hc_pre",
+  "tier": "eager",
+  "verdict": "EQUAL"
+ },
+ {
+  "case": 0,
+  "detail": "finish_logits_step: Structural equality assertion failed at: body[4].body.body.t",
+  "module": "lm_head",
+  "tier": "eager",
+  "verdict": "DIFFER"
+ },
+ {
+  "case": 0,
+  "detail": "combine_wait: Structural equality assertion failed at: params[0]; dispatch_meta:",
+  "module": "moe",
+  "tier": "lazy",
+  "verdict": "DIFFER"
+ },
+ {
+  "case": 0,
+  "detail": "8 functions",
+  "module": "mtp_projection",
+  "tier": "eager",
+  "verdict": "EQUAL"
+ },
+ {
+  "case": 1,
+  "detail": "8 functions",
+  "module": "mtp_projection",
+  "tier": "eager",
+  "verdict": "EQUAL"
+ },
+ {
+  "case": 0,
+  "detail": "passes: Exception: Verification failed after 'ConvertToSSA' for properties {SSAForm}:\nIR Verification Report\n======================\nTotal diagnostics: 2 (2 errors, 0 warnings)\n\n[1] ERROR - SSAVerify\n ",
+  "module": "prefill_attention_csa",
+  "pinned": "2026-09-08T06:15:09",
+  "tier": "eager",
+  "verdict": "BUILD_ERROR"
+ },
+ {
+  "case": 0,
+  "detail": "ast/compare: Exception: Verification failed after 'ConvertToSSA' for properties",
+  "module": "prefill_attention_hca",
+  "tier": "eager",
+  "verdict": "BUILD_ERROR"
+ },
+ {
+  "case": 0,
+  "detail": "ast/compare: Exception: Verification failed after 'ConvertToSSA' for properties",
+  "module": "prefill_attention_swa",
+  "tier": "eager",
+  "verdict": "BUILD_ERROR"
+ },
+ {
+  "case": 0,
+  "detail": "prefill_compressor_ratio128_test: Structural equality assertion failed at: retur",
+  "module": "prefill_compressor_ratio128",
+  "tier": "eager",
+  "verdict": "DIFFER"
+ },
+ {
+  "case": 0,
+  "detail": "prefill_c4_softmax_pool: Structural equality assertion failed at: params; prefil",
+  "module": "prefill_compressor_ratio4",
+  "tier": "eager",
+  "verdict": "DIFFER"
+ },
+ {
+  "case": 0,
+  "detail": "ast/compare: Exception: Verification failed after 'ConvertToSSA' for properties",
+  "module": "prefill_fwd",
+  "tier": "eager",
+  "verdict": "BUILD_ERROR"
+ },
+ {
+  "case": 0,
+  "detail": "prefill_idx_c4_softmax_pool: Structural equality assertion failed at: params; pr",
+  "module": "prefill_indexer",
+  "tier": "eager",
+  "verdict": "DIFFER"
+ },
+ {
+  "case": 0,
+  "detail": "prefill_idx_c4_kv_test_extract: Structural equality assertion failed at: params;",
+  "module": "prefill_indexer_compressor",
+  "tier": "eager",
+  "verdict": "DIFFER"
+ },
+ {
+  "case": 0,
+  "detail": "ast/compare: Exception: Verification failed after 'ConvertToSSA' for properties",
+  "module": "prefill_layer",
+  "tier": "eager",
+  "verdict": "BUILD_ERROR"
+ },
+ {
+  "case": 0,
+  "detail": "ast/compare: Exception: Verification failed after 'ConvertToSSA' for properties",
+  "module": "prefill_mtp",
+  "tier": "eager",
+  "verdict": "BUILD_ERROR"
+ },
+ {
+  "case": 0,
+  "detail": "17 functions",
+  "module": "qkv_proj_rope",
+  "pinned": "2026-09-08T06:16:14",
+  "tier": "eager",
+  "verdict": "EQUAL"
+ },
+ {
+  "case": 1,
+  "detail": "17 functions",
+  "module": "qkv_proj_rope",
+  "pinned": "2026-09-08T06:16:14",
+  "tier": "eager",
+  "verdict": "EQUAL"
+ },
+ {
+  "case": 0,
+  "detail": "3 functions",
+  "module": "rmsnorm",
+  "pinned": "2026-09-08T06:16:16",
+  "tier": "eager",
+  "verdict": "EQUAL"
+ },
+ {
+  "case": 1,
+  "detail": "3 functions",
+  "module": "rmsnorm",
+  "pinned": "2026-09-08T06:16:16",
+  "tier": "eager",
+  "verdict": "EQUAL"
+ },
+ {
+  "case": 0,
+  "detail": "gather_kv: Structural equality assertion failed at: params; gather_kv_spmd: Structural equality assertion failed at: params; merge_norm: Structural equality assertion failed at: params; merge_norm_spmd: Structural equality assertion failed at: params",
+  "module": "prefill_sparse_attn",
+  "pinned": "2026-09-08T06:16:26",
+  "tier": "eager",
+  "verdict": "DIFFER"
+ }
+]
