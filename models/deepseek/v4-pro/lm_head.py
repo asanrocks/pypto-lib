@@ -82,7 +82,7 @@ VOCAB_FULL_BLOCKS_PER_TP = VOCAB_PER_TP // VOCAB_CHUNK
 VOCAB_TAIL = VOCAB_PER_TP % VOCAB_CHUNK
 
 
-@pl.jit.inline
+@pl.jit_specializer.inline
 def lm_head(
     hidden_states: pl.Tensor[[T_DYN, D], pl.BF16],
     lm_head_weight: pl.Tensor[[VOCAB_PER_TP, D], pl.BF16],
@@ -140,7 +140,7 @@ def lm_head(
     return logits_shard
 
 
-@pl.jit.incore
+@pl.jit_specializer.incore
 def publish_hidden_step(
     hidden_states: pl.Tensor[[T_DYN, D], pl.BF16],
     hidden_window: pld.DistributedTensor[[TP_SIZE * T_MAX, D], pl.BF16],
@@ -187,7 +187,7 @@ def publish_hidden_step(
             )
 
 
-@pl.jit.incore
+@pl.jit_specializer.incore
 def load_owner_hidden_step(
     owner_hidden: pl.Out[pl.Tensor[[T_DYN, D], pl.BF16]],
     hidden_window: pld.DistributedTensor[[TP_SIZE * T_MAX, D], pl.BF16],
@@ -204,7 +204,7 @@ def load_owner_hidden_step(
     return owner_hidden
 
 
-@pl.jit.incore
+@pl.jit_specializer.incore
 def route_logits_shard_step(
     logits_shard: pl.Tensor[[T_MAX, VOCAB_PER_TP], pl.FP32],
     logits: pl.Out[pl.Tensor[[T_DYN, VOCAB], pl.FP32]],
@@ -244,7 +244,7 @@ def route_logits_shard_step(
     return logits
 
 
-@pl.jit.incore
+@pl.jit_specializer.incore
 def finish_logits_step(
     logits: pl.Out[pl.Tensor[[T_DYN, VOCAB], pl.FP32]],
     logits_window: pld.DistributedTensor[[T_MAX, VOCAB], pl.FP32],
@@ -295,7 +295,7 @@ def finish_logits_step(
     return logits
 
 
-@pl.jit
+@pl.jit_specializer
 def lm_head_tp(
     hidden_states: pl.Tensor[[T_DYN, D], pl.BF16],
     lm_head_weight: pl.Tensor[[VOCAB_PER_TP, D], pl.BF16],
@@ -325,7 +325,7 @@ def lm_head_tp(
     return logits
 
 
-@pl.jit.host
+@pl.jit_specializer.host
 def l3_lm_head(
     hidden_states: pl.Tensor[[TP_SIZE, T, D], pl.BF16],
     lm_head_weight: pl.Tensor[[TP_SIZE, VOCAB_PER_TP, D], pl.BF16],

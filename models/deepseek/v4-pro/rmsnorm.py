@@ -30,7 +30,7 @@ assert (DECODE_BATCH * DECODE_SEQ) % T_TILE == 0
 assert (PREFILL_BATCH * PREFILL_SEQ) % T_TILE == 0
 
 
-@pl.jit.inline
+@pl.jit_specializer.inline
 def rms_norm(
     x: pl.Tensor[[T_DYN, D], pl.BF16],
     norm_w: pl.Tensor[[D], pl.BF16],
@@ -63,7 +63,7 @@ def rms_norm(
     return rms_tid
 
 
-@pl.jit
+@pl.jit_specializer
 def rms_norm_test(
     x: pl.Tensor[[T_DYN, D], pl.BF16],
     norm_w: pl.Tensor[[D], pl.BF16],

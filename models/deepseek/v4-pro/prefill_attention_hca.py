@@ -100,7 +100,7 @@ assert SPARSE_CMP_BLOCK_NUM >= SPARSE_CMP_MAX_BLOCKS, "prefill HCA cmp physical 
 assert PREFILL_COMPRESSED_LEN == 1
 
 
-@pl.jit.inline
+@pl.jit_specializer.inline
 def prefill_attention_hca(
     x_hc: pl.Tensor[[T, HC_MULT, D], pl.FP32],
     hc_attn_fn: pl.Tensor[[MIX_HC, HC_DIM], pl.FP32],
@@ -227,7 +227,7 @@ def prefill_attention_hca(
     return x_out
 
 
-@pl.jit
+@pl.jit_specializer
 def prefill_attention_hca_test(
     x_hc: pl.Tensor[[T, HC_MULT, D], pl.FP32],
     hc_attn_fn: pl.Tensor[[MIX_HC, HC_DIM], pl.FP32],

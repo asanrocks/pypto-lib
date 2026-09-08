@@ -90,7 +90,7 @@ HCA_TOPK_TOKEN_TILE = 8   # tokens per cache-window topk SPMD block
 HCA_WB_TOKEN_TILE = 8  # tokens per cache-writeback SPMD block
 
 
-@pl.jit.inline
+@pl.jit_specializer.inline
 def attention_hca(
     x_hc: pl.Tensor[[T, HC_MULT, D], pl.FP32],
     # hc_pre weights
@@ -236,7 +236,7 @@ def attention_hca(
     return x_out
 
 
-@pl.jit
+@pl.jit_specializer
 def attention_hca_test(
     x_hc: pl.Tensor[[T, HC_MULT, D], pl.FP32],
     hc_attn_fn: pl.Tensor[[MIX_HC, HC_DIM], pl.FP32],

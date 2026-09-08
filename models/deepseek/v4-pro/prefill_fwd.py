@@ -10,8 +10,8 @@
 # ci: no-sim    # CI marker: full multi-layer / multi-card forward — device-only, skip on *sim
 """DeepSeek-V4 Flash packed-prefill forward experiment.
 
-Mirrors ``decode_fwd.py``: a single rank-generic ``@pl.jit`` per-rank kernel
-(``prefill_fwd``) is launched once per EP rank from an ``@pl.jit.host`` driver
+Mirrors ``decode_fwd.py``: a single rank-generic ``@pl.jit_specializer`` per-rank kernel
+(``prefill_fwd``) is launched once per EP rank from an ``@pl.jit_specializer.host`` driver
 (``l3_prefill_fwd``) via ``for r in pl.range(pld.world_size())``, so the same
 program scales to EP 2 / 4 / 8.  The per-rank kernel hand-unrolls the model's
 layer schedule and calls ``prefill_attention_{swa,hca,csa}`` + ``moe`` directly
@@ -211,7 +211,7 @@ RESIDENT_CACHE_NAMES = frozenset(CACHE_NAMES)
 RESIDENT_CACHE_OUTPUT_NAMES = RESIDENT_CACHE_NAMES
 
 
-@pl.jit(auto_scope=False)
+@pl.jit_specializer(auto_scope=False)
 def prefill_fwd(
     x_hc: pl.Tensor[[T, HC_MULT, D], pl.FP32],
     hc_attn_fn: pl.Tensor[[FWD_NUM_LAYERS * MIX_HC, HC_DIM], pl.FP32],
@@ -693,7 +693,7 @@ def prefill_fwd(
     return x_out
 
 
-@pl.jit.host
+@pl.jit_specializer.host
 def l3_prefill_fwd(
     x_hc: pl.Tensor[[N_RANKS, T, HC_MULT, D], pl.FP32],
     hc_attn_fn: pl.Tensor[[N_RANKS, FWD_NUM_LAYERS * MIX_HC, HC_DIM], pl.FP32],

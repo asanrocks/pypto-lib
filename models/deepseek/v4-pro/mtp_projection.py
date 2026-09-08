@@ -47,7 +47,7 @@ assert (DECODE_BATCH * DECODE_SEQ) % T_TILE == 0
 assert (PREFILL_BATCH * PREFILL_SEQ) % T_TILE == 0
 
 
-@pl.jit.inline
+@pl.jit_specializer.inline
 def mtp_projection(
     hidden_states: pl.Tensor[[T_DYN, D], pl.BF16],
     prev_hidden_states: pl.Tensor[[T_DYN, HC_MULT, D], pl.FP32],
@@ -218,7 +218,7 @@ def mtp_projection(
     return hidden_states_out
 
 
-@pl.jit
+@pl.jit_specializer
 def mtp_projection_test(
     hidden_states: pl.Tensor[[T_DYN, D], pl.BF16],
     prev_hidden_states: pl.Tensor[[T_DYN, HC_MULT, D], pl.FP32],

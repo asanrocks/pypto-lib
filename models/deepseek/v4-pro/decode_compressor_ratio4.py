@@ -67,7 +67,7 @@ RMS_PAD_ROWS = RMS_PAD_TILE  # single block; requires B <= RMS_PAD_TILE
 assert B <= RMS_PAD_TILE
 
 
-@pl.jit.inline
+@pl.jit_specializer.inline
 def compressor_ratio4(
     x: pl.Tensor[[B, S, D], pl.BF16],
     kv: pl.Tensor[[B, S, HEAD_DIM], pl.FP32],
@@ -261,7 +261,7 @@ def compressor_ratio4(
     return kv
 
 
-@pl.jit
+@pl.jit_specializer
 def compressor_test(
     x: pl.Tensor[[B, S, D], pl.BF16],
     kv: pl.Out[pl.Tensor[[B, S, HEAD_DIM], pl.FP32]],

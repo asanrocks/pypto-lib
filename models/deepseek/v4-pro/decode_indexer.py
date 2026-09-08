@@ -104,7 +104,7 @@ assert TOPK_HALF_LEN == 2048, "decode indexer 4096-value topk uses two 2048-valu
 assert IDX_TOPK <= TOPK_HALF_LEN, "per-half candidate list must cover the final topk width"
 
 
-@pl.jit.inline
+@pl.jit_specializer.inline
 def indexer(
     x: pl.Tensor[[B, S, D], pl.BF16],
     qr: pl.Tensor[[T, Q_LORA], pl.INT8],
@@ -357,7 +357,7 @@ def indexer(
     return score, topk_idxs
 
 
-@pl.jit
+@pl.jit_specializer
 def indexer_test(
     x: pl.Tensor[[B, S, D], pl.BF16],
     qr: pl.Tensor[[T, Q_LORA], pl.INT8],

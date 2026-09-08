@@ -160,7 +160,7 @@ RESIDENT_WEIGHT_NAMES = frozenset(
 RESIDENT_CACHE_OUTPUT_NAMES = CACHE_POOL_NAMES
 
 
-@pl.jit(auto_scope=False)
+@pl.jit_specializer(auto_scope=False)
 def decode_fwd(
     x_hc: pl.Tensor[[T, HC_MULT, D], pl.FP32],
     hc_attn_fn: pl.Tensor[[FWD_NUM_LAYERS * MIX_HC, HC_DIM], pl.FP32],
@@ -642,7 +642,7 @@ def decode_fwd(
 
 
 
-@pl.jit.host
+@pl.jit_specializer.host
 def l3_decode_fwd(
     x_hc: pl.Tensor[[N_RANKS, T, HC_MULT, D], pl.FP32],
     hc_attn_fn: pl.Tensor[[N_RANKS, FWD_NUM_LAYERS * MIX_HC, HC_DIM], pl.FP32],

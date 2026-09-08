@@ -150,7 +150,7 @@ assert HC_DIM % RMS_OK == 0 and RMS_K_PER_SPLIT % RMS_K_CHUNK == 0
 assert D % D_SPMD == 0 and D_SPMD % D_CHUNK == 0
 
 
-@pl.jit.inline
+@pl.jit_specializer.inline
 def _hc_pre_syncall(
     x: pl.Tensor[[T_DYN, HC_MULT, D], pl.FP32],
     hc_fn: pl.Tensor[[MIX_HC, HC_DIM], pl.FP32],
@@ -410,7 +410,7 @@ def _hc_pre_syncall(
     return x_mixed
 
 
-@pl.jit.inline
+@pl.jit_specializer.inline
 def _hc_pre_separate(
     x: pl.Tensor[[T_DYN, HC_MULT, D], pl.FP32],
     hc_fn: pl.Tensor[[MIX_HC, HC_DIM], pl.FP32],
@@ -626,7 +626,7 @@ def _bind_hc_pre():
     kernel). Re-invoke to rebind after changing HC_PRE_IMPL (the __main__ --impl path).
     """
     if HC_PRE_IMPL == "separate":
-        @pl.jit.inline
+        @pl.jit_specializer.inline
         def hc_pre(
             x: pl.Tensor[[T_DYN, HC_MULT, D], pl.FP32],
             hc_fn: pl.Tensor[[MIX_HC, HC_DIM], pl.FP32],
@@ -639,7 +639,7 @@ def _bind_hc_pre():
             _hc_pre_separate(x, hc_fn, hc_scale, hc_base, x_mixed, post, comb)
             return x_mixed
     else:
-        @pl.jit.inline
+        @pl.jit_specializer.inline
         def hc_pre(
             x: pl.Tensor[[T_DYN, HC_MULT, D], pl.FP32],
             hc_fn: pl.Tensor[[MIX_HC, HC_DIM], pl.FP32],
@@ -659,7 +659,7 @@ def _bind_hc_pre():
 hc_pre = _bind_hc_pre()
 
 
-@pl.jit
+@pl.jit_specializer
 def hc_pre_test(
     x: pl.Tensor[[T_DYN, HC_MULT, D], pl.FP32],
     hc_fn: pl.Tensor[[MIX_HC, HC_DIM], pl.FP32],

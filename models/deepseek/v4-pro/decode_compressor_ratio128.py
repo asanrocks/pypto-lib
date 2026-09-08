@@ -85,7 +85,7 @@ assert B <= RMS_PAD_TILE
 POOL_HEAD_TILE = 128
 
 
-@pl.jit.inline
+@pl.jit_specializer.inline
 def compressor_ratio128(
     x: pl.Tensor[[B_DYN, S_DYN, D], pl.BF16],
     kv: pl.Tensor[[B_DYN, S_DYN, HEAD_DIM], pl.FP32],
@@ -294,7 +294,7 @@ def compressor_ratio128(
     return kv
 
 
-@pl.jit
+@pl.jit_specializer
 def compressor_test(
     x: pl.Tensor[[B_DYN, S_DYN, D], pl.BF16],
     kv: pl.Out[pl.Tensor[[B_DYN, S_DYN, HEAD_DIM], pl.FP32]],

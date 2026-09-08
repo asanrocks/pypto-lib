@@ -177,7 +177,7 @@ assert WIN <= TOPK <= TOPK_FULL, f"TOPK ({TOPK}) must be in [WIN={WIN}, TOPK_FUL
 QK_ITEMS = T * SPARSE_BLOCKS
 
 
-@pl.jit.inline
+@pl.jit_specializer.inline
 def sparse_attn(
     q: pl.Tensor[[T, H, HEAD_DIM], pl.BF16],
     ori_kv: pl.Tensor[[ORI_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], pl.BF16],
@@ -588,7 +588,7 @@ def sparse_attn(
 
     return attn_out
 
-@pl.jit
+@pl.jit_specializer
 def sparse_attn_test(
     q: pl.Tensor[[T, H, HEAD_DIM], pl.BF16],
     ori_kv: pl.Tensor[[ORI_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], pl.BF16],

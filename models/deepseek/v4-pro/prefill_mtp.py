@@ -81,7 +81,7 @@ MTP_LAYER_ID = M.num_hidden_layers
 MTP_MOE_EPOCH = 1
 
 
-@pl.jit
+@pl.jit_specializer
 def mtp_prefill_fwd(
     hidden_states: pl.Tensor[[T, D], pl.BF16],
     prev_hidden_states: pl.Tensor[[T, HC_MULT, D], pl.FP32],
@@ -193,7 +193,7 @@ def mtp_prefill_fwd(
     return hidden_out
 
 
-@pl.jit.host
+@pl.jit_specializer.host
 def l3_mtp_prefill_fwd(
     hidden_states: pl.Tensor[[N_RANKS, T, D], pl.BF16],
     prev_hidden_states: pl.Tensor[[N_RANKS, T, HC_MULT, D], pl.FP32],

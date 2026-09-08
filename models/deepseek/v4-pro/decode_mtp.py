@@ -81,7 +81,7 @@ MTP_LAYER_ID = M.num_hidden_layers
 MTP_MOE_EPOCH = 1
 
 
-@pl.jit
+@pl.jit_specializer
 def mtp_decode_layer(
     hidden_states: pl.Tensor[[T, D], pl.BF16],
     prev_pre_hc_hidden: pl.Tensor[[T, HC_MULT, D], pl.FP32],
@@ -233,7 +233,7 @@ def mtp_decode_layer(
     return hidden_out
 
 
-@pl.jit.host
+@pl.jit_specializer.host
 def l3_mtp_decode_layer(
     hidden_states: pl.Tensor[[N_RANKS, T, D], pl.BF16],
     prev_pre_hc_hidden: pl.Tensor[[N_RANKS, T, HC_MULT, D], pl.FP32],

@@ -153,7 +153,7 @@ PREFILL_CSA_STATE_TABLE_DYN = pl.dynamic("DEEPSEEK_PREFILL_CSA_STATE_TABLE_DYN")
 PREFILL_INNER_STATE_TABLE_DYN = pl.dynamic("DEEPSEEK_PREFILL_INNER_STATE_TABLE_DYN")
 
 
-@pl.jit
+@pl.jit_specializer
 def prefill_layer_core(
     x_hc: pl.Tensor[[PREFILL_TOKENS_DYN, HC_MULT, D], pl.FP32],
     seq_lens: pl.Tensor[[USER_BATCH_DYN], pl.INT32],
@@ -405,7 +405,7 @@ def prefill_layer_core(
     return x_next
 
 
-@pl.jit.host
+@pl.jit_specializer.host
 def l3_prefill_layer(
     x_hc: pl.Tensor[[N_RANKS, PREFILL_TOKENS_DYN, HC_MULT, D], pl.FP32],
     seq_lens: pl.Tensor[[N_RANKS, USER_BATCH_DYN], pl.INT32],

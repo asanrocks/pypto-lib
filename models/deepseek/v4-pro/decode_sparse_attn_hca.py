@@ -166,7 +166,7 @@ assert GATHER_WIN_ROWS % GATHER_RUN == 0, "window bulk-copy runs must tile the w
 assert BLOCK_SIZE % GATHER_RUN == 0, "a contiguous run must not straddle two paged blocks by construction"
 
 
-@pl.jit.inline
+@pl.jit_specializer.inline
 def sparse_attn_hca(
     q: pl.Tensor[[T, H, HEAD_DIM], pl.BF16],
     ori_kv: pl.Tensor[[ORI_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], pl.BF16],
@@ -548,7 +548,7 @@ def sparse_attn_hca(
 
     return attn_out
 
-@pl.jit
+@pl.jit_specializer
 def sparse_attn_test(
     q: pl.Tensor[[T, H, HEAD_DIM], pl.BF16],
     ori_kv: pl.Tensor[[ORI_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], pl.BF16],

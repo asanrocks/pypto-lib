@@ -73,7 +73,7 @@ SPARSE_ROPE_TILE = 16
 SPARSE_ROPE_INTERLEAVE_TILE = 2 * SPARSE_ROPE_TILE
 NEG_INF = -1.0e20
 
-@pl.jit.inline
+@pl.jit_specializer.inline
 def attention_swa(
     x_hc: pl.Tensor[[T, HC_MULT, D], pl.FP32],
     # hc_pre weights
@@ -165,7 +165,7 @@ def attention_swa(
     return x_out
 
 
-@pl.jit
+@pl.jit_specializer
 def attention_swa_test(
     x_hc: pl.Tensor[[T, HC_MULT, D], pl.FP32],
     # hc_pre weights

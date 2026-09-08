@@ -50,7 +50,7 @@ TILES_PER_EXPERT = RECV_MAX // RECV_TILE
 assert RECV_MAX % RECV_TILE == 0, "RECV_MAX must be a whole number of RECV_TILE row-tiles"
 
 
-@pl.jit.inline
+@pl.jit_specializer.inline
 def expert_routed(
     recv_x: pl.Tensor[[N_LOCAL_EXPERTS, RECV_MAX, D], pl.INT8],
     recv_scale_dq: pl.Tensor[[N_LOCAL_EXPERTS, RECV_MAX], pl.FP32],
@@ -222,7 +222,7 @@ def expert_routed(
     return recv_y
 
 
-@pl.jit
+@pl.jit_specializer
 def expert_routed_test(
     recv_x: pl.Tensor[[N_LOCAL_EXPERTS, RECV_MAX, D], pl.INT8],
     recv_scale_dq: pl.Tensor[[N_LOCAL_EXPERTS, RECV_MAX], pl.FP32],

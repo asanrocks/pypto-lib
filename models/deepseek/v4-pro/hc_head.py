@@ -66,7 +66,7 @@ assert (DECODE_BATCH * DECODE_SEQ) % TRANSPOSE_T_TILE == 0 and (PREFILL_BATCH * 
 assert DECODE_BATCH * DECODE_SEQ <= LINEAR_T_TILE
 assert T_MAX % LINEAR_T_TILE == 0
 
-@pl.jit.inline
+@pl.jit_specializer.inline
 def hc_head(
     x_hc: pl.Tensor[[T_DYN, HC_MULT, D], pl.FP32],
     hc_head_fn: pl.Tensor[[HC_MULT, HC_DIM], pl.FP32],
@@ -173,7 +173,7 @@ def hc_head(
     return y
 
 
-@pl.jit
+@pl.jit_specializer
 def hc_head_test(
     x_hc: pl.Tensor[[T, HC_MULT, D], pl.FP32],
     hc_head_fn: pl.Tensor[[HC_MULT, HC_DIM], pl.FP32],

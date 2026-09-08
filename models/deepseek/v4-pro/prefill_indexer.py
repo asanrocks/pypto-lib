@@ -101,7 +101,7 @@ assert (T * IDX_N_HEADS) % QH_QUANT_BLOCK == 0
 assert ROPE_ROW_BLOCK % ROPE_ROW_TILE == 0
 
 
-@pl.jit.inline
+@pl.jit_specializer.inline
 def prefill_indexer(
     x: pl.Tensor[[T, D], pl.BF16],
     qr: pl.Tensor[[T, Q_LORA], pl.INT8],
@@ -434,7 +434,7 @@ def golden_prefill_indexer(tensors):
     tensors["topk_idxs"][:] = topk_idxs
 
 
-@pl.jit
+@pl.jit_specializer
 def prefill_indexer_test(
     x: pl.Tensor[[T, D], pl.BF16],
     qr: pl.Tensor[[T, Q_LORA], pl.INT8],

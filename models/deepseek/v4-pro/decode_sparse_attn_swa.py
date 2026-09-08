@@ -151,7 +151,7 @@ assert TOPK == WIN, f"SWA decode expects TOPK ({TOPK}) == WIN ({WIN})"
 assert WIN == ATTN_K_TILE, f"SWA decode expects WIN ({WIN}) == ATTN_K_TILE ({ATTN_K_TILE})"
 
 
-@pl.jit.inline
+@pl.jit_specializer.inline
 def sparse_attn_swa(
     q: pl.Tensor[[T, H, HEAD_DIM], pl.BF16],
     ori_kv_flat: pl.Tensor[[ORI_BLOCK_NUM * BLOCK_SIZE, HEAD_DIM], pl.BF16],
@@ -460,7 +460,7 @@ def sparse_attn_swa(
     return attn_out
 
 
-@pl.jit
+@pl.jit_specializer
 def sparse_attn_test(
     q: pl.Tensor[[T, H, HEAD_DIM], pl.BF16],
     ori_kv: pl.Tensor[[ORI_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], pl.BF16],

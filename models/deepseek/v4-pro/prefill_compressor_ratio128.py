@@ -68,7 +68,7 @@ PACKED_C128_PROJ_BLOCKS = OUT_BLOCKS
 PACKED_C128_POOL_BLOCKS = MAX_CMP_WRITES * HEAD_BLOCKS
 
 
-@pl.jit.inline
+@pl.jit_specializer.inline
 def prefill_compressor_ratio128(
     x: pl.Tensor[[T, D], pl.BF16],
     compress_state: pl.Tensor[[HCA_STATE_BLOCK_NUM, HCA_STATE_BLOCK_SIZE, COMPRESS_STATE_DIM], pl.FP32],
@@ -277,7 +277,7 @@ def prefill_compressor_ratio128(
     return cmp_kv, compress_state
 
 
-@pl.jit
+@pl.jit_specializer
 def prefill_compressor_ratio128_test(
     x: pl.Tensor[[T, D], pl.BF16],
     compress_state: pl.InOut[

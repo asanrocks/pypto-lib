@@ -123,7 +123,7 @@ CSA_CMP_BLOCK_NUM = CMP_BLOCK_NUM
 assert S == WIN, "packed CSA prefill currently assumes one static window page"
 
 
-@pl.jit.inline
+@pl.jit_specializer.inline
 def prefill_attention_csa(
     x_hc: pl.Tensor[[T, HC_MULT, D], pl.FP32],
     hc_attn_fn: pl.Tensor[[MIX_HC, HC_DIM], pl.FP32],
@@ -294,7 +294,7 @@ def prefill_attention_csa(
     return kv_cache, cmp_kv, compress_state, idx_kv_cache, idx_kv_scale, inner_compress_state, x_out
 
 
-@pl.jit
+@pl.jit_specializer
 def prefill_attention_csa_test(
     x_hc: pl.Tensor[[T, HC_MULT, D], pl.FP32],
     hc_attn_fn: pl.Tensor[[MIX_HC, HC_DIM], pl.FP32],

@@ -61,7 +61,7 @@ PACKED_STATE_UPDATE_TILE = 16
 PACKED_RMS_TILE = 16
 
 
-@pl.jit.inline
+@pl.jit_specializer.inline
 def prefill_indexer_compressor(
     x: pl.Tensor[[T, D], pl.BF16],
     compress_state: pl.Tensor[[INNER_STATE_BLOCK_NUM, INNER_STATE_BLOCK_SIZE, COMPRESS_STATE_DIM], pl.FP32],
@@ -409,7 +409,7 @@ def prefill_indexer_compressor(
     return idx_kv_cache, idx_kv_scale, compress_state
 
 
-@pl.jit
+@pl.jit_specializer
 def prefill_indexer_compressor_test(
     x: pl.Tensor[[T, D], pl.BF16],
     kv: pl.Out[pl.Tensor[[MAX_CMP_WRITES, HEAD_DIM], pl.INT8]],

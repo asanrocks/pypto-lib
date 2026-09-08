@@ -55,7 +55,7 @@ D_OUT_TILE_ACT = 512
 W2_ACT_INNER = 8
 
 
-@pl.jit.inline
+@pl.jit_specializer.inline
 def expert_shared(
     x_local_i8: pl.Tensor[[T, D], pl.INT8],
     x_local_scale_dq: pl.Tensor[[T, 1], pl.FP32],
@@ -267,7 +267,7 @@ def expert_shared(
     return sh
 
 
-@pl.jit
+@pl.jit_specializer
 def expert_shared_test(
     x_local_i8: pl.Tensor[[T, D], pl.INT8],
     x_local_scale_dq: pl.Tensor[[T, 1], pl.FP32],

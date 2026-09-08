@@ -58,7 +58,7 @@ PACKED_STATE_UPDATE_TILE = 16
 PACKED_RMS_TILE = 16
 
 
-@pl.jit.inline
+@pl.jit_specializer.inline
 def prefill_compressor_ratio4(
     x: pl.Tensor[[T, D], pl.BF16],
     compress_state: pl.Tensor[[CSA_STATE_BLOCK_NUM, CSA_STATE_BLOCK_SIZE, COMPRESS_STATE_DIM], pl.FP32],
@@ -471,7 +471,7 @@ def golden_prefill_compressor_ratio4(tensors):
     tensors["cmp_kv"][:] = cmp_kv
 
 
-@pl.jit
+@pl.jit_specializer
 def prefill_compressor_ratio4_test(
     x: pl.Tensor[[T, D], pl.BF16],
     compress_state: pl.InOut[

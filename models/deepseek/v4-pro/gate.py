@@ -47,7 +47,7 @@ TOPK_PAD = 8            # TOPK padded to 32B-aligned width
 SORT_PAD = TOPK_PAD * 2 # (val, idx) interleaved slice width
 assert TOPK <= TOPK_PAD
 
-@pl.jit.inline
+@pl.jit_specializer.inline
 def gate(
     x_mixed: pl.Tensor[[T, D], pl.BF16],
     norm_w: pl.Tensor[[D], pl.BF16],
@@ -275,7 +275,7 @@ def gate(
     return weights
 
 
-@pl.jit
+@pl.jit_specializer
 def gate_test(
     x_mixed: pl.Tensor[[T, D], pl.BF16],
     norm_w: pl.Tensor[[D], pl.BF16],

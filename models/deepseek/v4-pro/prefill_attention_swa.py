@@ -104,7 +104,7 @@ assert SPARSE_ORI_BLOCK_NUM == BLOCK_NUM
 assert SPARSE_ORI_MAX_BLOCKS <= BLOCK_NUM
 
 
-@pl.jit.inline
+@pl.jit_specializer.inline
 def prefill_attention_swa(
     x_hc: pl.Tensor[[T, HC_MULT, D], pl.FP32],
     hc_attn_fn: pl.Tensor[[MIX_HC, HC_DIM], pl.FP32],
@@ -215,7 +215,7 @@ def prefill_attention_swa(
     return kv_cache, x_out
 
 
-@pl.jit
+@pl.jit_specializer
 def prefill_attention_swa_test(
     x_hc: pl.Tensor[[T, HC_MULT, D], pl.FP32],
     hc_attn_fn: pl.Tensor[[MIX_HC, HC_DIM], pl.FP32],

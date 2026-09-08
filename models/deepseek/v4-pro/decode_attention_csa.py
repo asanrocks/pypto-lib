@@ -103,7 +103,7 @@ CMP_BLOCK_NUM = DECODE_CMP_BLOCK_NUM
 # tiling
 CSA_WB_TOKEN_TILE = 8
 
-@pl.jit.inline
+@pl.jit_specializer.inline
 def attention_csa(
     x_hc: pl.Tensor[[T, HC_MULT, D], pl.FP32],
     hc_attn_fn: pl.Tensor[[MIX_HC, HC_DIM], pl.FP32],
@@ -263,7 +263,7 @@ def attention_csa(
     return x_out
 
 
-@pl.jit
+@pl.jit_specializer
 def attention_csa_test(
     x_hc: pl.Tensor[[T, HC_MULT, D], pl.FP32],
     hc_attn_fn: pl.Tensor[[MIX_HC, HC_DIM], pl.FP32],

@@ -81,7 +81,7 @@ assert RECV_MAX == N_RANKS * MAX_PER_SRC
 # === Dispatch ================================================================
 # Lane push, count publish, arrival wait, and cumsum gather run in one
 # pl.at(CORE_GROUP) so program order stays push -> notify -> wait -> gather.
-@pl.jit.inline
+@pl.jit_specializer.inline
 def dispatch(
     indices: pl.Tensor[[T, TOPK], pl.INT32],
     x_norm_i8: pl.Tensor[[T, D], pl.INT8],
@@ -289,7 +289,7 @@ def dispatch(
 # === Combine =================================================================
 # Push recv_y rows back to their origin rank keyed by r_route, barrier, then a
 # dense reduce ffn_out[t] = sh[t] + Sigma_k routed_y_buf[t*TOPK+k].
-@pl.jit.incore
+@pl.jit_specializer.incore
 def shared_routed(
     sh: pl.Tensor[[T, D], pl.BF16],
     routed_y_buf: pld.DistributedTensor[[T * TOPK, D], pl.BF16],
@@ -313,7 +313,7 @@ def shared_routed(
     return ffn_out
 
 
-@pl.jit.inline
+@pl.jit_specializer.inline
 def combine(
     recv_y: pl.Tensor[[N_LOCAL, RECV_MAX, D], pl.BF16],
     recv_r_route_out: pl.Tensor[[N_LOCAL, RECV_MAX], pl.INT32],
@@ -378,13 +378,13 @@ def combine(
     # ffn_out[t] = sh[t] + Sigma_k routed_y_buf[t*TOPK+k]. deps on combine_wait so
     # every peer's remote write into this rank's routed_y_buf has landed -- the local
     # RAW edge alone would only order after this rank's own outgoing puts.
-    # A direct call lets @pl.jit specialize the callable referenced by the
+    # A direct call lets @pl.jit_specializer specialize the callable referenced by the
     # spmd_submit below. This constant-false branch is removed before codegen.
     if False:
         _ffn_out_specialize = pl.create_tensor([T, D], dtype=pl.BF16)
         shared_routed(sh, routed_y_buf, _ffn_out_specialize, num_tokens)
     ffn_out, _reduce_tid = pl.spmd_submit(
-        self.shared_routed,  # noqa: F821 - materialized as a @pl.program method by @pl.jit
+        self.shared_routed,  # noqa: F821 - materialized as a @pl.program method by @pl.jit_specializer
         sh,
         pl.no_dep(routed_y_buf),
         ffn_out,
@@ -394,7 +394,7 @@ def combine(
     )
 
 
-@pl.jit.inline(auto_scope=False)
+@pl.jit_specializer.inline(auto_scope=False)
 def moe(
     # model inputs
     x_hc: pl.Tensor[[T, HC_MULT, D], pl.FP32],
@@ -497,7 +497,7 @@ def moe(
     return x_next
 
 
-@pl.jit
+@pl.jit_specializer
 def moe_test(
     # model inputs
     x_hc: pl.Tensor[[T, HC_MULT, D], pl.FP32],
@@ -554,7 +554,7 @@ def moe_test(
     return x_next
 
 
-@pl.jit.host
+@pl.jit_specializer.host
 def l3_moe(
     x_hc: pl.Tensor[[N_RANKS, T, HC_MULT, D], pl.FP32],
     hc_ffn_fn: pl.Tensor[[N_RANKS, MIX_HC, HC_DIM], pl.FP32],
