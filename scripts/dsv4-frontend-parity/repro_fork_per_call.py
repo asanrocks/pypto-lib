@@ -1,7 +1,7 @@
 # Copyright (c) PyPTO Contributors.
 # This program is free software, you can redistribute it and/or modify it under the terms and conditions of
 # CANN Open Software License Agreement Version 2.0 (the "License").
-# Please refer to the License for details. You should not use this file except in compliance with the License.
+# Please refer to the License for details. You may not use this file except in compliance with the License.
 # THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
 # INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 # See LICENSE in the root of the software repository for the full text of the License.
@@ -98,8 +98,7 @@ def _call_kwargs_ok(self: Any, *args: Any, **kwargs: Any) -> Any:
         )
     if len(args) != len(self._param_names):
         raise TypeError(
-            f"call to {self.kernel.__name__!r} expects {len(self._param_names)} "
-            f"argument(s), got {len(args)}"
+            f"call to {self.kernel.__name__!r} expects {len(self._param_names)} argument(s), got {len(args)}"
         )
     if active_frame() is not None:
         return self._emit_detached_call(args, kwargs)

@@ -36,6 +36,9 @@ branch's codegen regardless of frontend.
 | ``probe_callee_lane_baking.py`` | The callee lane *does* propagate host values (the callee folds), but the detached ``ir.Call`` fails on arg count — the one missing mechanism for per-call specialization. |
 | ``repro_corpus_end_to_end.py`` | Corpus sweep (38/38 import), the real staged branch in ``gate``, and the end-to-end ``l3_moe`` compile (green under an accepted ptoas; the installed-newer ptoas failure is toolchain skew, not tracing). |
 | ``repro_fork_per_call.py`` | The fork experiment: bare-param scalars + three in-process callee-lane patches make values flow through the whole tree — ``route_sort`` pruned, compile green. This is the experiment ``models/deepseek/tracing-v4-pro`` + ``verify_parity.py`` formalize. |
+| ``golden_tracing.py`` | **On-device golden run** (2026-09: PASS, layer_id=0/T=8/EP=2, 2 cards): builds the tracing program per call, drops the baked-scalar specs, compiles under ptoas 0.54, dispatches, validates ``x_next`` vs the torch golden. Self-sufficient bootstrap: ptoas-0.54 shim, worktree runtime on sys.path (never ``pip install ./runtime`` — the installed copy network-clones pto-isa into site-packages at dispatch time and hangs in a task), pto-isa seeded from the local sibling at the pin. |
+| ``run_golden_tracing.sh`` | One-command reproduction of the golden run: host compile-only smoke, then the 2-card device run via task-submit. Passthrough args after ``--`` (e.g. ``-- --layer-id 1``); ``--compile-only`` stops after stage 1. |
+| ``INVESTIGATION-postpass-nondeterminism.md`` | Post-pass parity flakiness: root-caused to two C++ pointer-keyed ``unordered_set`` iteration walks (InlineFunctions name suffixes; OutlineIncoreScopes result-tuple order) — per-process ASLR order, self-consistent programs, numerically irrelevant. Also the residual classification of the 8 post-pass DIFFERs. |
 
 ## The three frontend gaps the fork experiment surfaced
 
