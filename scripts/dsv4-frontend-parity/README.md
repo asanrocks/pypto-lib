@@ -51,5 +51,8 @@ branch's codegen regardless of frontend.
 Known residual divergences vs the AST-era specializer (by design of the
 minimal fork): the specializer keeps baked scalars as (dead) signature
 params, and ``shared_routed`` (a ``pl.spmd_submit`` callee kept eager) does
-not get its ``num_tokens`` baked. See ``verify_parity.py`` output for the
-live comparison.
+not get its ``num_tokens`` baked. The live per-function comparison lives
+in ``models/deepseek/tracing-v4-pro/verify_parity.py`` — as of 2026-09 it
+additionally surfaced a genuine tracer gap: the FOR-form ``pl.spmd`` drops
+``allow_early_resolve`` (the with-form preserves it; the corpus declares
+it).
