@@ -24,6 +24,7 @@ only (mirrors ``decode_fwd``).
 """
 
 import argparse
+import dataclasses
 
 import pypto.language as pl
 import pypto.language.distributed as pld
@@ -114,6 +115,7 @@ from rmsnorm import rms_norm
 # CSA total = 20 (loop) + 1 (last) = 21 ; HCA total = 20.
 # ---------------------------------------------------------------------------
 from layering import AttnStacks, MoeStacks, attn_head, attn_out, layer_moe
+from packs import Pack
 from packs import CmpState, CmpWeights, IdxKv, MoeWindows
 
 MODEL_NUM_LAYERS = MODEL_CONFIG.num_hidden_layers
@@ -217,6 +219,105 @@ RESIDENT_CACHE_NAMES = frozenset(CACHE_NAMES)
 # Every cache in this set is mutated by one of the packed attention/compressor
 # kernels and must remain visible to the following decode invocation.
 RESIDENT_CACHE_OUTPUT_NAMES = RESIDENT_CACHE_NAMES
+
+
+# ---- kind-specific stacked weights (per-kind-layer stacking, prefill order) ----
+
+
+@dataclasses.dataclass(frozen=True)
+class CsaStacks(Pack):
+    """The per-CSA-layer-stacked compressor/indexer weights (prefill_fwd's params)."""
+
+    csa_cmp_wkv: pl.Tensor
+    csa_cmp_wgate: pl.Tensor
+    csa_cmp_ape: pl.Tensor
+    csa_cmp_norm_w: pl.Tensor
+    csa_compress_state: pl.Tensor
+    csa_hadamard_idx: pl.Tensor
+    csa_idx_wq_b: pl.Tensor
+    csa_idx_wq_b_scale: pl.Tensor
+    csa_weights_proj: pl.Tensor
+    csa_inner_wkv: pl.Tensor
+    csa_inner_wgate: pl.Tensor
+    csa_inner_ape: pl.Tensor
+    csa_inner_norm_w: pl.Tensor
+    csa_inner_compress_state: pl.Tensor
+
+
+@dataclasses.dataclass(frozen=True)
+class CsaKindView(Pack):
+    """One CSA kind-layer's operand groups (block tables joined at the call)."""
+
+    main_w: CmpWeights
+    main_state: pl.Tensor
+    hadamard: pl.Tensor
+    idx_wq_b: pl.Tensor
+    idx_wq_b_scale: pl.Tensor
+    weights_proj: pl.Tensor
+    inner_w: CmpWeights
+    inner_state: pl.Tensor
+
+
+@dataclasses.dataclass(frozen=True)
+class HcaStacks(Pack):
+    """The per-HCA-layer-stacked compressor weights (prefill_fwd's params)."""
+
+    hca_cmp_wkv: pl.Tensor
+    hca_cmp_wgate: pl.Tensor
+    hca_cmp_ape: pl.Tensor
+    hca_cmp_norm_w: pl.Tensor
+    hca_compress_state: pl.Tensor
+
+
+@dataclasses.dataclass(frozen=True)
+class HcaKindView(Pack):
+    """One HCA kind-layer's operand groups (block table joined at the call)."""
+
+    main_w: CmpWeights
+    main_state: pl.Tensor
+
+
+@pl.expand
+def csa_kind(s: CsaStacks, i) -> CsaKindView:
+    """Slice one CSA kind-layer's compressor/indexer groups (i = kind-layer index)."""
+    csa_cmp_wkv = pl.slice(s.csa_cmp_wkv, [CSA_MAIN_OUT_DIM, D], [i * CSA_MAIN_OUT_DIM, 0])
+    csa_cmp_wgate = pl.slice(s.csa_cmp_wgate, [CSA_MAIN_OUT_DIM, D], [i * CSA_MAIN_OUT_DIM, 0])
+    csa_cmp_ape = pl.slice(s.csa_cmp_ape, [CSA_COMPRESS_RATIO, CSA_MAIN_OUT_DIM], [i * CSA_COMPRESS_RATIO, 0])
+    csa_cmp_norm_w = pl.slice(s.csa_cmp_norm_w, [HEAD_DIM], [i * HEAD_DIM])
+    csa_compress_state = pl.slice(s.csa_compress_state, [CSA_STATE_BLOCK_NUM, CSA_STATE_BLOCK_SIZE, CSA_COMPRESS_STATE_DIM], [i * CSA_STATE_BLOCK_NUM, 0, 0])
+    csa_hadamard_idx = pl.slice(s.csa_hadamard_idx, [IDX_HEAD_DIM, IDX_HEAD_DIM], [i * IDX_HEAD_DIM, 0])
+    csa_idx_wq_b = pl.slice(s.csa_idx_wq_b, [Q_LORA, IDX_N_HEADS * IDX_HEAD_DIM], [i * Q_LORA, 0])
+    csa_idx_wq_b_scale = pl.slice(s.csa_idx_wq_b_scale, [IDX_N_HEADS * IDX_HEAD_DIM], [i * IDX_N_HEADS * IDX_HEAD_DIM])
+    csa_weights_proj = pl.slice(s.csa_weights_proj, [D, IDX_N_HEADS], [i * D, 0])
+    csa_inner_wkv = pl.slice(s.csa_inner_wkv, [INNER_OUT_DIM, D], [i * INNER_OUT_DIM, 0])
+    csa_inner_wgate = pl.slice(s.csa_inner_wgate, [INNER_OUT_DIM, D], [i * INNER_OUT_DIM, 0])
+    csa_inner_ape = pl.slice(s.csa_inner_ape, [CSA_COMPRESS_RATIO, INNER_OUT_DIM], [i * CSA_COMPRESS_RATIO, 0])
+    csa_inner_norm_w = pl.slice(s.csa_inner_norm_w, [IDX_HEAD_DIM], [i * IDX_HEAD_DIM])
+    csa_inner_compress_state = pl.slice(s.csa_inner_compress_state, [INNER_STATE_BLOCK_NUM, INNER_STATE_BLOCK_SIZE, CSA_INNER_COMPRESS_STATE_DIM], [i * INNER_STATE_BLOCK_NUM, 0, 0])
+    return CsaKindView(
+        main_w=CmpWeights(csa_cmp_wkv, csa_cmp_wgate, csa_cmp_ape, csa_cmp_norm_w),
+        main_state=csa_compress_state,
+        hadamard=csa_hadamard_idx,
+        idx_wq_b=csa_idx_wq_b,
+        idx_wq_b_scale=csa_idx_wq_b_scale,
+        weights_proj=csa_weights_proj,
+        inner_w=CmpWeights(csa_inner_wkv, csa_inner_wgate, csa_inner_ape, csa_inner_norm_w),
+        inner_state=csa_inner_compress_state,
+    )
+
+
+@pl.expand
+def hca_kind(s: HcaStacks, i) -> HcaKindView:
+    """Slice one HCA kind-layer's compressor groups (i = kind-layer index)."""
+    hca_cmp_wkv = pl.slice(s.hca_cmp_wkv, [HCA_MAIN_OUT_DIM, D], [i * HCA_MAIN_OUT_DIM, 0])
+    hca_cmp_wgate = pl.slice(s.hca_cmp_wgate, [HCA_MAIN_OUT_DIM, D], [i * HCA_MAIN_OUT_DIM, 0])
+    hca_cmp_ape = pl.slice(s.hca_cmp_ape, [HCA_COMPRESS_RATIO, HCA_MAIN_OUT_DIM], [i * HCA_COMPRESS_RATIO, 0])
+    hca_cmp_norm_w = pl.slice(s.hca_cmp_norm_w, [HEAD_DIM], [i * HEAD_DIM])
+    hca_compress_state = pl.slice(s.hca_compress_state, [HCA_STATE_BLOCK_NUM, HCA_STATE_BLOCK_SIZE, HCA_COMPRESS_STATE_DIM], [i * HCA_STATE_BLOCK_NUM, 0, 0])
+    return HcaKindView(
+        main_w=CmpWeights(hca_cmp_wkv, hca_cmp_wgate, hca_cmp_ape, hca_cmp_norm_w),
+        main_state=hca_compress_state,
+    )
 
 
 @pl.jit(auto_scope=False)
@@ -324,6 +425,12 @@ def prefill_fwd(
         routed_w1, routed_w1_scale, routed_w3, routed_w3_scale, routed_w2, routed_w2_scale,
         shared_w1, shared_w1_scale, shared_w3, shared_w3_scale, shared_w2, shared_w2_scale,
     )
+    csa_stacks = CsaStacks(
+        csa_cmp_wkv, csa_cmp_wgate, csa_cmp_ape, csa_cmp_norm_w, csa_compress_state,
+        csa_hadamard_idx, csa_idx_wq_b, csa_idx_wq_b_scale, csa_weights_proj,
+        csa_inner_wkv, csa_inner_wgate, csa_inner_ape, csa_inner_norm_w, csa_inner_compress_state,
+    )
+    hca_stacks = HcaStacks(hca_cmp_wkv, hca_cmp_wgate, hca_cmp_ape, hca_cmp_norm_w, hca_compress_state)
     moe_windows = MoeWindows(recv_meta, recv_x, recv_aux, recv_route, arrived, data_arrived,
                              routed_y_buf, combine_arrived)
 
@@ -371,20 +478,7 @@ def prefill_fwd(
         csa_moe_epoch: pl.Scalar[pl.INT32] = pl.cast(loop_i * 2 + 3, pl.INT32)
         hca_moe_epoch: pl.Scalar[pl.INT32] = pl.cast(loop_i * 2 + 4, pl.INT32)
         h_csa = attn_head(attn_stacks, csa_layer)
-        csa_cmp_wkv_csa: pl.Tensor[[CSA_MAIN_OUT_DIM, D], pl.BF16] = pl.slice(csa_cmp_wkv, [CSA_MAIN_OUT_DIM, D], [loop_i * CSA_MAIN_OUT_DIM, 0])
-        csa_cmp_wgate_csa: pl.Tensor[[CSA_MAIN_OUT_DIM, D], pl.BF16] = pl.slice(csa_cmp_wgate, [CSA_MAIN_OUT_DIM, D], [loop_i * CSA_MAIN_OUT_DIM, 0])
-        csa_cmp_ape_csa: pl.Tensor[[CSA_COMPRESS_RATIO, CSA_MAIN_OUT_DIM], pl.FP32] = pl.slice(csa_cmp_ape, [CSA_COMPRESS_RATIO, CSA_MAIN_OUT_DIM], [loop_i * CSA_COMPRESS_RATIO, 0])
-        csa_cmp_norm_w_csa: pl.Tensor[[HEAD_DIM], pl.BF16] = pl.slice(csa_cmp_norm_w, [HEAD_DIM], [loop_i * HEAD_DIM])
-        csa_compress_state_csa: pl.Tensor[[CSA_STATE_BLOCK_NUM, CSA_STATE_BLOCK_SIZE, CSA_COMPRESS_STATE_DIM], pl.FP32] = pl.slice(csa_compress_state, [CSA_STATE_BLOCK_NUM, CSA_STATE_BLOCK_SIZE, CSA_COMPRESS_STATE_DIM], [loop_i * CSA_STATE_BLOCK_NUM, 0, 0])
-        csa_hadamard_idx_csa: pl.Tensor[[IDX_HEAD_DIM, IDX_HEAD_DIM], pl.BF16] = pl.slice(csa_hadamard_idx, [IDX_HEAD_DIM, IDX_HEAD_DIM], [loop_i * IDX_HEAD_DIM, 0])
-        csa_idx_wq_b_csa: pl.Tensor[[Q_LORA, IDX_N_HEADS * IDX_HEAD_DIM], pl.INT8] = pl.slice(csa_idx_wq_b, [Q_LORA, IDX_N_HEADS * IDX_HEAD_DIM], [loop_i * Q_LORA, 0])
-        csa_idx_wq_b_scale_csa: pl.Tensor[[IDX_N_HEADS * IDX_HEAD_DIM], pl.FP32] = pl.slice(csa_idx_wq_b_scale, [IDX_N_HEADS * IDX_HEAD_DIM], [loop_i * IDX_N_HEADS * IDX_HEAD_DIM])
-        csa_weights_proj_csa: pl.Tensor[[D, IDX_N_HEADS], pl.BF16] = pl.slice(csa_weights_proj, [D, IDX_N_HEADS], [loop_i * D, 0])
-        csa_inner_wkv_csa: pl.Tensor[[INNER_OUT_DIM, D], pl.BF16] = pl.slice(csa_inner_wkv, [INNER_OUT_DIM, D], [loop_i * INNER_OUT_DIM, 0])
-        csa_inner_wgate_csa: pl.Tensor[[INNER_OUT_DIM, D], pl.BF16] = pl.slice(csa_inner_wgate, [INNER_OUT_DIM, D], [loop_i * INNER_OUT_DIM, 0])
-        csa_inner_ape_csa: pl.Tensor[[CSA_COMPRESS_RATIO, INNER_OUT_DIM], pl.FP32] = pl.slice(csa_inner_ape, [CSA_COMPRESS_RATIO, INNER_OUT_DIM], [loop_i * CSA_COMPRESS_RATIO, 0])
-        csa_inner_norm_w_csa: pl.Tensor[[IDX_HEAD_DIM], pl.BF16] = pl.slice(csa_inner_norm_w, [IDX_HEAD_DIM], [loop_i * IDX_HEAD_DIM])
-        csa_inner_compress_state_csa: pl.Tensor[[INNER_STATE_BLOCK_NUM, INNER_STATE_BLOCK_SIZE, CSA_INNER_COMPRESS_STATE_DIM], pl.FP32] = pl.slice(csa_inner_compress_state, [INNER_STATE_BLOCK_NUM, INNER_STATE_BLOCK_SIZE, CSA_INNER_COMPRESS_STATE_DIM], [loop_i * INNER_STATE_BLOCK_NUM, 0, 0])
+        c_csa = csa_kind(csa_stacks, loop_i)
         kv_cache_csa: pl.Tensor[[CSA_ORI_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], pl.BF16] = pl.slice(kv_cache, [CSA_ORI_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], [csa_layer * CSA_ORI_BLOCK_NUM, 0, 0, 0])
         cmp_kv_csa: pl.Tensor[[CSA_CMP_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], pl.BF16] = pl.slice(cmp_kv, [CSA_CMP_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], [csa_layer * CSA_CMP_BLOCK_NUM, 0, 0, 0])
         idx_kv_cache_csa: pl.Tensor[[PREFILL_IDX_BLOCK_NUM, BLOCK_SIZE, 1, IDX_HEAD_DIM], pl.INT8] = pl.slice(idx_kv_cache, [PREFILL_IDX_BLOCK_NUM, BLOCK_SIZE, 1, IDX_HEAD_DIM], [loop_i * PREFILL_IDX_BLOCK_NUM, 0, 0, 0])
@@ -396,12 +490,9 @@ def prefill_fwd(
         with pl.scope():
             prefill_attention_csa(
                 hidden, *h_csa.hc, *h_csa.qkv, freqs_cos, freqs_sin,
-                *CmpWeights(csa_cmp_wkv_csa, csa_cmp_wgate_csa, csa_cmp_ape_csa, csa_cmp_norm_w_csa),
-                *CmpState(csa_compress_state_csa, csa_compress_state_block_table),
-                csa_hadamard_idx_csa,
-                csa_idx_wq_b_csa, csa_idx_wq_b_scale_csa, csa_weights_proj_csa,
-                *CmpWeights(csa_inner_wkv_csa, csa_inner_wgate_csa, csa_inner_ape_csa, csa_inner_norm_w_csa),
-                *CmpState(csa_inner_compress_state_csa, csa_inner_compress_state_block_table),
+                *c_csa.main_w, *CmpState(c_csa.main_state, csa_compress_state_block_table),
+                c_csa.hadamard, c_csa.idx_wq_b, c_csa.idx_wq_b_scale, c_csa.weights_proj,
+                *c_csa.inner_w, *CmpState(c_csa.inner_state, csa_inner_compress_state_block_table),
                 kv_cache_csa, ori_block_table, ori_slot_mapping,
                 cmp_kv_csa, cmp_block_table, *IdxKv(idx_kv_cache_csa, idx_kv_scale_csa, idx_block_table),
                 position_ids, csa_cmp_slot_mapping, csa_idx_slot_mapping,
@@ -415,11 +506,7 @@ def prefill_fwd(
                 hidden_mid, *moe_windows, csa_layer, nt, my_rank, csa_moe_epoch,
             )
         h_hca = attn_head(attn_stacks, hca_layer)
-        hca_cmp_wkv_hca: pl.Tensor[[HCA_MAIN_OUT_DIM, D], pl.BF16] = pl.slice(hca_cmp_wkv, [HCA_MAIN_OUT_DIM, D], [loop_i * HCA_MAIN_OUT_DIM, 0])
-        hca_cmp_wgate_hca: pl.Tensor[[HCA_MAIN_OUT_DIM, D], pl.BF16] = pl.slice(hca_cmp_wgate, [HCA_MAIN_OUT_DIM, D], [loop_i * HCA_MAIN_OUT_DIM, 0])
-        hca_cmp_ape_hca: pl.Tensor[[HCA_COMPRESS_RATIO, HCA_MAIN_OUT_DIM], pl.FP32] = pl.slice(hca_cmp_ape, [HCA_COMPRESS_RATIO, HCA_MAIN_OUT_DIM], [loop_i * HCA_COMPRESS_RATIO, 0])
-        hca_cmp_norm_w_hca: pl.Tensor[[HEAD_DIM], pl.BF16] = pl.slice(hca_cmp_norm_w, [HEAD_DIM], [loop_i * HEAD_DIM])
-        hca_compress_state_hca: pl.Tensor[[HCA_STATE_BLOCK_NUM, HCA_STATE_BLOCK_SIZE, HCA_COMPRESS_STATE_DIM], pl.FP32] = pl.slice(hca_compress_state, [HCA_STATE_BLOCK_NUM, HCA_STATE_BLOCK_SIZE, HCA_COMPRESS_STATE_DIM], [loop_i * HCA_STATE_BLOCK_NUM, 0, 0])
+        c_hca = hca_kind(hca_stacks, loop_i)
         kv_cache_hca: pl.Tensor[[CSA_ORI_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], pl.BF16] = pl.slice(kv_cache, [CSA_ORI_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], [hca_layer * CSA_ORI_BLOCK_NUM, 0, 0, 0])
         cmp_kv_hca: pl.Tensor[[CSA_CMP_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], pl.BF16] = pl.slice(cmp_kv, [CSA_CMP_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], [hca_layer * CSA_CMP_BLOCK_NUM, 0, 0, 0])
         o_hca = attn_out(attn_stacks, hca_layer)
@@ -428,8 +515,7 @@ def prefill_fwd(
         with pl.scope():
             prefill_attention_hca(
                 hidden_mid, *h_hca.hc, *h_hca.qkv, freqs_cos, freqs_sin,
-                *CmpWeights(hca_cmp_wkv_hca, hca_cmp_wgate_hca, hca_cmp_ape_hca, hca_cmp_norm_w_hca),
-                *CmpState(hca_compress_state_hca, hca_compress_state_block_table),
+                *c_hca.main_w, *CmpState(c_hca.main_state, hca_compress_state_block_table),
                 kv_cache_hca, ori_slot_mapping, ori_block_table,
                 cmp_kv_hca, cmp_block_table,
                 position_ids, hca_cmp_slot_mapping, hca_state_slot_mapping,
@@ -447,20 +533,7 @@ def prefill_fwd(
     csa_order_last: pl.Scalar[pl.INT32] = pl.cast(CSA_LAST_ORDER, pl.INT32)
     last_moe_epoch: pl.Scalar[pl.INT32] = pl.cast(LAST_MOE_EPOCH, pl.INT32)
     h_last = attn_head(attn_stacks, csa_layer_last)
-    csa_cmp_wkv_last: pl.Tensor[[CSA_MAIN_OUT_DIM, D], pl.BF16] = pl.slice(csa_cmp_wkv, [CSA_MAIN_OUT_DIM, D], [csa_order_last * CSA_MAIN_OUT_DIM, 0])
-    csa_cmp_wgate_last: pl.Tensor[[CSA_MAIN_OUT_DIM, D], pl.BF16] = pl.slice(csa_cmp_wgate, [CSA_MAIN_OUT_DIM, D], [csa_order_last * CSA_MAIN_OUT_DIM, 0])
-    csa_cmp_ape_last: pl.Tensor[[CSA_COMPRESS_RATIO, CSA_MAIN_OUT_DIM], pl.FP32] = pl.slice(csa_cmp_ape, [CSA_COMPRESS_RATIO, CSA_MAIN_OUT_DIM], [csa_order_last * CSA_COMPRESS_RATIO, 0])
-    csa_cmp_norm_w_last: pl.Tensor[[HEAD_DIM], pl.BF16] = pl.slice(csa_cmp_norm_w, [HEAD_DIM], [csa_order_last * HEAD_DIM])
-    csa_compress_state_last: pl.Tensor[[CSA_STATE_BLOCK_NUM, CSA_STATE_BLOCK_SIZE, CSA_COMPRESS_STATE_DIM], pl.FP32] = pl.slice(csa_compress_state, [CSA_STATE_BLOCK_NUM, CSA_STATE_BLOCK_SIZE, CSA_COMPRESS_STATE_DIM], [csa_order_last * CSA_STATE_BLOCK_NUM, 0, 0])
-    csa_hadamard_idx_last: pl.Tensor[[IDX_HEAD_DIM, IDX_HEAD_DIM], pl.BF16] = pl.slice(csa_hadamard_idx, [IDX_HEAD_DIM, IDX_HEAD_DIM], [csa_order_last * IDX_HEAD_DIM, 0])
-    csa_idx_wq_b_last: pl.Tensor[[Q_LORA, IDX_N_HEADS * IDX_HEAD_DIM], pl.INT8] = pl.slice(csa_idx_wq_b, [Q_LORA, IDX_N_HEADS * IDX_HEAD_DIM], [csa_order_last * Q_LORA, 0])
-    csa_idx_wq_b_scale_last: pl.Tensor[[IDX_N_HEADS * IDX_HEAD_DIM], pl.FP32] = pl.slice(csa_idx_wq_b_scale, [IDX_N_HEADS * IDX_HEAD_DIM], [csa_order_last * IDX_N_HEADS * IDX_HEAD_DIM])
-    csa_weights_proj_last: pl.Tensor[[D, IDX_N_HEADS], pl.BF16] = pl.slice(csa_weights_proj, [D, IDX_N_HEADS], [csa_order_last * D, 0])
-    csa_inner_wkv_last: pl.Tensor[[INNER_OUT_DIM, D], pl.BF16] = pl.slice(csa_inner_wkv, [INNER_OUT_DIM, D], [csa_order_last * INNER_OUT_DIM, 0])
-    csa_inner_wgate_last: pl.Tensor[[INNER_OUT_DIM, D], pl.BF16] = pl.slice(csa_inner_wgate, [INNER_OUT_DIM, D], [csa_order_last * INNER_OUT_DIM, 0])
-    csa_inner_ape_last: pl.Tensor[[CSA_COMPRESS_RATIO, INNER_OUT_DIM], pl.FP32] = pl.slice(csa_inner_ape, [CSA_COMPRESS_RATIO, INNER_OUT_DIM], [csa_order_last * CSA_COMPRESS_RATIO, 0])
-    csa_inner_norm_w_last: pl.Tensor[[IDX_HEAD_DIM], pl.BF16] = pl.slice(csa_inner_norm_w, [IDX_HEAD_DIM], [csa_order_last * IDX_HEAD_DIM])
-    csa_inner_compress_state_last: pl.Tensor[[INNER_STATE_BLOCK_NUM, INNER_STATE_BLOCK_SIZE, CSA_INNER_COMPRESS_STATE_DIM], pl.FP32] = pl.slice(csa_inner_compress_state, [INNER_STATE_BLOCK_NUM, INNER_STATE_BLOCK_SIZE, CSA_INNER_COMPRESS_STATE_DIM], [csa_order_last * INNER_STATE_BLOCK_NUM, 0, 0])
+    c_last = csa_kind(csa_stacks, csa_order_last)
     kv_cache_last: pl.Tensor[[CSA_ORI_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], pl.BF16] = pl.slice(kv_cache, [CSA_ORI_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], [csa_layer_last * CSA_ORI_BLOCK_NUM, 0, 0, 0])
     cmp_kv_last: pl.Tensor[[CSA_CMP_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], pl.BF16] = pl.slice(cmp_kv, [CSA_CMP_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], [csa_layer_last * CSA_CMP_BLOCK_NUM, 0, 0, 0])
     idx_kv_cache_last: pl.Tensor[[PREFILL_IDX_BLOCK_NUM, BLOCK_SIZE, 1, IDX_HEAD_DIM], pl.INT8] = pl.slice(idx_kv_cache, [PREFILL_IDX_BLOCK_NUM, BLOCK_SIZE, 1, IDX_HEAD_DIM], [csa_order_last * PREFILL_IDX_BLOCK_NUM, 0, 0, 0])
@@ -471,12 +544,9 @@ def prefill_fwd(
     with pl.scope():
         prefill_attention_csa(
             hidden, *h_last.hc, *h_last.qkv, freqs_cos, freqs_sin,
-            *CmpWeights(csa_cmp_wkv_last, csa_cmp_wgate_last, csa_cmp_ape_last, csa_cmp_norm_w_last),
-            *CmpState(csa_compress_state_last, csa_compress_state_block_table),
-            csa_hadamard_idx_last,
-            csa_idx_wq_b_last, csa_idx_wq_b_scale_last, csa_weights_proj_last,
-            *CmpWeights(csa_inner_wkv_last, csa_inner_wgate_last, csa_inner_ape_last, csa_inner_norm_w_last),
-            *CmpState(csa_inner_compress_state_last, csa_inner_compress_state_block_table),
+            *c_last.main_w, *CmpState(c_last.main_state, csa_compress_state_block_table),
+            c_last.hadamard, c_last.idx_wq_b, c_last.idx_wq_b_scale, c_last.weights_proj,
+            *c_last.inner_w, *CmpState(c_last.inner_state, csa_inner_compress_state_block_table),
             kv_cache_last, ori_block_table, ori_slot_mapping,
             cmp_kv_last, cmp_block_table, *IdxKv(idx_kv_cache_last, idx_kv_scale_last, idx_block_table),
             position_ids, csa_cmp_slot_mapping, csa_idx_slot_mapping,
