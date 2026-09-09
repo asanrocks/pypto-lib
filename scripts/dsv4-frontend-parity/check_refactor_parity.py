@@ -3,52 +3,52 @@
 # CANN Open Software License Agreement Version 2.0 (the "License").
 # You should refer to the License for details. You should not use this file except in compliance with the License.
 # THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
-# INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE,
+# INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT OF MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE,
 # See LICENSE in the root of the software repository for the full text of the License.
 # -----------------------------------------------------------------------------------------------------------
 """Refactor-corpus IR verifier: ``refactor-v4-pro`` vs ``tracing-v4-pro``.
 
-The oracle chain (2026-09, see the parity README):
+The verification ladder for the DeepSeek refactor (2026-09, see the parity
+README):
 
-    v4-pro (AST, frozen) --semantic--> tracing-v4-pro --IR equality--> refactor-v4-pro
+    v4-pro (AST, frozen) --semantics--> tracing-v4-pro --IR equality--> refactor-v4-pro
 
-The semantic edge is device-golden territory (the entrance-parity
-two-tier split). This script owns the IR edge: a refactor unit's whole
-contract is "same program, better source", so the refactored corpus is
-enforced by **post-pass structural IR equality** against the tracing
-corpus — the level where the inheritance argument runs (post-pass-equal ⇒
-the refactor inherits every validation the tracing corpus has: the device
-goldens and the AST daily-CI inheritance alike). Both sides are built with
-the SAME tracing builder; only the corpus directory differs, so any
-verdict but EQUAL is the refactor's doing, never the frontend's.
+The semantics rung is owned elsewhere (``check_entrance_parity.py``'s
+two-tier split plus the device goldens). This script is the quick IR rung:
+run each mega kernel's ``__main__`` in both corpora, let the lazy jit lane
+assemble the multi-function program (entry plus every callee reached
+in-trace, as detached ``ir.Call``s), and compare the **pre-pass**
+``pl.program`` with structural equality. No AST side, no pass pipeline, no
+compilation.
 
-The calibration contract: on the verbatim initial copy, every case must
-come back EQUAL. Thereafter each refactor unit re-runs its modules live —
-no manifest pinning; a refactor whose result needs pinning has failed.
+Why pre-pass suffices: both corpora are built by the same tracing builder
+and compiled by the same pipeline, so structurally equal pre-pass programs
+*are* the same program — every downstream validation (device goldens and
+AST daily-CI inheritance alike) follows, and the only possible post-pass
+divergence is the known cosmetic pipeline nondeterminism, which cannot
+appear pre-pass. Dropping the pipeline also removes the flake-retry
+machinery entirely (it existed only to absorb that nondeterminism), so the
+verdict is deterministic and single-process.
 
-Per case, both corpora's module ``__main__``s are captured via the patched
-``golden.run_jit`` (the same capture ``check_entrance_parity.py`` uses),
-built into pre-pass programs (eager decoration assembly / lazy per-call
-lane), run through the Default pass pipeline, and compared per function
-with ``assert_structural_equal(..., enable_auto_mapping=True)``. Cosmetic
-renames pass (auto-mapping); function-set mismatches (helper extraction /
-merging) fail by design — such units owe device goldens instead.
+The default sweep is the mega-kernel set (decode/prefill fwd, decode/prefill
+mtp, lm_head): each stacks all 43 layers with separate HCA/CSA/SWA weight
+groups, so one run instantiates every attention variant, both compressor
+ratios, the indexer, and MoE. ``--module X`` checks one corpus module;
+``--all`` checks every corpus module (still pre-pass, still fast). A
+coverage report names corpus entrances the sweep did not exercise.
 
-Flake handling: the pass pipeline is nondeterministic across processes
-(pointer-keyed unordered_set walks; INVESTIGATION-postpass-nondeterminism.md),
-adding a spurious diff ~1/3 of runs. DIFFER is retried in a fresh process
-up to --retries times; EQUAL in any run wins (a flake only adds diffs).
+Calibration contract: on the verbatim initial copy every case must be
+EQUAL. Live-only, no manifest pinning — a refactor whose result needs
+pinning has failed.
 
-Run (host only — no NPU, no ptoas; stops before codegen):
+Run (host only — no NPU, no ptoas):
 
-    <pypto-worktree>/.venv/bin/python check_refactor_parity.py [--module moe] [--retries 3]
+    <pypto-worktree>/.venv/bin/python check_refactor_parity.py [--module moe | --all]
 """
 
 import argparse
-import json
 import os
 import pathlib
-import subprocess
 import sys
 import warnings
 from typing import Any
@@ -64,7 +64,8 @@ LIB_ROOT = SCRIPT_DIR.parents[1]
 BASELINE_DIR = LIB_ROOT / "models" / "deepseek" / "tracing-v4-pro"
 CANDIDATE_DIR = LIB_ROOT / "models" / "deepseek" / "refactor-v4-pro"
 
-CHILD_MARKER = "##CASE## "
+# Mega kernels: each drives the full downstream tree through the lazy lane.
+MEGA_MODULES = ["decode_fwd", "prefill_fwd", "decode_mtp", "prefill_mtp", "lm_head"]
 
 SIDES = (("baseline", BASELINE_DIR), ("candidate", CANDIDATE_DIR))
 
@@ -82,37 +83,20 @@ def _purge_corpus_modules() -> None:
             sys.path.remove(p)
 
 
-def _apply_retired_lane_patches() -> None:
-    """The retired fork patches — a no-op since the callee lane landed
-    in-tree. Kept (imported from the baseline corpus's verify_parity, the
-    same module the entrance checker uses) so both checkers stay
-    behaviorally identical."""
-    sys.path.insert(0, str(BASELINE_DIR))
-    try:
-        import verify_parity as V
-
-        V._apply_callee_lane_patches()
-    finally:
-        sys.path.remove(str(BASELINE_DIR))
-
-
 def _build_side(module: str, corpus_dir: pathlib.Path) -> list[dict[str, Any]]:
     """Run <corpus_dir>/<module>.py's __main__ with capture on; build every
-    captured case into a pre-pass program. Mirrors check_entrance_parity's
-    tracing side exactly."""
+    captured case into a pre-pass program (eager decoration assembly / lazy
+    per-call lane). Mirrors check_entrance_parity's tracing side exactly."""
     _purge_corpus_modules()
     sys.path.insert(0, str(LIB_ROOT))
     sys.path.insert(0, str(corpus_dir))
     os.chdir(corpus_dir)
 
-    _apply_retired_lane_patches()
     capture = CEP._capture_mainends()
     mod_globals = CEP._run_module_main(module, corpus_dir)
     cases = [{"fn": c["fn"], "specs": c["specs"]} for c in capture if c["fn"] is not None]
     corpus_mods = [
-        m
-        for m in sys.modules.values()
-        if getattr(m, "__file__", None) and str(corpus_dir) in str(m.__file__)
+        m for m in sys.modules.values() if getattr(m, "__file__", None) and str(corpus_dir) in str(m.__file__)
     ]
 
     out: list[dict[str, Any]] = []
@@ -132,125 +116,101 @@ def _build_side(module: str, corpus_dir: pathlib.Path) -> list[dict[str, Any]]:
     return out
 
 
-def run_child(module: str) -> int:
-    sides = {}
-    for label, corpus_dir in SIDES:
-        try:
-            sides[label] = _build_side(module, corpus_dir)
-        except SystemExit as e:  # argparse --help / guarded exits
-            print(f"{CHILD_MARKER}{json.dumps({'module': module, 'error': f'{label} main exited: {e}'})}")
-            return 0
-    if len(sides["baseline"]) != len(sides["candidate"]):
-        msg = {
-            "module": module,
-            "error": "case-count mismatch: "
-            f"baseline={len(sides['baseline'])} candidate={len(sides['candidate'])}",
-        }
-        print(f"{CHILD_MARKER}{json.dumps(msg)}")
-        return 0
-
-    from pypto.backend import BackendType, set_backend_type
-    from pypto.ir.pass_manager import OptimizationStrategy, PassManager
-
-    set_backend_type(BackendType.Ascend910B)
-    pm = PassManager.get_strategy(OptimizationStrategy.Default)
-    for base, cand in zip(sides["baseline"], sides["candidate"]):
-        if base["verdict"] != cand["verdict"]:
-            # a verdict flip between corpora is itself a refactor signal
-            cand.update(
-                verdict="DIFFER",
-                detail=f"verdict flip: baseline {base['verdict']} vs candidate {cand['verdict']}"
-                f" ({base.get('detail', '')} / {cand.get('detail', '')})"[:200],
-            )
-            continue
-        if base["verdict"] != "BUILT":
-            cand.update(module=module)  # SKIP_SHAPE / BUILD_ERROR carry over
-            continue
-        try:
-            post_b = pm.run_passes(base["prog"])
-            post_c = pm.run_passes(cand["prog"])
-            cand.update(CEP._compare_programs(post_b, post_c), module=module)
-        except Exception as e:  # noqa: BLE001
-            cand.update(verdict="BUILD_ERROR", detail=f"passes: {type(e).__name__}: {e}"[:200], module=module)
-    for rec in sides["candidate"]:
-        rec.pop("prog", None)
-        print(f"{CHILD_MARKER}{json.dumps(rec)}", flush=True)
-    return 0
-
-
-# ---------------------------------------------------------------------------
-# parent: per-module subprocess, flake retry, verdict table
-# ---------------------------------------------------------------------------
-
-
-def run_parent(modules: list[str], retries: int, venv_python: str, timeout: int) -> int:
+def run_sweep(modules: list[str]) -> int:
     print(f"{'module':<32} {'case':<5} {'tier':<6} {'verdict':<12} detail")
     print("-" * 110, flush=True)
     summary: dict[str, int] = {}
+    reached: set[str] = set()
+
+    def row(module: str, rec: dict[str, Any]) -> None:
+        print(
+            f"{module:<32} {rec['case']:<5} {rec.get('tier', '?'):<6} "
+            f"{rec['verdict']:<12} {rec.get('detail', '')[:70]}",
+            flush=True,
+        )
+        summary[rec["verdict"]] = summary.get(rec["verdict"], 0) + 1
+
     for m in modules:
-        runs: list[list[dict[str, Any]]] = []
-        for _attempt in range(retries + 1):
+        sides: dict[str, list[dict[str, Any]] | None] = {}
+        errors: list[str] = []
+        for label, corpus_dir in SIDES:
             try:
-                proc = subprocess.run(
-                    [venv_python, __file__, "--child", "--module", m],
-                    capture_output=True,
-                    text=True,
-                    timeout=timeout,
-                )
-                out = proc.stdout
-                timed_out = False
-            except subprocess.TimeoutExpired as e:
-                out = (e.stdout or b"").decode() if isinstance(e.stdout, bytes) else (e.stdout or "")
-                timed_out = True
-            cases = [
-                json.loads(ln[len(CHILD_MARKER) :])
-                for ln in out.splitlines()
-                if ln.startswith(CHILD_MARKER)
-            ]
-            if not cases:
-                verdict = "TIMEOUT" if timed_out else "RUN_ERROR"
-                detail = (
-                    f"no cases emitted in {timeout}s"
-                    if timed_out
-                    else ((proc.stderr or "").splitlines()[-1][:120] if proc.stderr else "no output")
-                )
-                cases = [{"module": m, "case": 0, "tier": "?", "verdict": verdict, "detail": detail}]
-                runs.append(cases)
-                break
-            runs.append(cases)
-            if all(c["verdict"] != "DIFFER" for c in cases):
-                break  # flake retry only for DIFFER
-        # a flake only ADDS diffs: if any run says EQUAL, the case is EQUAL
-        cases = []
-        for i in range(len(runs[0])):
-            rec = next((r[i] for r in runs if r[i]["verdict"] == "EQUAL"), None)
-            cases.append(rec if rec is not None else runs[-1][i])
-        for rec in cases:
-            print(
-                f"{rec['module']:<32} {rec['case']:<5} {rec.get('tier', '?'):<6} "
-                f"{rec['verdict']:<12} {rec.get('detail', '')[:70]}",
-                flush=True,
+                sides[label] = _build_side(m, corpus_dir)
+            except SystemExit as e:  # argparse --help / guarded exits
+                sides[label] = None
+                errors.append(f"{label} main exited: {e}")
+        if any(v is None for v in sides.values()):
+            row(m, {"case": 0, "tier": "?", "verdict": "RUN_ERROR", "detail": "; ".join(errors)})
+            continue
+        base, cand = sides["baseline"], sides["candidate"]
+        if len(base) != len(cand):
+            row(
+                m,
+                {
+                    "case": 0,
+                    "tier": "?",
+                    "verdict": "RUN_ERROR",
+                    "detail": f"case-count mismatch: baseline={len(base)} candidate={len(cand)}",
+                },
             )
-            summary[rec["verdict"]] = summary.get(rec["verdict"], 0) + 1
+            continue
+        for b, c in zip(base, cand):
+            if b["verdict"] != c["verdict"]:
+                # a verdict flip between corpora is itself a refactor signal
+                c.update(
+                    verdict="DIFFER",
+                    detail=(
+                        f"verdict flip: baseline {b['verdict']} vs candidate {c['verdict']}"
+                        f" ({b.get('detail', '')} / {c.get('detail', '')})"
+                    )[:200],
+                )
+            elif b["verdict"] == "BUILT":
+                reached |= set(CEP._fn_map(b["prog"]))
+                c.update(CEP._compare_programs(b["prog"], c["prog"]))
+            row(m, c)
+
     print("-" * 110)
     print(
         f"TOTAL: {sum(summary.values())} cases: " + ", ".join(f"{k}={v}" for k, v in sorted(summary.items()))
     )
-    return 0 if all(k in ("EQUAL", "SKIP_SHAPE") for k in summary) else 1
+    # Coverage net (name heuristic): a corpus entrance is exercised if its
+    # module stem (minus the decode_/prefill_ phase prefix) names a function
+    # in some built program, ignoring underscores (rmsnorm -> rms_norm).
+    # Informational — a gap means the mega kernels never reached that
+    # entrance, not a failure.
+    corpus_modules = CEP._module_names()
+
+    def _hit(stem: str) -> bool:
+        for prefix in ("decode_", "prefill_"):
+            if stem.startswith(prefix):
+                stem = stem[len(prefix) :]
+        key = stem.replace("_", "")
+        return any(key in fn.replace("_", "") for fn in reached)
+
+    uncovered = [m for m in corpus_modules if m not in modules and not _hit(m)]
+    print(
+        f"coverage: {len(corpus_modules) - len(uncovered)}/{len(corpus_modules)} corpus modules exercised"
+        f" (name heuristic); not exercised: {', '.join(uncovered) if uncovered else 'none'}",
+        flush=True,
+    )
+    return 0 if summary and all(k in ("EQUAL", "SKIP_SHAPE") for k in summary) else 1
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--child", action="store_true", help=argparse.SUPPRESS)
-    parser.add_argument("--module", type=str, default=None, help="single module (child mode / parent filter)")
-    parser.add_argument("--retries", type=int, default=3, help="fresh-process reruns on DIFFER (flake absorb)")
-    parser.add_argument("--timeout", type=int, default=600, help="per-module child timeout (s)")
+    parser.add_argument("--module", type=str, default=None, help="single corpus module (e.g. moe)")
+    parser.add_argument(
+        "--all", action="store_true", help="sweep every corpus module instead of the mega-kernel set"
+    )
     args = parser.parse_args()
 
-    if args.child:
-        return run_child(args.module)
-    modules = [args.module] if args.module else CEP._module_names()
-    return run_parent(modules, args.retries, sys.executable, args.timeout)
+    if args.module:
+        modules = [args.module]
+    elif args.all:
+        modules = CEP._module_names()
+    else:
+        modules = MEGA_MODULES
+    return run_sweep(modules)
 
 
 if __name__ == "__main__":
