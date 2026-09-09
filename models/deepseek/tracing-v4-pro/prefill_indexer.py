@@ -275,7 +275,9 @@ def prefill_indexer(
                         if visible_t > cache0:
                             valid_len_t = pl.min(CACHE_TILE, visible_t - cache0)
                         else:
-                            valid_len_t = 0
+                            # staged Scalar, not a host int: a bare 0 is a type lie that
+                            # folds the else value into every consumer at the if merge
+                            valid_len_t = pl.const(0, pl.INDEX)
                         weighted_valid_t = pl.fillpad(pl.set_validshape(weighted_score_s, 1, valid_len_t), pad_value=pl.PadValue.min)
                         weighted_valid_t = pl.maximum(weighted_valid_t, pl.full([1, CACHE_TILE], dtype=pl.FP32, value=FP32_NEG_INF))
                         score_wide[t : t + 1, cache0 : cache0 + CACHE_TILE] = weighted_valid_t
