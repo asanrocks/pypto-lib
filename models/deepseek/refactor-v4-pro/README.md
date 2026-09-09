@@ -1,0 +1,81 @@
+# refactor-v4-pro — the DeepSeek v4-pro refactor corpus
+
+The candidate corpus of the DeepSeek refactor: same programs as
+`tracing-v4-pro`, better source. The oracle is
+`scripts/dsv4-frontend-parity/check_refactor_parity.py` — pre-pass
+structural IR equality against `tracing-v4-pro` (see that script's
+docstring for the verification ladder). **A refactor unit's contract is
+"same program, better source"** — every commit must verify EQUAL.
+
+## The architecture
+
+Three source-level mechanisms, all transparent to the collected IR:
+
+**`packs.py` — the dataclass ABI vocabulary.** Kernel signatures stay
+flat (the tracing frontend requires one staged annotation per IR
+parameter; packs can never cross a jit-call boundary). A pack is the
+source-level grouping above that ABI: constructed from flat parameters,
+unpacked at call sites with `*pack` in field (ABI) order. `Pack[r]` (the
+rank view) indexes every field by `r` — the L3 orchestrators shard their
+rank-stacked host params this way. Nested packs flatten recursively.
+Parameter directions (`In`/`Out`/`InOut`) live in the flat signatures —
+packs carry values only.
+
+**`layering.py` — per-layer weight views over the stacked FWD tensors.**
+The FWD drivers receive every per-layer weight leading-dim stacked and
+slice one layer's operand groups at each layer step. The slice blocks
+are identical across the unrolled SWA layers, the CSA/HCA loop, and the
+final CSA layer — only the layer index differs (host const vs staged
+scalar; one `@pl.expand` body serves both). Drivers compose
+`attn_head` + the inline kv slice + `attn_out` + `layer_moe`; the
+prefill loop interleaves its kind-specific slices between head and kv/out
+(its original statement layout).
+
+**The L3 rank dispatch.** `l3_*` host functions build operand packs once
+from the rank-stacked params and spell `*pack[r]` in the per-rank loop —
+the `X[r]` indexing ops emit at their original argument positions.
+
+## The seam rules (what the IR comparator makes binding)
+
+The comparator (`ir.assert_structural_equal`, auto-mapping on) is
+strict about the traced *statement structure*. Extraction is safe only
+along these seams:
+
+1. **Statement boundaries.** A region extracted into an expansion (or
+   moved) must be a contiguous run of statements in the original body —
+   reordering statements reorders ops and diffs.
+2. **Binding/nesting shape.** A named let-binding where the original had
+   a nested expression (or vice versa) diffs — keep the expression
+   shape across the seam. (Local *annotations* are IR-irrelevant and may
+   be dropped.)
+3. **Expansion entrances compose only at trace top level.** Nested
+   expansion is rejected (one expansion at a time per trace), and a
+   plain helper called *from inside* an expansion body changes the
+   traced body structure — shared slice helpers are expansions called
+   by the traced function itself, never inside each other.
+4. **Per-occurrence expansion.** A segment extracted to `@pl.expand`
+   emits at *every* occurrence — a value computed once and reused twice
+   must not be extracted (it would be duplicated).
+5. **Index polymorphism.** One expansion body serves host-int and
+   staged-scalar indices alike (`layer * DIM` is a const when `layer`
+   is a host int, a staged expr otherwise) — matching the original
+   const-folded unrolled layers vs staged loop offsets.
+
+## What deliberately stays as it is
+
+- The `decode_*`/`prefill_*` pairs are genuinely different programs
+  (different IR), not dedup targets.
+- `hc_pre`'s fused/syncall vs separate-task variants are two scheduling
+  strategies kept side by side on purpose.
+- The prefill attention ABIs order `hadamard_idx` and the indexer
+  weights differently from decode's — those operands stay bare rather
+  than bending a shared pack out of ABI order.
+- Fixture/golden code (`build_tensor_specs`, `golden_*`) is untouched;
+  it is the device-validation surface, not the refactor surface.
+
+## Workflow
+
+One refactor unit = one commit = one green verifier run
+(`check_refactor_parity.py --module <m>` per touched module, the mega
+sweep before committing). Live-only, no pinning: a refactor whose
+result needs pinning has failed.
