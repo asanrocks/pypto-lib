@@ -1283,6 +1283,10 @@ if __name__ == "__main__":
         runtime_cfg=dict(
             platform=args.platform,
             enable_l2_swimlane=args.enable_l2_swimlane,
+            # The deepest prefill scope (ring 3) peaks at ~1.33 GiB of task heap,
+            # far above the 256 MiB default — without this the dispatch dies with
+            # a masked 507018 (orch_error_code=2 HEAP_RING_DEADLOCK).
+            ring_heap=(0, 0, 0, 2 * 1024 * 1024 * 1024),
         ),
         rtol=1e-3,
         atol=1e-3,

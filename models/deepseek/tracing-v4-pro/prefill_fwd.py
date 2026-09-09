@@ -125,9 +125,14 @@ CSA_LAST_ORDER = CSA_NUM_LAYERS - 1
 LAST_MOE_EPOCH = 2 * HCA_NUM_LAYERS + 3
 assert MODEL_NUM_LAYERS == 43, "DeepSeek-V4 Flash hidden layer count changed"
 
-# T // 2 active tokens need more than the runtime's default ring-2 heap while
-# the 43-layer prefill scope is open. Keep the other rings on their defaults.
-PREFILL_RING_HEAP = (0, 0, 2 * 1024 * 1024 * 1024, 0)
+# T // 2 active tokens exceed several ring heaps while the 43-layer prefill
+# scope is open (measured live peaks: ring 1 ~348 MiB, ring 2 ~394 MiB against
+# the 256 MiB defaults). Rings 2/3 get 2 GiB for headroom; ring 1 gets 1 GiB.
+# NOTE: with these sizes the dispatch still stalls deterministically at the
+# same structural point (orch_error_code=2 with every ring far under cap, on
+# both the tracing and AST corpora) — an orchestration-level issue, not ring
+# capacity; see scripts/dsv4-frontend-parity/ (2026-09 session).
+PREFILL_RING_HEAP = (0, 1024 * 1024 * 1024, 2 * 1024 * 1024 * 1024, 2 * 1024 * 1024 * 1024)
 
 # Replicated head weights (per-rank, not layer-stacked): hc_head projection and
 # the final RMSNorm gamma — mirrors decode_fwd.

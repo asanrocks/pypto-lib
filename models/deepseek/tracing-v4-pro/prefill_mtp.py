@@ -584,6 +584,10 @@ def main():
             platform=args.platform,
             enable_l2_swimlane=args.enable_l2_swimlane,
             enable_scope_stats=args.enable_scope_stats,
+            # The prefill draft scopes peak beyond the 256 MiB default ring heap
+            # on rings 2 and 3 — without this the dispatch dies with a masked
+            # 507018 (orch_error_code=2 HEAP_RING_DEADLOCK). Measured: 2 GiB suffices.
+            ring_heap=(0, 0, 2 * 1024 * 1024 * 1024, 2 * 1024 * 1024 * 1024),
         ),
         rtol=1e-3,
         atol=1e-3,
