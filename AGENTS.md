@@ -73,3 +73,13 @@ Every executable kernel or model script generally accepts
 - `docs/`: coding style, compile/runtime workflow, performance tuning,
   precision tuning, and debugging references
 - `.claude/skills/`: task-specific workflows shared with Claude Code
+
+### DeepSeek v4-pro corpora
+
+`models/deepseek/` carries three corpora in a verification ladder:
+`v4-pro` (AST, frozen) → `tracing-v4-pro` (tracing baseline) →
+`refactor-v4-pro` (the active refactor; see its `README.md` for the pack
+vocabulary, layering views, and the IR seam rules). The oracle is
+`scripts/dsv4-frontend-parity/check_refactor_parity.py` — every
+refactor-v4-pro commit must verify pre-pass EQUAL ("same program, better
+source"); `scripts/dsv4-frontend-parity/README.md` covers the full ladder.
