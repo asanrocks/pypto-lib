@@ -1,0 +1,103 @@
+# Copyright (c) PyPTO Contributors.
+# This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+# CANN Open Software License Agreement Version 2.0 (the "License").
+# Please refer to the License for details. You should not use this file except in compliance with the License.
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+# INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT OF MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE.
+# See LICENSE in the root of the software repository for the full text of the License.
+# -----------------------------------------------------------------------------------------------------------
+"""The corpus argument-pack vocabulary — the dataclass ABI over flat kernel signatures.
+
+Kernel signatures stay flat: the tracing frontend requires one staged
+annotation (``pl.Tensor``/``pl.Scalar``/...) per IR parameter, and packs can
+never cross a jit-call boundary on their own. A pack is the *source-level*
+grouping above that ABI:
+
+- **Construction** from flat parameters (a kernel body or a driver), plain
+  Python at trace time — transparent to the collected IR.
+- **Unpacking** at call sites with ``*pack``, restoring the flat positional
+  stream: ``attention_swa(x_hc, *hc, *qkv, *kv, attn_sink, *o, x_out)``.
+
+Field order is ABI order: it must match the corresponding contiguous
+parameter group of every kernel that unpacks the pack. Parameter directions
+(``In``/``Out``/``InOut``) live in the flat signatures — packs carry values
+only, so the same pack type serves a caller-side ``InOut`` and a
+callee-side ``In`` view of one tensor.
+
+The groups mirror the semantic units that recur across attention kinds and
+MoE (the comment sections of the original signatures); each pack lands in
+this module together with the kernel commit that adopts it.
+"""
+
+import dataclasses
+from typing import Any, Iterator
+
+import pypto.language as pl
+
+from config import FLASH as M
+
+# model config (the pack vocabulary is model-wide; phase-local values such
+# as T stay in the per-phase modules)
+D = M.hidden_size
+H = M.num_attention_heads
+HEAD_DIM = M.head_dim
+ROPE_HEAD_DIM = M.qk_rope_head_dim
+Q_LORA = M.q_lora_rank
+MAX_SEQ_LEN = M.max_position_embeddings
+MIX_HC = M.mix_hc
+HC_DIM = M.hc_dim
+O_LORA = M.o_lora_rank
+O_GROUPS = M.o_groups
+O_GROUP_IN = H * HEAD_DIM // O_GROUPS
+
+
+class Pack:
+    """Base class for frozen argument groups."""
+
+    def __iter__(self) -> Iterator[Any]:
+        """Unpack in field (ABI) order — ``kernel(x, *pack, y)``."""
+        return iter((getattr(self, f.name) for f in dataclasses.fields(self)))
+
+
+@dataclasses.dataclass(frozen=True)
+class HcMix(Pack):
+    """Hyper-connections mixing weights (``hc_pre`` operand; attn and ffn share the shape)."""
+
+    fn: pl.Tensor[[MIX_HC, HC_DIM], pl.FP32]
+    scale: pl.Tensor[[3], pl.FP32]
+    base: pl.Tensor[[MIX_HC], pl.FP32]
+
+
+@dataclasses.dataclass(frozen=True)
+class QkvRope(Pack):
+    """The qkv projection + rope operand group, shared verbatim by every attention kind."""
+
+    attn_norm_w: pl.Tensor[[D], pl.BF16]
+    wq_a: pl.Tensor[[D, Q_LORA], pl.BF16]
+    wq_b: pl.Tensor[[Q_LORA, H * HEAD_DIM], pl.INT8]
+    wq_b_scale: pl.Tensor[[H * HEAD_DIM], pl.FP32]
+    wkv: pl.Tensor[[D, HEAD_DIM], pl.BF16]
+    gamma_cq: pl.Tensor[[Q_LORA], pl.BF16]
+    gamma_ckv: pl.Tensor[[HEAD_DIM], pl.BF16]
+    freqs_cos: pl.Tensor[[MAX_SEQ_LEN, ROPE_HEAD_DIM], pl.BF16]
+    freqs_sin: pl.Tensor[[MAX_SEQ_LEN, ROPE_HEAD_DIM], pl.BF16]
+
+
+@dataclasses.dataclass(frozen=True)
+class SwaKv(Pack):
+    """The sliding-window KV state group (uncompressed cache; ratio-0 layers)."""
+
+    cache: pl.Tensor[[Any, Any, Any, HEAD_DIM], pl.BF16]
+    slot_mapping: pl.Tensor[[Any], pl.INT64]
+    indices: pl.Tensor[[Any, Any], pl.INT32]
+    lens: pl.Tensor[[Any], pl.INT32]
+    position_ids: pl.Tensor[[Any], pl.INT32]
+
+
+@dataclasses.dataclass(frozen=True)
+class OProj(Pack):
+    """The o_proj operand group (low-rank INT8 output projection)."""
+
+    wo_a: pl.Tensor[[O_GROUPS, O_LORA, O_GROUP_IN], pl.BF16]
+    wo_b: pl.Tensor[[D, O_GROUPS * O_LORA], pl.INT8]
+    wo_b_scale: pl.Tensor[[D], pl.FP32]

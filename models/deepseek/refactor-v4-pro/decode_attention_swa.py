@@ -34,6 +34,7 @@ from hc_post import hc_post
 from qkv_proj_rope import qkv_proj_rope
 from rmsnorm import rms_norm
 from decode_sparse_attn_swa import sparse_attn_swa
+from packs import HcMix, OProj, QkvRope, SwaKv
 
 
 # model config
@@ -198,13 +199,11 @@ def attention_swa_test(
 ):
     attention_swa(
         x_hc,
-        hc_attn_fn, hc_attn_scale, hc_attn_base,
-        attn_norm_w, wq_a, wq_b, wq_b_scale, wkv,
-        gamma_cq, gamma_ckv,
-        freqs_cos, freqs_sin,
-        kv_cache, swa_slot_mapping, swa_indices, swa_lens, position_ids,
+        *HcMix(hc_attn_fn, hc_attn_scale, hc_attn_base),
+        *QkvRope(attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv, freqs_cos, freqs_sin),
+        *SwaKv(kv_cache, swa_slot_mapping, swa_indices, swa_lens, position_ids),
         attn_sink,
-        wo_a, wo_b, wo_b_scale,
+        *OProj(wo_a, wo_b, wo_b_scale),
         x_out,
     )
     return x_out
