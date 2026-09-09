@@ -59,6 +59,17 @@ from moe import (
     golden_moe,
     moe,
 )
+from packs import (
+    CmpState,
+    CmpWeights,
+    HcMix,
+    MoeInputs,
+    MoeWindows,
+    OProj,
+    QkvRope,
+    RoutedExperts,
+    SharedExperts,
+)
 from config import FLASH as MODEL_CONFIG
 from prefill_attention_swa import (
     BLOCK_NUM as SWA_ORI_BLOCK_NUM,
@@ -280,6 +291,12 @@ def prefill_layer_core(
     csa_compress_state_block_table.bind_dynamic(0, PREFILL_CSA_STATE_TABLE_DYN)
     csa_inner_compress_state.bind_dynamic(0, PREFILL_INNER_STATE_BLOCKS_DYN)
     csa_inner_compress_state_block_table.bind_dynamic(0, PREFILL_INNER_STATE_TABLE_DYN)
+    # Loop-invariant operand groups (plain host construction — no IR).
+    hc = HcMix(hc_attn_fn, hc_attn_scale, hc_attn_base)
+    qkv = QkvRope(attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv, freqs_cos, freqs_sin)
+    o = OProj(wo_a, wo_b, wo_b_scale)
+    windows = MoeWindows(recv_meta, recv_x, recv_aux, recv_route, arrived, data_arrived,
+                         routed_y_buf, combine_arrived)
     user_batch = pl.tensor.dim(seq_lens, 0)
     for request_id in pl.range(user_batch):
         chunk_len_b = pl.tensor.read(chunk_lens, [request_id])
@@ -343,58 +360,49 @@ def prefill_layer_core(
             x_attn_tile = pl.create_tensor([TOK_TILE, HC_MULT, D], dtype=pl.FP32)
             if layer_id < 2:
                 prefill_attention_swa(
-                    x_hc_tile, hc_attn_fn, hc_attn_scale, hc_attn_base,
-                    attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv,
-                    freqs_cos, freqs_sin,
+                    x_hc_tile, *hc, *qkv,
                     kv_cache_req, ori_block_table_req, ori_slot_tile,
                     position_ids_tile,
-                    attn_sink, wo_a, wo_b, wo_b_scale,
+                    attn_sink, *o,
                     x_attn_tile, valid_n,
                 )
             elif layer_id % 2 == 1:
                 prefill_attention_hca(
-                    x_hc_tile, hc_attn_fn, hc_attn_scale, hc_attn_base,
-                    attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv,
-                    freqs_cos, freqs_sin,
-                    hca_cmp_wkv, hca_cmp_wgate, hca_cmp_ape, hca_cmp_norm_w,
-                    hca_compress_state_req, hca_state_table_req,
+                    x_hc_tile, *hc, *qkv,
+                    *CmpWeights(hca_cmp_wkv, hca_cmp_wgate, hca_cmp_ape, hca_cmp_norm_w),
+                    *CmpState(hca_compress_state_req, hca_state_table_req),
                     kv_cache_req, ori_slot_tile, ori_block_table_req,
                     cmp_kv_req, cmp_block_table_req,
                     position_ids_tile, hca_cmp_slot_tile, hca_state_slot_tile,
-                    attn_sink, wo_a, wo_b, wo_b_scale,
+                    attn_sink, *o,
                     x_attn_tile, valid_n,
                 )
             else:
                 prefill_attention_csa(
-                    x_hc_tile, hc_attn_fn, hc_attn_scale, hc_attn_base,
-                    attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv,
-                    freqs_cos, freqs_sin,
-                    csa_cmp_wkv, csa_cmp_wgate, csa_cmp_ape, csa_cmp_norm_w,
-                    csa_compress_state_req, csa_state_table_req,
+                    x_hc_tile, *hc, *qkv,
+                    *CmpWeights(csa_cmp_wkv, csa_cmp_wgate, csa_cmp_ape, csa_cmp_norm_w),
+                    *CmpState(csa_compress_state_req, csa_state_table_req),
                     csa_hadamard_idx,
                     csa_idx_wq_b, csa_idx_wq_b_scale, csa_weights_proj,
-                    csa_inner_wkv, csa_inner_wgate, csa_inner_ape, csa_inner_norm_w,
-                    csa_inner_compress_state_req, csa_inner_state_table_req,
+                    *CmpWeights(csa_inner_wkv, csa_inner_wgate, csa_inner_ape, csa_inner_norm_w),
+                    *CmpState(csa_inner_compress_state_req, csa_inner_state_table_req),
                     kv_cache_req, ori_block_table_req, ori_slot_tile,
                     cmp_kv_req, cmp_block_table_req, idx_kv_cache_req, idx_kv_scale_req, idx_block_table_req,
                     position_ids_tile, csa_cmp_slot_tile, csa_idx_slot_tile,
                     csa_state_slot_tile, csa_inner_state_slot_tile,
-                    attn_sink, wo_a, wo_b, wo_b_scale,
+                    attn_sink, *o,
                     x_attn_tile, valid_n,
                 )
 
             x_next_tile = pl.create_tensor([TOK_TILE, HC_MULT, D], dtype=pl.FP32)
             moe(
                 x_attn_tile,
-                hc_ffn_fn, hc_ffn_scale, hc_ffn_base,
-                norm_w, gate_w, gate_bias, tid2eid, input_ids_tile,
-                routed_w1, routed_w1_scale, routed_w3, routed_w3_scale,
-                routed_w2, routed_w2_scale,
-                shared_w1, shared_w1_scale, shared_w3, shared_w3_scale,
-                shared_w2, shared_w2_scale,
+                *HcMix(hc_ffn_fn, hc_ffn_scale, hc_ffn_base),
+                *MoeInputs(norm_w, gate_w, gate_bias, tid2eid, input_ids_tile),
+                *RoutedExperts(routed_w1, routed_w1_scale, routed_w3, routed_w3_scale, routed_w2, routed_w2_scale),
+                *SharedExperts(shared_w1, shared_w1_scale, shared_w3, shared_w3_scale, shared_w2, shared_w2_scale),
                 x_next_tile,
-                recv_meta, recv_x, recv_aux, recv_route, arrived, data_arrived,
-                routed_y_buf, combine_arrived,
+                *windows,
                 layer_id, valid_n, my_rank, moe_epoch,
             )
 
