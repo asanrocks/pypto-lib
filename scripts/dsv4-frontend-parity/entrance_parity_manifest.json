@@ -50,13 +50,6 @@
  },
  {
   "case": 0,
-  "detail": "prefill_idx_c4_softmax_pool: Structural equality assertion failed at: params; pr",
-  "module": "prefill_indexer",
-  "tier": "eager",
-  "verdict": "DIFFER"
- },
- {
-  "case": 0,
   "detail": "prefill_idx_c4_kv_test_extract: Structural equality assertion failed at: params;",
   "module": "prefill_indexer_compressor",
   "tier": "eager",
@@ -224,14 +217,6 @@
  },
  {
   "case": 0,
-  "detail": "gate_test: Structural equality assertion failed at: params",
-  "module": "gate",
-  "pinned": "2026-09-08T17:19:10",
-  "tier": "lazy",
-  "verdict": "DIFFER"
- },
- {
-  "case": 0,
   "detail": "attention_csa_test: Structural equality assertion failed at: params[0]; hc_post: Structural equality assertion failed at: params[1]; hc_post_spmd: Structural equality assertion failed at: params[1]; split_pre_post_spmd: Structural equality assertion failed at: return_types",
   "module": "decode_attention_csa",
   "pinned": "2026-09-08T17:20:06",
@@ -301,5 +286,21 @@
   "pinned": "2026-09-08T17:39:42",
   "tier": "eager",
   "verdict": "EQUAL"
+ },
+ {
+  "case": 0,
+  "detail": "gate_test: Structural equality assertion failed at: params",
+  "module": "gate",
+  "pinned": "2026-09-08T17:51:10",
+  "tier": "lazy",
+  "verdict": "DIFFER"
+ },
+ {
+  "case": 0,
+  "detail": "prefill_idx_c4_softmax_pool: Structural equality assertion failed at: params; prefill_idx_c4_softmax_pool_spmd: Structural equality assertion failed at: params; prefill_idx_c4_state_update: Structural equality assertion failed at: params; prefill_idx_c4_state_update_spmd: Structural equality assertion failed at: params",
+  "module": "prefill_indexer",
+  "pinned": "2026-09-08T19:52:57",
+  "tier": "eager",
+  "verdict": "DIFFER"
  }
 ]
