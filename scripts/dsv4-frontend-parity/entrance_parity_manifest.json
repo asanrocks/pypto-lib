@@ -15,13 +15,6 @@
  },
  {
   "case": 0,
-  "detail": "5 functions",
-  "module": "decode_compressor_ratio128",
-  "tier": "eager",
-  "verdict": "EQUAL"
- },
- {
-  "case": 0,
   "detail": "compressor_test: Structural equality assertion failed at: body.body[17].value[0]",
   "module": "decode_compressor_ratio4",
   "tier": "eager",
@@ -40,97 +33,6 @@
   "module": "decode_indexer_compressor",
   "tier": "eager",
   "verdict": "DIFFER"
- },
- {
-  "case": 0,
-  "detail": "function-set mismatch: tracing-only=['build_valid', 'build_valid_spmd', 'comb_si",
-  "module": "decode_layer",
-  "tier": "eager",
-  "verdict": "DIFFER"
- },
- {
-  "case": 0,
-  "detail": "function-set mismatch: tracing-only=[] ast-only=['comb_sinkhorn_0', 'comb_sinkho",
-  "module": "decode_mtp",
-  "tier": "eager",
-  "verdict": "DIFFER"
- },
- {
-  "case": 0,
-  "detail": "17 functions",
-  "module": "decode_sparse_attn",
-  "tier": "eager",
-  "verdict": "EQUAL"
- },
- {
-  "case": 0,
-  "detail": "20 functions",
-  "module": "decode_sparse_attn_hca",
-  "tier": "eager",
-  "verdict": "EQUAL"
- },
- {
-  "case": 0,
-  "detail": "18 functions",
-  "module": "decode_sparse_attn_swa",
-  "tier": "eager",
-  "verdict": "EQUAL"
- },
- {
-  "case": 0,
-  "detail": "12 functions",
-  "module": "expert_routed",
-  "tier": "eager",
-  "verdict": "EQUAL"
- },
- {
-  "case": 0,
-  "detail": "11 functions",
-  "module": "expert_shared",
-  "tier": "eager",
-  "verdict": "EQUAL"
- },
- {
-  "case": 0,
-  "detail": "3 functions",
-  "module": "hc_post",
-  "tier": "eager",
-  "verdict": "EQUAL"
- },
- {
-  "case": 0,
-  "detail": "12 functions",
-  "module": "hc_pre",
-  "tier": "eager",
-  "verdict": "EQUAL"
- },
- {
-  "case": 1,
-  "detail": "12 functions",
-  "module": "hc_pre",
-  "tier": "eager",
-  "verdict": "EQUAL"
- },
- {
-  "case": 0,
-  "detail": "finish_logits_step: Structural equality assertion failed at: body[4].body.body.t",
-  "module": "lm_head",
-  "tier": "eager",
-  "verdict": "DIFFER"
- },
- {
-  "case": 0,
-  "detail": "8 functions",
-  "module": "mtp_projection",
-  "tier": "eager",
-  "verdict": "EQUAL"
- },
- {
-  "case": 1,
-  "detail": "8 functions",
-  "module": "mtp_projection",
-  "tier": "eager",
-  "verdict": "EQUAL"
  },
  {
   "case": 0,
@@ -162,65 +64,9 @@
  },
  {
   "case": 0,
-  "detail": "17 functions",
-  "module": "qkv_proj_rope",
-  "pinned": "2026-09-08T06:16:14",
-  "tier": "eager",
-  "verdict": "EQUAL"
- },
- {
-  "case": 1,
-  "detail": "17 functions",
-  "module": "qkv_proj_rope",
-  "pinned": "2026-09-08T06:16:14",
-  "tier": "eager",
-  "verdict": "EQUAL"
- },
- {
-  "case": 0,
-  "detail": "3 functions",
-  "module": "rmsnorm",
-  "pinned": "2026-09-08T06:16:16",
-  "tier": "eager",
-  "verdict": "EQUAL"
- },
- {
-  "case": 1,
-  "detail": "3 functions",
-  "module": "rmsnorm",
-  "pinned": "2026-09-08T06:16:16",
-  "tier": "eager",
-  "verdict": "EQUAL"
- },
- {
-  "case": 0,
   "detail": "gather_kv: Structural equality assertion failed at: params; gather_kv_spmd: Structural equality assertion failed at: params; merge_norm: Structural equality assertion failed at: params; merge_norm_spmd: Structural equality assertion failed at: params",
   "module": "prefill_sparse_attn",
   "pinned": "2026-09-08T06:16:26",
-  "tier": "eager",
-  "verdict": "DIFFER"
- },
- {
-  "case": 0,
-  "detail": "ffn_norm_spmd: Structural equality assertion failed at: return_types.value; gate_test: Structural equality assertion failed at: params",
-  "module": "gate",
-  "pinned": "2026-09-08T06:38:51",
-  "tier": "lazy",
-  "verdict": "DIFFER"
- },
- {
-  "case": 0,
-  "detail": "attention_csa_test: Structural equality assertion failed at: params[0]",
-  "module": "decode_attention_csa",
-  "pinned": "2026-09-08T06:39:54",
-  "tier": "eager",
-  "verdict": "DIFFER"
- },
- {
-  "case": 0,
-  "detail": "hc_head_test: Structural equality assertion failed at: params[0]",
-  "module": "hc_head",
-  "pinned": "2026-09-08T06:40:02",
   "tier": "eager",
   "verdict": "DIFFER"
  },
@@ -287,5 +133,173 @@
   "pinned": "2026-09-08T09:47:02",
   "tier": "eager",
   "verdict": "DIFFER"
+ },
+ {
+  "case": 0,
+  "detail": "3 functions",
+  "module": "rmsnorm",
+  "pinned": "2026-09-08T17:17:30",
+  "tier": "eager",
+  "verdict": "EQUAL"
+ },
+ {
+  "case": 1,
+  "detail": "3 functions",
+  "module": "rmsnorm",
+  "pinned": "2026-09-08T17:17:30",
+  "tier": "eager",
+  "verdict": "EQUAL"
+ },
+ {
+  "case": 0,
+  "detail": "3 functions",
+  "module": "hc_post",
+  "pinned": "2026-09-08T17:17:39",
+  "tier": "eager",
+  "verdict": "EQUAL"
+ },
+ {
+  "case": 0,
+  "detail": "8 functions",
+  "module": "mtp_projection",
+  "pinned": "2026-09-08T17:17:42",
+  "tier": "eager",
+  "verdict": "EQUAL"
+ },
+ {
+  "case": 1,
+  "detail": "8 functions",
+  "module": "mtp_projection",
+  "pinned": "2026-09-08T17:17:42",
+  "tier": "eager",
+  "verdict": "EQUAL"
+ },
+ {
+  "case": 0,
+  "detail": "5 functions",
+  "module": "decode_compressor_ratio128",
+  "pinned": "2026-09-08T17:17:56",
+  "tier": "eager",
+  "verdict": "EQUAL"
+ },
+ {
+  "case": 0,
+  "detail": "17 functions",
+  "module": "decode_sparse_attn",
+  "pinned": "2026-09-08T17:18:02",
+  "tier": "eager",
+  "verdict": "EQUAL"
+ },
+ {
+  "case": 0,
+  "detail": "20 functions",
+  "module": "decode_sparse_attn_hca",
+  "pinned": "2026-09-08T17:18:07",
+  "tier": "eager",
+  "verdict": "EQUAL"
+ },
+ {
+  "case": 0,
+  "detail": "18 functions",
+  "module": "decode_sparse_attn_swa",
+  "pinned": "2026-09-08T17:18:11",
+  "tier": "eager",
+  "verdict": "EQUAL"
+ },
+ {
+  "case": 0,
+  "detail": "12 functions",
+  "module": "expert_routed",
+  "pinned": "2026-09-08T17:18:34",
+  "tier": "eager",
+  "verdict": "EQUAL"
+ },
+ {
+  "case": 0,
+  "detail": "11 functions",
+  "module": "expert_shared",
+  "pinned": "2026-09-08T17:18:38",
+  "tier": "eager",
+  "verdict": "EQUAL"
+ },
+ {
+  "case": 0,
+  "detail": "gate_test: Structural equality assertion failed at: params",
+  "module": "gate",
+  "pinned": "2026-09-08T17:19:10",
+  "tier": "lazy",
+  "verdict": "DIFFER"
+ },
+ {
+  "case": 0,
+  "detail": "attention_csa_test: Structural equality assertion failed at: params[0]; hc_post: Structural equality assertion failed at: params[1]; hc_post_spmd: Structural equality assertion failed at: params[1]; split_pre_post_spmd: Structural equality assertion failed at: return_types",
+  "module": "decode_attention_csa",
+  "pinned": "2026-09-08T17:20:06",
+  "tier": "eager",
+  "verdict": "DIFFER"
+ },
+ {
+  "case": 0,
+  "detail": "hc_head_test: Structural equality assertion failed at: params[0]",
+  "module": "hc_head",
+  "pinned": "2026-09-08T17:20:13",
+  "tier": "eager",
+  "verdict": "DIFFER"
+ },
+ {
+  "case": 0,
+  "detail": "function-set mismatch: tracing-only=['build_valid', 'build_valid_spmd', 'comb_sinkhorn_1', 'comb_sinkhorn_2', 'comb_sinkhorn_spmd_1', 'comb_sinkhorn_spmd_2', 'hc_post_1', 'hc_post_2', 'hc_post_spmd_1', 'hc_post_spmd_2', 'hc_pre_linear_1', 'hc_pre_linear_2', 'hc_pre_linear_spmd_1', 'hc_pre_linear_spmd_2', 'hc_pre_rms_1', 'hc_pre_rms_2', 'hc_pre_rms_spmd_1', 'hc_pre_rms_spmd_2', 'hc_pre_seed_1', 'hc_pre_seed_2', 'hca_cache_topk', 'hca_cache_topk_spmd', 'hca_cache_writeback', 'hca_cache_writeback_spmd', 'hca_gather_kv', 'hca_gather_kv_spmd', 'hca_rope', 'kv_proj_matmul_0', 'kv_proj_matmul_1', 'kv_proj_matmul_spmd_0', 'kv_proj_matmul_spmd_1', 'kv_proj_seed_0', 'kv_proj_seed_1', 'kv_rms_norm_rope_0', 'kv_rms_norm_rope_1', 'kv_rms_norm_rope_spmd_0', 'kv_rms_norm_rope_spmd_1', 'kv_score_proj_1', 'kv_score_proj_spmd_1', 'merge_norm_0', 'merge_norm_1', 'merge_norm_spmd_0', 'merge_norm_spmd_1', 'mix_x_1', 'mix_x_2', 'mix_x_spmd_1', 'mix_x_spmd_2', 'proj_a_mm_0', 'proj_a_mm_1', 'proj_a_mm_spmd_0', 'proj_a_mm_spmd_1', 'proj_b_act_0', 'proj_b_act_1', 'proj_b_act_spmd_0', 'proj_b_act_spmd_1', 'proj_b_mm_0', 'proj_b_mm_1', 'proj_b_mm_spmd_0', 'proj_b_mm_spmd_1', 'q_rope_prepare_0', 'q_rope_prepare_1', 'q_rope_prepare_spmd_0', 'q_rope_prepare_spmd_1', 'qk_pv_0', 'qk_pv_0_aic', 'qk_pv_0_aiv', 'qk_pv_1', 'qk_pv_1_aic', 'qk_pv_1_aiv', 'qk_pv_spmd_0', 'qk_pv_spmd_1', 'qproj_dequant_rms_nope_rope_0', 'qproj_dequant_rms_nope_rope_1', 'qproj_dequant_rms_nope_rope_spmd_0', 'qproj_dequant_rms_nope_rope_spmd_1', 'qproj_matmul_0', 'qproj_matmul_1', 'qproj_matmul_spmd_0', 'qproj_matmul_spmd_1', 'qr_proj_matmul_0', 'qr_proj_matmul_1', 'qr_proj_matmul_spmd_0', 'qr_proj_matmul_spmd_1', 'qr_proj_seed_0', 'qr_proj_seed_1', 'qr_rms_norm_quant_0', 'qr_rms_norm_quant_1', 'qr_rms_norm_quant_spmd_0', 'qr_rms_norm_quant_spmd_1', 'quant_0', 'quant_1', 'rms_norm_0', 'rms_norm_1', 'rms_norm_spmd_0', 'rms_norm_spmd_1', 'rmsnorm_rope_cache_write_0', 'rope_cs_0', 'rope_cs_1', 'rope_cs_spmd', 'route_hash', 'route_hash_spmd', 'scatter_softmax_pool_1', 'split_pre_post_1', 'split_pre_post_2', 'split_pre_post_spmd_1', 'split_pre_post_spmd_2', 'swa_cache_insert_valid_bias', 'swa_gather_kv', 'swa_gather_kv_spmd', 'swa_rope_step'] ast-only=[]",
+  "module": "decode_layer",
+  "pinned": "2026-09-08T17:24:03",
+  "tier": "eager",
+  "verdict": "DIFFER"
+ },
+ {
+  "case": 0,
+  "detail": "combine_wait: Structural equality assertion failed at: params[0]; dispatch_meta: Structural equality assertion failed at: params; dispatch_push: Structural equality assertion failed at: params; dispatch_push_spmd: Structural equality assertion failed at: params",
+  "module": "decode_mtp",
+  "pinned": "2026-09-08T17:31:10",
+  "tier": "eager",
+  "verdict": "DIFFER"
+ },
+ {
+  "case": 0,
+  "detail": "finish_logits_step: Structural equality assertion failed at: params[0]; l3_lm_head: Structural equality assertion failed at: return_types; lm_head: Structural equality assertion failed at: params[0]; lm_head_output: Structural equality assertion failed at: body[2].body",
+  "module": "lm_head",
+  "pinned": "2026-09-08T17:39:31",
+  "tier": "eager",
+  "verdict": "DIFFER"
+ },
+ {
+  "case": 0,
+  "detail": "12 functions",
+  "module": "hc_pre",
+  "pinned": "2026-09-08T17:39:37",
+  "tier": "eager",
+  "verdict": "EQUAL"
+ },
+ {
+  "case": 1,
+  "detail": "12 functions",
+  "module": "hc_pre",
+  "pinned": "2026-09-08T17:39:37",
+  "tier": "eager",
+  "verdict": "EQUAL"
+ },
+ {
+  "case": 0,
+  "detail": "17 functions",
+  "module": "qkv_proj_rope",
+  "pinned": "2026-09-08T17:39:42",
+  "tier": "eager",
+  "verdict": "EQUAL"
+ },
+ {
+  "case": 1,
+  "detail": "17 functions",
+  "module": "qkv_proj_rope",
+  "pinned": "2026-09-08T17:39:42",
+  "tier": "eager",
+  "verdict": "EQUAL"
  }
 ]
