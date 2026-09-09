@@ -284,9 +284,9 @@ def main() -> int:
         num_tokens=num_tokens,
         balanced_routing=args.balanced_routing,
     )
-    # layer_id/num_tokens are runtime scalar params of the traced entry
-    # (pl.Scalar-declared, fed by pl.runtime at the trace call), so their
-    # ScalarSpecs stay in the dispatch specs.
+    # layer_id/num_tokens are runtime scalar params of the eagerly traced
+    # entry (pl.Scalar-declared), so their ScalarSpecs stay in the dispatch
+    # specs — the build itself no longer depends on the values.
     specs = list(full_specs)
 
     def golden_with_baked_scalars(values: dict[str, Any]) -> None:

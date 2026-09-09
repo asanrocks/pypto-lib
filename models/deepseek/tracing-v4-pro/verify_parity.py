@@ -13,9 +13,11 @@ runs — the level where frontend differences live) of ``l3_moe`` and its
 callees, built two ways:
 
 * **tracing** — this directory (``models/deepseek/tracing-v4-pro``):
-  ``layer_id``/``num_tokens`` are bare params (the lazy jit lane), the entry
-  is traced per call with baked host values, so value-dependent branches
-  fold at trace time.
+  ``layer_id``/``num_tokens`` are ``pl.Scalar`` runtime params, so the
+  entry traces eagerly at import (one artifact serves every value;
+  value-dependent branches stage on the runtime args instead of folding).
+  Declaring them as host knobs instead (bare params) restores the baked
+  per-call spelling — ``build_tracing`` keeps that lane as a fallback.
 * **specializer** — the source directory (``models/deepseek/v4-pro`` on
   ``pl.jit_specializer``): the AST-era jit rewrites the source per call and
   re-parses it.
@@ -44,30 +46,31 @@ Run with the pypto worktree's venv python:
     [--source-dir ../v4-pro] [--layer-id 0] [--num-tokens N]
 ```
 
-Current outcome (2026-09, layer_id=0, num_tokens=T, EP=2) — the check
-FAILS with fully characterized divergence classes (exit 1; per-function
+Current outcome (2026-09, post runtime-scalar declaration, layer_id=0,
+num_tokens=T, EP=2) — the check FAILS with fully characterized
+divergence classes (exit 1; function sets match 12/12; per-function
 first-mismatch locations in the output):
 
-1. **Dead scalar params** (``l3_moe``, ``moe_test``, ``moe``, ``gate``,
-   ``dispatch``, ``combine``): the specializer keeps baked scalars as
-   signature params (ABI-stable; the body uses constants) while the
-   tracing build drops them. Design decision for per-call
-   specialization: re-add dead params for ABI parity, or keep the leaner
-   signature.
+1. **Staged-vs-folded scalars** (``l3_moe``, ``moe``, ``moe_test``,
+   ``gate``, ``dispatch``, ``combine``, ``_hc_pre_separate``, ``hc_pre``,
+   ``hc_post``, ``expert_routed``): both frontends keep
+   ``layer_id``/``num_tokens`` as signature params, but the tracing build
+   stages them as runtime params while the specializer bakes constants
+   into the body per call — a ``params[N].value`` mismatch. The baked
+   per-call spelling remains available by declaring the scalars as host
+   knobs (build_tracing's lazy fallback); that is the documented
+   divergence-policy class (fb2b884).
 2. **Baked-const vs runtime-arg operand** (``shared_routed``): the
    specializer bakes ``num_tokens`` into submit callees via dep scalar
-   propagation; this fork keeps ``shared_routed`` eager because the
-   ``pl.spmd_submit`` machinery does not accept a lazy callee yet.
-3. **``allow_early_resolve`` attr loss** (``expert_shared``; any FOR-form
-   ``pl.spmd``): the tracer drops the kwarg on the for-form — the
-   with-form preserves it and the corpus source declares it. A genuine
-   tracing-frontend gap this verifier surfaced.
-4. **Not yet triaged** (``expert_routed`` params, ``_hc_pre_separate``
-   deep body): around dynamic-dim sites; needs deeper investigation.
+   propagation; the tracing build keeps it a runtime arg.
+3. **Deep body diffs** (``expert_shared``): dynamic-dim / spmd for-form
+   sites — includes the ``allow_early_resolve`` attr loss (the tracer
+   drops the kwarg on the for-form ``pl.spmd``; the with-form preserves
+   it). A genuine tracing-frontend gap this verifier surfaced.
 
-``hc_post`` and ``hc_pre`` are structurally EQUAL — the two frontends
-agree wherever no baked scalar, submit callee, or for-form spmd kwarg is
-involved.
+``hc_post``/``hc_pre`` were structurally EQUAL under the baked spelling;
+under the runtime-scalar declaration they join class 1 (their scalar
+params stage).
 """
 
 import argparse
@@ -117,7 +120,8 @@ def _fixpoint_close_program(program_fns: list[Any], modules: list[Any]) -> list[
 
     def code_identifiers(fn: Any) -> set[str]:
         text = "\n".join(
-            re.sub(r"#.*$", "", ln) for ln in fn.as_python().splitlines()  # strip comments
+            re.sub(r"#.*$", "", ln)
+            for ln in fn.as_python().splitlines()  # strip comments
         )
         return set(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", text))
 
@@ -137,40 +141,68 @@ def _fixpoint_close_program(program_fns: list[Any], modules: list[Any]) -> list[
 
 
 def build_tracing(layer_id: int, num_tokens: int) -> Any:
-    """Trace l3_moe per call with baked host values; returns the pre-pass
-    ir.Program (entry + callee-lane callees + fixpoint-registered globals)."""
+    """Build the tracing corpus's l3_moe program (pre-pass IR).
+
+    Two declaration worlds, two lanes (the divergence-policy lever — see
+    fb2b884):
+
+    * **runtime scalars** (the current corpus): layer_id/num_tokens are
+      ``pl.Scalar``-declared, so the entry traces EAGERLY at import and the
+      module global is the traced ``ir.Function``. The program is the entry
+      plus its decoration-assembly callees (the per-call variant lane) plus
+      fixpoint-registered globals. The scalar VALUES no longer shape the
+      IR — one artifact serves every (layer_id, num_tokens); value-dependent
+      branches stage on the runtime args instead of folding.
+    * **host knobs** (bare params): the lazy ``_JitSpecializer`` entry is
+      re-traced per call with the values baked — the specializer-parity
+      spelling where value-dependent branches fold at trace time.
+    """
     sys.path.insert(0, str(LIB_ROOT))  # the `golden` package lives at the repo root
     sys.path.insert(0, str(TRACING_DIR))
 
     _apply_callee_lane_patches()
 
-    import typing
-
     import moe
     import pypto.language.tracer.decorators.jit as J
     from pypto.pypto_core import ir
 
-    entry_jit = moe.l3_moe
-    import pypto.language as pl
+    entry = moe.l3_moe
+    if isinstance(entry, ir.Function):
+        record = J._eager_trace_record(entry)
+        if record is None:
+            raise RuntimeError(
+                "l3_moe is an ir.Function with no jit eager-trace record — not a @pl.jit-decorated entrance?"
+            )
+        # Eager: the decoration trace owned the assembly; in-trace callees
+        # specialized into it (per-call variants), so the program is the
+        # entry plus exactly those callees. layer_id/num_tokens stay runtime
+        # scalar params — (layer_id, num_tokens) reach only dispatch, not
+        # this build.
+        program_fns: list[Any] = [entry, *record.assembly.functions]
+    else:
+        # Lazy (host-knob scalars): per-call re-trace with the values baked
+        # (the specializer-parity spelling — branches fold at trace time).
+        import typing
 
-    hints = typing.get_type_hints(entry_jit.kernel)
-    args: list[Any] = []
-    for p in entry_jit._param_names:
-        if p == "layer_id":
-            args.append(pl.runtime(layer_id, pl.INT32))
-        elif p == "num_tokens":
-            args.append(pl.runtime(num_tokens, pl.INT32))
-        else:
-            args.append(hints[p])  # the original annotation IS the facade
-    bridged, _ = entry_jit._bridge_args(args)
+        hints = typing.get_type_hints(entry.kernel)
+        args: list[Any] = []
+        for p in entry._param_names:
+            if p == "layer_id":
+                args.append(layer_id)  # bare param: bake the host value
+            elif p == "num_tokens":
+                args.append(num_tokens)
+            else:
+                args.append(hints[p])  # the original annotation IS the facade
+        bridged, _ = entry._bridge_args(args)
 
-    assembly = J._ProgramAssembly()
-    token = J._ACTIVE_ASSEMBLY.set(assembly)
-    try:
-        kernel = entry_jit._adapted_kernel(assembly)
-        entry = entry_jit._trace_with(dict(zip(entry_jit._param_names, bridged)), kernel=kernel)
-    finally:
-        J._ACTIVE_ASSEMBLY.reset(token)
+        assembly = J._ProgramAssembly()
+        token = J._ACTIVE_ASSEMBLY.set(assembly)
+        try:
+            kernel = entry._adapted_kernel(assembly)
+            traced = entry._trace_with(dict(zip(entry._param_names, bridged)), kernel=kernel)
+        finally:
+            J._ACTIVE_ASSEMBLY.reset(token)
+        program_fns = [traced, *assembly.functions]
 
     import expert_routed
     import expert_shared
@@ -179,7 +211,7 @@ def build_tracing(layer_id: int, num_tokens: int) -> Any:
     import hc_pre
 
     program_fns = _fixpoint_close_program(
-        [entry, *assembly.functions],
+        program_fns,
         [moe, gate, expert_routed, expert_shared, hc_post, hc_pre],
     )
     program = ir.Program(program_fns, "l3_moe", ir.Span("<tracing>", 1, 1))
