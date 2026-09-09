@@ -97,6 +97,25 @@ from moe import (
 assert HCA_CMP_BLOCK_NUM == CSA_CMP_BLOCK_NUM, "unified host shares cmp_kv between HCA and CSA"
 assert HCA_CMP_MAX_BLOCKS == CSA_CMP_MAX_BLOCKS, "unified host shares cmp_block_table between HCA and CSA"
 
+from packs import (  # noqa: E402
+    CmpState,
+    CmpWeights,
+    CsaSlots,
+    HcMix,
+    HcaSlots,
+    IdxKv,
+    IdxWeights,
+    KvPools,
+    MoeInputs,
+    MoeWindows,
+    OProj,
+    QkvRope,
+    RoutedExperts,
+    SeqMeta,
+    SharedExperts,
+    SwaKv,
+)
+
 
 @pl.jit
 def decode_layer(
@@ -198,65 +217,57 @@ def decode_layer(
     layer_id: pl.Scalar[pl.INT32],
     my_rank: pl.Scalar[pl.INT32],
 ) -> pl.Tensor[[T, HC_MULT, D], pl.FP32]:
+    # Operand groups built once, shared across the attention-kind dispatch and MoE.
+    hc = HcMix(hc_attn_fn, hc_attn_scale, hc_attn_base)
+    qkv = QkvRope(attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv, freqs_cos, freqs_sin)
+    o = OProj(wo_a, wo_b, wo_b_scale)
+    pools = KvPools(kv_cache, cmp_kv, cmp_block_table)
+    seq = SeqMeta(position_ids, kv_seq_lens)
+
     x_attn = pl.create_tensor([T, HC_MULT, D], dtype=pl.FP32)
     if layer_id < 2:
         attention_swa(
-            x_hc,
-            hc_attn_fn, hc_attn_scale, hc_attn_base,
-            attn_norm_w, wq_a, wq_b, wq_b_scale,
-            wkv, gamma_cq, gamma_ckv, freqs_cos, freqs_sin,
-            kv_cache,
-            swa_slot_mapping, swa_indices, swa_lens, position_ids,
-            attn_sink, wo_a, wo_b, wo_b_scale,
-            x_attn,
+            x_hc, *hc, *qkv,
+            *SwaKv(kv_cache, swa_slot_mapping, swa_indices, swa_lens, position_ids),
+            attn_sink, *o, x_attn,
         )
     elif layer_id % 2 == 1:
         attention_hca(
-            x_hc,
-            hc_attn_fn, hc_attn_scale, hc_attn_base,
-            attn_norm_w, wq_a, wq_b, wq_b_scale,
-            wkv, gamma_cq, gamma_ckv, freqs_cos, freqs_sin,
-            hca_cmp_wkv, hca_cmp_wgate, hca_cmp_ape, hca_cmp_norm_w,
-            hca_compress_state, hca_compress_state_block_table,
-            kv_cache, cmp_kv, cmp_block_table,
-            ori_slot_mapping, window_swa_indices, window_swa_lens,
-            hca_cmp_slot_mapping, hca_state_slot_mapping,
-            position_ids, kv_seq_lens,
-            attn_sink, wo_a, wo_b, wo_b_scale,
-            x_attn,
+            x_hc, *hc, *qkv,
+            *CmpWeights(hca_cmp_wkv, hca_cmp_wgate, hca_cmp_ape, hca_cmp_norm_w),
+            *CmpState(hca_compress_state, hca_compress_state_block_table),
+            *pools,
+            *HcaSlots(ori_slot_mapping, window_swa_indices, window_swa_lens, hca_cmp_slot_mapping, hca_state_slot_mapping),
+            *seq,
+            attn_sink, *o, x_attn,
         )
     else:
         attention_csa(
-            x_hc,
-            hc_attn_fn, hc_attn_scale, hc_attn_base,
-            attn_norm_w, wq_a, wq_b, wq_b_scale,
-            wkv, gamma_cq, gamma_ckv, freqs_cos, freqs_sin,
-            csa_cmp_wkv, csa_cmp_wgate, csa_cmp_ape, csa_cmp_norm_w,
-            csa_compress_state, csa_compress_state_block_table,
-            csa_idx_wq_b, csa_idx_wq_b_scale, csa_weights_proj, csa_hadamard_idx,
-            csa_inner_wkv, csa_inner_wgate, csa_inner_ape, csa_inner_norm_w,
-            csa_inner_compress_state, csa_inner_compress_state_block_table,
-            kv_cache, cmp_kv, cmp_block_table,
-            idx_kv_cache, idx_kv_scale, idx_block_table,
-            ori_slot_mapping, window_swa_indices, window_swa_lens,
-            csa_cmp_slot_mapping, csa_idx_slot_mapping,
-            csa_state_slot_mapping, csa_inner_state_slot_mapping,
-            position_ids, kv_seq_lens,
-            attn_sink, wo_a, wo_b, wo_b_scale,
-            x_attn,
+            x_hc, *hc, *qkv,
+            *CmpWeights(csa_cmp_wkv, csa_cmp_wgate, csa_cmp_ape, csa_cmp_norm_w),
+            *CmpState(csa_compress_state, csa_compress_state_block_table),
+            *IdxWeights(csa_idx_wq_b, csa_idx_wq_b_scale, csa_weights_proj, csa_hadamard_idx),
+            *CmpWeights(csa_inner_wkv, csa_inner_wgate, csa_inner_ape, csa_inner_norm_w),
+            *CmpState(csa_inner_compress_state, csa_inner_compress_state_block_table),
+            *pools,
+            *IdxKv(idx_kv_cache, idx_kv_scale, idx_block_table),
+            *CsaSlots(
+                ori_slot_mapping, window_swa_indices, window_swa_lens,
+                csa_cmp_slot_mapping, csa_idx_slot_mapping,
+                csa_state_slot_mapping, csa_inner_state_slot_mapping,
+            ),
+            *seq,
+            attn_sink, *o, x_attn,
         )
 
     moe(
         x_attn,
-        hc_ffn_fn, hc_ffn_scale, hc_ffn_base,
-        norm_w, gate_w, gate_bias, tid2eid, input_ids,
-        routed_w1, routed_w1_scale, routed_w3, routed_w3_scale,
-        routed_w2, routed_w2_scale,
-        shared_w1, shared_w1_scale, shared_w3, shared_w3_scale,
-        shared_w2, shared_w2_scale,
+        *HcMix(hc_ffn_fn, hc_ffn_scale, hc_ffn_base),
+        *MoeInputs(norm_w, gate_w, gate_bias, tid2eid, input_ids),
+        *RoutedExperts(routed_w1, routed_w1_scale, routed_w3, routed_w3_scale, routed_w2, routed_w2_scale),
+        *SharedExperts(shared_w1, shared_w1_scale, shared_w3, shared_w3_scale, shared_w2, shared_w2_scale),
         x_next,
-        recv_meta, recv_x, recv_aux, recv_route, arrived, data_arrived,
-        routed_y_buf, combine_arrived,
+        *MoeWindows(recv_meta, recv_x, recv_aux, recv_route, arrived, data_arrived, routed_y_buf, combine_arrived),
         layer_id, pl.const(T, pl.INT32), my_rank, pl.const(1, pl.INT32),
     )
     return x_next

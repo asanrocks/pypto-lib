@@ -55,8 +55,13 @@ class Pack:
     """Base class for frozen argument groups."""
 
     def __iter__(self) -> Iterator[Any]:
-        """Unpack in field (ABI) order — ``kernel(x, *pack, y)``."""
-        return iter((getattr(self, f.name) for f in dataclasses.fields(self)))
+        """Unpack in field (ABI) order, flattening nested packs — ``kernel(x, *pack, y)``."""
+        for f in dataclasses.fields(self):
+            v = getattr(self, f.name)
+            if isinstance(v, Pack):
+                yield from v
+            else:
+                yield v
 
 
 @dataclasses.dataclass(frozen=True)
@@ -101,3 +106,130 @@ class OProj(Pack):
     wo_a: pl.Tensor[[O_GROUPS, O_LORA, O_GROUP_IN], pl.BF16]
     wo_b: pl.Tensor[[D, O_GROUPS * O_LORA], pl.INT8]
     wo_b_scale: pl.Tensor[[D], pl.FP32]
+
+
+@dataclasses.dataclass(frozen=True)
+class CmpWeights(Pack):
+    """KV compressor weights (HCA main and CSA main/inner share the structure)."""
+
+    wkv: pl.Tensor[[Any, D], pl.BF16]
+    wgate: pl.Tensor[[Any, D], pl.BF16]
+    ape: pl.Tensor[[Any, Any], pl.FP32]
+    norm_w: pl.Tensor[[HEAD_DIM], pl.BF16]
+
+
+@dataclasses.dataclass(frozen=True)
+class CmpState(Pack):
+    """Persistent compressor state (its own block-table-addressed pool)."""
+
+    state: pl.Tensor[[Any, Any, Any], pl.FP32]
+    block_table: pl.Tensor[[Any, Any], pl.INT32]
+
+
+@dataclasses.dataclass(frozen=True)
+class IdxWeights(Pack):
+    """CSA indexer projection weights (Hadamard-basis lightweight attention)."""
+
+    wq_b: pl.Tensor[[Q_LORA, Any], pl.INT8]
+    wq_b_scale: pl.Tensor[[Any], pl.FP32]
+    weights_proj: pl.Tensor[[D, Any], pl.BF16]
+    hadamard_idx: pl.Tensor[[Any, Any], pl.BF16]
+
+
+@dataclasses.dataclass(frozen=True)
+class KvPools(Pack):
+    """The ori (sliding-window) and cmp (compressed) KV cache pools + block table."""
+
+    kv_cache: pl.Tensor[[Any, Any, Any, HEAD_DIM], pl.BF16]
+    cmp_kv: pl.Tensor[[Any, Any, Any, HEAD_DIM], pl.BF16]
+    cmp_block_table: pl.Tensor[[Any, Any], pl.INT32]
+
+
+@dataclasses.dataclass(frozen=True)
+class IdxKv(Pack):
+    """The CSA indexer's own quantized KV pool."""
+
+    cache: pl.Tensor[[Any, Any, Any, Any], pl.INT8]
+    scale: pl.Tensor[[Any, Any, Any, Any], pl.FP32]
+    block_table: pl.Tensor[[Any, Any], pl.INT32]
+
+
+@dataclasses.dataclass(frozen=True)
+class HcaSlots(Pack):
+    """HCA slot/window metadata (per-token cache write targets + window views)."""
+
+    ori_slot_mapping: pl.Tensor[[Any], pl.INT64]
+    window_swa_indices: pl.Tensor[[Any, Any], pl.INT32]
+    window_swa_lens: pl.Tensor[[Any], pl.INT32]
+    cmp_slot_mapping: pl.Tensor[[Any], pl.INT64]
+    state_slot_mapping: pl.Tensor[[Any], pl.INT64]
+
+
+@dataclasses.dataclass(frozen=True)
+class CsaSlots(Pack):
+    """CSA slot/window metadata (adds the indexer and inner-compressor slots)."""
+
+    ori_slot_mapping: pl.Tensor[[Any], pl.INT64]
+    window_swa_indices: pl.Tensor[[Any, Any], pl.INT32]
+    window_swa_lens: pl.Tensor[[Any], pl.INT32]
+    cmp_slot_mapping: pl.Tensor[[Any], pl.INT64]
+    idx_slot_mapping: pl.Tensor[[Any], pl.INT64]
+    state_slot_mapping: pl.Tensor[[Any], pl.INT64]
+    inner_state_slot_mapping: pl.Tensor[[Any], pl.INT64]
+
+
+@dataclasses.dataclass(frozen=True)
+class SeqMeta(Pack):
+    """Per-batch sequence metadata (positions and KV lengths)."""
+
+    position_ids: pl.Tensor[[Any], pl.INT32]
+    kv_seq_lens: pl.Tensor[[Any], pl.INT32]
+
+
+@dataclasses.dataclass(frozen=True)
+class MoeInputs(Pack):
+    """MoE routing inputs: post-attention norm, router, token-to-expert table, token ids."""
+
+    norm_w: pl.Tensor[[D], pl.BF16]
+    gate_w: pl.Tensor[[Any, D], pl.FP32]
+    gate_bias: pl.Tensor[[Any], pl.FP32]
+    tid2eid: pl.Tensor[[Any, Any], pl.INT32]
+    input_ids: pl.Tensor[[Any], pl.INT64]
+
+
+@dataclasses.dataclass(frozen=True)
+class RoutedExperts(Pack):
+    """The routed expert weights (per-rank shard, INT8 with per-channel scales)."""
+
+    w1: pl.Tensor[[Any, Any, D], pl.INT8]
+    w1_scale: pl.Tensor[[Any, Any], pl.FP32]
+    w3: pl.Tensor[[Any, Any, D], pl.INT8]
+    w3_scale: pl.Tensor[[Any, Any], pl.FP32]
+    w2: pl.Tensor[[Any, D, Any], pl.INT8]
+    w2_scale: pl.Tensor[[Any, D], pl.FP32]
+
+
+@dataclasses.dataclass(frozen=True)
+class SharedExperts(Pack):
+    """The shared (always-on) expert weights, INT8 with per-channel scales."""
+
+    w1: pl.Tensor[[Any, D], pl.INT8]
+    w1_scale: pl.Tensor[[Any], pl.FP32]
+    w3: pl.Tensor[[Any, D], pl.INT8]
+    w3_scale: pl.Tensor[[Any], pl.FP32]
+    w2: pl.Tensor[[D, Any], pl.INT8]
+    w2_scale: pl.Tensor[[D], pl.FP32]
+
+
+@dataclasses.dataclass(frozen=True)
+class MoeWindows(Pack):
+    """The SPMD all-to-all exchange windows (dispatch/combine handoff buffers)."""
+
+    recv_meta: Any
+    recv_x: Any
+    recv_aux: Any
+    recv_route: Any
+    arrived: Any
+    data_arrived: Any
+    routed_y_buf: Any
+    combine_arrived: Any
