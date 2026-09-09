@@ -560,6 +560,16 @@ def l3_decode_fwd(
     routed_y_buf_buf = pld.alloc_window_buffer([N_ROUTES, D], dtype=pl.BF16)
     combine_arrived_buf = pld.alloc_window_buffer([N_RANKS, 1], dtype=pl.INT32)
 
+    attn_stacks = AttnStacks(
+        hc_attn_fn, hc_attn_scale, hc_attn_base, attn_norm_w, wq_a, wq_b, wq_b_scale,
+        wkv, gamma_cq, gamma_ckv, kv_cache, attn_sink, wo_a, wo_b, wo_b_scale,
+    )
+    moe_stacks = MoeStacks(
+        hc_ffn_fn, hc_ffn_scale, hc_ffn_base, norm_w, gate_w, gate_bias, tid2eid,
+        routed_w1, routed_w1_scale, routed_w3, routed_w3_scale, routed_w2, routed_w2_scale,
+        shared_w1, shared_w1_scale, shared_w3, shared_w3_scale, shared_w2, shared_w2_scale,
+    )
+
     for r in pl.range(pld.world_size()):
         recv_meta: pld.DistributedTensor[[N_RANKS, N_LOCAL], pl.INT32] = pld.window(recv_meta_buf, [N_RANKS, N_LOCAL], dtype=pl.INT32)
         recv_x: pld.DistributedTensor[[N_LOCAL * RECV_MAX, D], pl.INT8] = pld.window(recv_x_buf, [N_LOCAL * RECV_MAX, D], dtype=pl.INT8)
@@ -571,21 +581,7 @@ def l3_decode_fwd(
         combine_arrived: pld.DistributedTensor[[N_RANKS, 1], pl.INT32] = pld.window(combine_arrived_buf, [N_RANKS, 1], dtype=pl.INT32)
         decode_fwd(
             x_hc[r],
-            hc_attn_fn[r],
-            hc_attn_scale[r],
-            hc_attn_base[r],
-            attn_norm_w[r],
-            wq_a[r],
-            wq_b[r],
-            wq_b_scale[r],
-            wkv[r],
-            gamma_cq[r],
-            gamma_ckv[r],
-            kv_cache[r],
-            attn_sink[r],
-            wo_a[r],
-            wo_b[r],
-            wo_b_scale[r],
+            *attn_stacks[r],
             hca_cmp_wkv[r],
             hca_cmp_wgate[r],
             hca_cmp_ape[r],
@@ -608,25 +604,7 @@ def l3_decode_fwd(
             cmp_kv[r],
             idx_kv_cache[r],
             idx_kv_scale[r],
-            hc_ffn_fn[r],
-            hc_ffn_scale[r],
-            hc_ffn_base[r],
-            norm_w[r],
-            gate_w[r],
-            gate_bias[r],
-            tid2eid[r],
-            routed_w1[r],
-            routed_w1_scale[r],
-            routed_w3[r],
-            routed_w3_scale[r],
-            routed_w2[r],
-            routed_w2_scale[r],
-            shared_w1[r],
-            shared_w1_scale[r],
-            shared_w3[r],
-            shared_w3_scale[r],
-            shared_w2[r],
-            shared_w2_scale[r],
+            *moe_stacks[r],
             freqs_cos[r],
             freqs_sin[r],
             block_table[r],
@@ -656,8 +634,8 @@ def l3_decode_fwd(
             final_norm_w[r],
             pre_hc_hidden_out[r],
             hidden_out[r],
-            recv_meta, recv_x, recv_aux, recv_route, arrived, data_arrived,
-            routed_y_buf, combine_arrived,
+            *MoeWindows(recv_meta, recv_x, recv_aux, recv_route, arrived, data_arrived,
+                        routed_y_buf, combine_arrived),
             r, num_tokens,
             device=r,
         )

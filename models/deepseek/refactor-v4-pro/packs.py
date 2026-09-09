@@ -63,6 +63,15 @@ class Pack:
             else:
                 yield v
 
+    def __getitem__(self, r: Any) -> "Pack":
+        """The rank view: same pack type with every field indexed by ``r``.
+
+ Used by the L3 orchestrators to shard leading-dim-stacked host
+        tensors across ranks — ``*stacks[r]`` restores the flat per-rank
+        argument stream in field (ABI) order.
+        """
+        return type(self)(**{f.name: getattr(self, f.name)[r] for f in dataclasses.fields(self)})
+
 
 @dataclasses.dataclass(frozen=True)
 class HcMix(Pack):

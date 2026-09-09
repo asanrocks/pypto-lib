@@ -74,6 +74,7 @@ from mtp_projection import (
     golden_mtp_projection,
     mtp_projection,
 )
+# operand packs of the rank-stacked L3 params (rank views unpacked per dispatch)
 from packs import HcMix, MoeInputs, MoeWindows, OProj, QkvRope, RoutedExperts, SharedExperts, SwaKv
 from rmsnorm import golden_rms_norm, rms_norm
 
@@ -265,6 +266,14 @@ def l3_mtp_decode_layer(
     routed_y_buf_buf = pld.alloc_window_buffer([N_ROUTES, D], dtype=pl.BF16)
     combine_arrived_buf = pld.alloc_window_buffer([N_RANKS, 1], dtype=pl.INT32)
 
+    hc_attn = HcMix(hc_attn_fn, hc_attn_scale, hc_attn_base)
+    qkv = QkvRope(attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv, freqs_cos, freqs_sin)
+    o_proj = OProj(wo_a, wo_b, wo_b_scale)
+    hc_ffn = HcMix(hc_ffn_fn, hc_ffn_scale, hc_ffn_base)
+    moe_in = MoeInputs(norm_w, gate_w, gate_bias, tid2eid, input_ids)
+    routed = RoutedExperts(routed_w1, routed_w1_scale, routed_w3, routed_w3_scale, routed_w2, routed_w2_scale)
+    shared = SharedExperts(shared_w1, shared_w1_scale, shared_w3, shared_w3_scale, shared_w2, shared_w2_scale)
+
     for r in pl.range(pld.world_size()):
         recv_meta = pld.window(recv_meta_buf, [N_RANKS, N_LOCAL], dtype=pl.INT32)
         recv_x = pld.window(recv_x_buf, [N_LOCAL * RECV_MAX, D], dtype=pl.INT8)
@@ -278,26 +287,42 @@ def l3_mtp_decode_layer(
             hidden_states[r],
             prev_pre_hc_hidden[r],
             position_ids[r],
-            enorm_w[r], hnorm_w[r],
-            e_proj_w[r], e_proj_w_scale[r], e_proj_smooth[r],
-            h_proj_w[r], h_proj_w_scale[r], h_proj_smooth[r],
-            hc_attn_fn[r], hc_attn_scale[r], hc_attn_base[r], attn_norm_w[r],
-            wq_a[r], wq_b[r], wq_b_scale[r], wkv[r], gamma_cq[r], gamma_ckv[r],
-            freqs_cos[r], freqs_sin[r],
-            kv_cache[r], swa_slot_mapping[r], swa_indices[r], swa_lens[r],
-            attn_sink[r], wo_a[r], wo_b[r], wo_b_scale[r],
-            hc_ffn_fn[r], hc_ffn_scale[r], hc_ffn_base[r], norm_w[r],
-            gate_w[r], gate_bias[r], tid2eid[r], input_ids[r],
-            routed_w1[r], routed_w1_scale[r], routed_w3[r], routed_w3_scale[r],
-            routed_w2[r], routed_w2_scale[r],
-            shared_w1[r], shared_w1_scale[r], shared_w3[r], shared_w3_scale[r],
-            shared_w2[r], shared_w2_scale[r],
-            mtp_hc_head_fn[r], mtp_hc_head_scale[r], mtp_hc_head_base[r], mtp_norm_w[r],
+            enorm_w[r],
+            hnorm_w[r],
+            e_proj_w[r],
+            e_proj_w_scale[r],
+            e_proj_smooth[r],
+            h_proj_w[r],
+            h_proj_w_scale[r],
+            h_proj_smooth[r],
+            *hc_attn[r],
+            *qkv[r],
+            kv_cache[r],
+            swa_slot_mapping[r],
+            swa_indices[r],
+            swa_lens[r],
+            attn_sink[r],
+            *o_proj[r],
+            *hc_ffn[r],
+            *moe_in[r],
+            *routed[r],
+            *shared[r],
+            mtp_hc_head_fn[r],
+            mtp_hc_head_scale[r],
+            mtp_hc_head_base[r],
+            mtp_norm_w[r],
             hidden_out[r],
             next_pre_hc_hidden[r],
-            recv_meta, recv_x, recv_aux, recv_route, arrived, data_arrived,
-            routed_y_buf, combine_arrived,
-            r, num_tokens,
+            recv_meta,
+            recv_x,
+            recv_aux,
+            recv_route,
+            arrived,
+            data_arrived,
+            routed_y_buf,
+            combine_arrived,
+            r,
+            num_tokens,
             device=r,
         )
 

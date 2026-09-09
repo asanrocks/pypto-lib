@@ -59,6 +59,8 @@ from moe import (
     golden_moe,
     moe,
 )
+# operand packs of the rank-stacked L3 params (rank views unpacked per dispatch)
+# (csa_hadamard_idx and the idx weights stay bare: prefill's ABI orders hadamard first)
 from packs import (
     CmpState,
     CmpWeights,
@@ -512,6 +514,19 @@ def l3_prefill_layer(
     routed_y_buf_buf = pld.alloc_window_buffer([N_ROUTES, D], dtype=pl.BF16)
     combine_arrived_buf = pld.alloc_window_buffer([N_RANKS, 1], dtype=pl.INT32)
 
+    hc_attn = HcMix(hc_attn_fn, hc_attn_scale, hc_attn_base)
+    qkv = QkvRope(attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv, freqs_cos, freqs_sin)
+    hca_w = CmpWeights(hca_cmp_wkv, hca_cmp_wgate, hca_cmp_ape, hca_cmp_norm_w)
+    hca_s = CmpState(hca_compress_state, hca_compress_state_block_table)
+    csa_w = CmpWeights(csa_cmp_wkv, csa_cmp_wgate, csa_cmp_ape, csa_cmp_norm_w)
+    csa_s = CmpState(csa_compress_state, csa_compress_state_block_table)
+    inner_w = CmpWeights(csa_inner_wkv, csa_inner_wgate, csa_inner_ape, csa_inner_norm_w)
+    inner_s = CmpState(csa_inner_compress_state, csa_inner_compress_state_block_table)
+    hc_ffn = HcMix(hc_ffn_fn, hc_ffn_scale, hc_ffn_base)
+    moe_in = MoeInputs(norm_w, gate_w, gate_bias, tid2eid, input_ids)
+    routed = RoutedExperts(routed_w1, routed_w1_scale, routed_w3, routed_w3_scale, routed_w2, routed_w2_scale)
+    shared = SharedExperts(shared_w1, shared_w1_scale, shared_w3, shared_w3_scale, shared_w2, shared_w2_scale)
+
     for rank in pl.range(pld.world_size()):
         recv_meta = pld.window(recv_meta_buf, [N_RANKS, N_LOCAL], dtype=pl.INT32)
         recv_x = pld.window(recv_x_buf, [N_LOCAL * RECV_MAX, D], dtype=pl.INT8)
@@ -523,37 +538,56 @@ def l3_prefill_layer(
         combine_arrived = pld.window(combine_arrived_buf, [N_RANKS, 1], dtype=pl.INT32)
         prefill_layer_core(
             x_hc[rank],
-            seq_lens[rank], chunk_lens[rank], chunk_offsets[rank], chunk_tile_offsets[rank],
-            hc_attn_fn[rank], hc_attn_scale[rank], hc_attn_base[rank],
-            attn_norm_w[rank], wq_a[rank], wq_b[rank], wq_b_scale[rank],
-            wkv[rank], gamma_cq[rank], gamma_ckv[rank], freqs_cos[rank], freqs_sin[rank],
-            hca_cmp_wkv[rank], hca_cmp_wgate[rank], hca_cmp_ape[rank], hca_cmp_norm_w[rank],
-            hca_compress_state[rank], hca_compress_state_block_table[rank],
-            csa_cmp_wkv[rank], csa_cmp_wgate[rank], csa_cmp_ape[rank], csa_cmp_norm_w[rank],
-            csa_compress_state[rank], csa_compress_state_block_table[rank],
+            seq_lens[rank],
+            chunk_lens[rank],
+            chunk_offsets[rank],
+            chunk_tile_offsets[rank],
+            *hc_attn[rank],
+            *qkv[rank],
+            *hca_w[rank],
+            *hca_s[rank],
+            *csa_w[rank],
+            *csa_s[rank],
             csa_hadamard_idx[rank],
-            csa_idx_wq_b[rank], csa_idx_wq_b_scale[rank], csa_weights_proj[rank],
-            csa_inner_wkv[rank], csa_inner_wgate[rank], csa_inner_ape[rank], csa_inner_norm_w[rank],
-            csa_inner_compress_state[rank],
-            csa_inner_compress_state_block_table[rank],
-            kv_cache[rank], ori_block_table[rank], ori_slot_mapping[rank],
-            cmp_kv[rank], cmp_block_table[rank],
-            idx_kv_cache[rank], idx_kv_scale[rank], idx_block_table[rank],
+            csa_idx_wq_b[rank],
+            csa_idx_wq_b_scale[rank],
+            csa_weights_proj[rank],
+            *inner_w[rank],
+            *inner_s[rank],
+            kv_cache[rank],
+            ori_block_table[rank],
+            ori_slot_mapping[rank],
+            cmp_kv[rank],
+            cmp_block_table[rank],
+            idx_kv_cache[rank],
+            idx_kv_scale[rank],
+            idx_block_table[rank],
             position_ids[rank],
-            hca_cmp_slot_mapping[rank], hca_state_slot_mapping[rank],
-            csa_cmp_slot_mapping[rank], csa_idx_slot_mapping[rank],
-            csa_state_slot_mapping[rank], csa_inner_state_slot_mapping[rank],
-            attn_sink[rank], wo_a[rank], wo_b[rank], wo_b_scale[rank],
-            hc_ffn_fn[rank], hc_ffn_scale[rank], hc_ffn_base[rank],
-            norm_w[rank], gate_w[rank], gate_bias[rank], tid2eid[rank], input_ids[rank],
-            routed_w1[rank], routed_w1_scale[rank], routed_w3[rank], routed_w3_scale[rank],
-            routed_w2[rank], routed_w2_scale[rank],
-            shared_w1[rank], shared_w1_scale[rank], shared_w3[rank], shared_w3_scale[rank],
-            shared_w2[rank], shared_w2_scale[rank],
+            hca_cmp_slot_mapping[rank],
+            hca_state_slot_mapping[rank],
+            csa_cmp_slot_mapping[rank],
+            csa_idx_slot_mapping[rank],
+            csa_state_slot_mapping[rank],
+            csa_inner_state_slot_mapping[rank],
+            attn_sink[rank],
+            wo_a[rank],
+            wo_b[rank],
+            wo_b_scale[rank],
+            *hc_ffn[rank],
+            *moe_in[rank],
+            *routed[rank],
+            *shared[rank],
             x_next[rank],
-            recv_meta, recv_x, recv_aux, recv_route, arrived, data_arrived,
-            routed_y_buf, combine_arrived,
-            layer_id, rank,
+            recv_meta,
+            recv_x,
+            recv_aux,
+            recv_route,
+            arrived,
+            data_arrived,
+            routed_y_buf,
+            combine_arrived,
+            layer_id,
+            rank,
             device=rank,
         )
 
