@@ -18,6 +18,7 @@ import functools
 
 import pypto.language as pl
 
+from packs import CmpState, CmpWeights, HcMix, IdxKv, OProj, QkvRope
 from config import (
     FLASH as M,
     BLOCK_SIZE,
@@ -351,19 +352,18 @@ def prefill_attention_csa_test(
 ):
     prefill_attention_csa(
         x_hc,
-        hc_attn_fn, hc_attn_scale, hc_attn_base,
-        attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv,
-        freqs_cos, freqs_sin,
-        cmp_wkv, cmp_wgate, cmp_ape, cmp_norm_w,
-        compress_state, compress_state_block_table,
+        *HcMix(hc_attn_fn, hc_attn_scale, hc_attn_base),
+        *QkvRope(attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv, freqs_cos, freqs_sin),
+        *CmpWeights(cmp_wkv, cmp_wgate, cmp_ape, cmp_norm_w),
+        *CmpState(compress_state, compress_state_block_table),
         hadamard_idx, idx_wq_b, idx_wq_b_scale, idx_weights_proj,
-        inner_wkv, inner_wgate, inner_ape, inner_norm_w,
-        inner_compress_state, inner_compress_state_block_table,
+        *CmpWeights(inner_wkv, inner_wgate, inner_ape, inner_norm_w),
+        *CmpState(inner_compress_state, inner_compress_state_block_table),
         kv_cache, ori_block_table, ori_slot_mapping,
-        cmp_kv, cmp_block_table, idx_kv_cache, idx_kv_scale, idx_block_table,
+        cmp_kv, cmp_block_table, *IdxKv(idx_kv_cache, idx_kv_scale, idx_block_table),
         position_ids, cmp_slot_mapping, idx_slot_mapping,
         state_slot_mapping, inner_state_slot_mapping,
-        attn_sink, wo_a, wo_b, wo_b_scale,
+        attn_sink, *OProj(wo_a, wo_b, wo_b_scale),
         x_out, num_tokens,
     )
     return kv_cache, cmp_kv, compress_state, idx_kv_cache, idx_kv_scale, inner_compress_state, x_out

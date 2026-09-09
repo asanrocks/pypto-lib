@@ -16,6 +16,7 @@ window-ring sparse indices.
 
 import pypto.language as pl
 
+from packs import HcMix, OProj, QkvRope
 from config import (
     BLOCK_SIZE,
     FLASH as M,
@@ -243,12 +244,11 @@ def prefill_attention_swa_test(
 ):
     prefill_attention_swa(
         x_hc,
-        hc_attn_fn, hc_attn_scale, hc_attn_base,
-        attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv,
-        freqs_cos, freqs_sin,
+        *HcMix(hc_attn_fn, hc_attn_scale, hc_attn_base),
+        *QkvRope(attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv, freqs_cos, freqs_sin),
         kv_cache, block_table, ori_slot_mapping,
         position_ids,
-        attn_sink, wo_a, wo_b, wo_b_scale,
+        attn_sink, *OProj(wo_a, wo_b, wo_b_scale),
         x_out, num_tokens,
     )
     return kv_cache, x_out

@@ -19,6 +19,7 @@ import functools
 
 import pypto.language as pl
 
+from packs import CmpState, CmpWeights, HcMix, OProj, QkvRope
 from config import (
     BLOCK_SIZE,
     FLASH as M,
@@ -267,15 +268,14 @@ def prefill_attention_hca_test(
 ):
     prefill_attention_hca(
         x_hc,
-        hc_attn_fn, hc_attn_scale, hc_attn_base,
-        attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv,
-        freqs_cos, freqs_sin,
-        cmp_wkv, cmp_wgate, cmp_ape, cmp_norm_w,
-        compress_state, compress_state_block_table,
+        *HcMix(hc_attn_fn, hc_attn_scale, hc_attn_base),
+        *QkvRope(attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv, freqs_cos, freqs_sin),
+        *CmpWeights(cmp_wkv, cmp_wgate, cmp_ape, cmp_norm_w),
+        *CmpState(compress_state, compress_state_block_table),
         kv_cache, ori_slot_mapping, ori_block_table,
         cmp_kv, cmp_block_table,
         position_ids, cmp_slot_mapping, state_slot_mapping,
-        attn_sink, wo_a, wo_b, wo_b_scale,
+        attn_sink, *OProj(wo_a, wo_b, wo_b_scale),
         x_out, num_tokens,
     )
     return x_out
