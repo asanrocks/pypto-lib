@@ -98,7 +98,7 @@ from moe import (
 assert HCA_CMP_BLOCK_NUM == CSA_CMP_BLOCK_NUM, "unified host shares cmp_kv between HCA and CSA"
 assert HCA_CMP_MAX_BLOCKS == CSA_CMP_MAX_BLOCKS, "unified host shares cmp_block_table between HCA and CSA"
 
-from layering import AttnStacks, MoeStacks, layer_attn, layer_moe
+from layering import AttnStacks, MoeStacks, attn_head, attn_out, layer_moe
 from packs import (
     CmpState,
     CmpWeights,
@@ -294,10 +294,14 @@ def decode_fwd(
 
     # Layers 0/1 (SWA, ratio-0) unrolled: their const layer ids keep the stack
     # offsets const-folded, unlike the loop's staged layer indices below.
-    a0 = layer_attn(attn_stacks, 0)
+    h0 = attn_head(attn_stacks, 0)
+    kv_cache_l0: pl.Tensor[[ORI_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], pl.BF16] = pl.slice(kv_cache, [ORI_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], [0 * ORI_BLOCK_NUM, 0, 0, 0])
+    o0 = attn_out(attn_stacks, 0)
     cmp_kv_l0: pl.Tensor[[CSA_CMP_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], pl.BF16] = pl.slice(cmp_kv, [CSA_CMP_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], [0 * CSA_CMP_BLOCK_NUM, 0, 0, 0])
     m0 = layer_moe(moe_stacks, 0)
-    a1 = layer_attn(attn_stacks, 1)
+    h1 = attn_head(attn_stacks, 1)
+    kv_cache_l1: pl.Tensor[[ORI_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], pl.BF16] = pl.slice(kv_cache, [ORI_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], [1 * ORI_BLOCK_NUM, 0, 0, 0])
+    o1 = attn_out(attn_stacks, 1)
     cmp_kv_l1: pl.Tensor[[CSA_CMP_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], pl.BF16] = pl.slice(cmp_kv, [CSA_CMP_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], [1 * CSA_CMP_BLOCK_NUM, 0, 0, 0])
     m1 = layer_moe(moe_stacks, 1)
     x_attn0: pl.Tensor[[T, HC_MULT, D], pl.FP32] = pl.create_tensor([T, HC_MULT, D], dtype=pl.FP32)
@@ -305,9 +309,9 @@ def decode_fwd(
     hidden: pl.Tensor[[T, HC_MULT, D], pl.FP32] = pl.create_tensor([T, HC_MULT, D], dtype=pl.FP32)
     with pl.scope():
         attention_swa(
-            x_hc, *a0.hc, *a0.qkv, freqs_cos, freqs_sin,
-            *SwaKv(a0.kv_cache, swa_slot_mapping, swa_indices, swa_lens, position_ids),
-            a0.attn_sink, *a0.o, x_attn0,
+            x_hc, *h0.hc, *h0.qkv, freqs_cos, freqs_sin,
+            *SwaKv(kv_cache_l0, swa_slot_mapping, swa_indices, swa_lens, position_ids),
+            o0.attn_sink, *o0.o, x_attn0,
         )
     with pl.scope():
         moe(
@@ -316,9 +320,9 @@ def decode_fwd(
         )
     with pl.scope():
         attention_swa(
-            hidden, *a1.hc, *a1.qkv, freqs_cos, freqs_sin,
-            *SwaKv(a1.kv_cache, swa_slot_mapping, swa_indices, swa_lens, position_ids),
-            a1.attn_sink, *a1.o, x_attn1,
+            hidden, *h1.hc, *h1.qkv, freqs_cos, freqs_sin,
+            *SwaKv(kv_cache_l1, swa_slot_mapping, swa_indices, swa_lens, position_ids),
+            o1.attn_sink, *o1.o, x_attn1,
         )
     with pl.scope():
         moe(
@@ -335,7 +339,11 @@ def decode_fwd(
         x_attn_csa: pl.Tensor[[T, HC_MULT, D], pl.FP32] = pl.create_tensor([T, HC_MULT, D], dtype=pl.FP32)
         x_attn_hca: pl.Tensor[[T, HC_MULT, D], pl.FP32] = pl.create_tensor([T, HC_MULT, D], dtype=pl.FP32)
         hidden_mid: pl.Tensor[[T, HC_MULT, D], pl.FP32] = pl.create_tensor([T, HC_MULT, D], dtype=pl.FP32)
-        a_csa = layer_attn(attn_stacks, csa_layer)
+        h_csa = attn_head(attn_stacks, csa_layer)
+        kv_cache_csa: pl.Tensor[[ORI_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], pl.BF16] = pl.slice(
+            kv_cache, [ORI_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], [csa_layer * ORI_BLOCK_NUM, 0, 0, 0]
+        )
+        o_csa = attn_out(attn_stacks, csa_layer)
         csa_cmp_wkv_csa: pl.Tensor[[CSA_MAIN_OUT_DIM, D], pl.BF16] = pl.slice(csa_cmp_wkv, [CSA_MAIN_OUT_DIM, D], [loop_i * CSA_MAIN_OUT_DIM, 0])
         csa_cmp_wgate_csa: pl.Tensor[[CSA_MAIN_OUT_DIM, D], pl.BF16] = pl.slice(csa_cmp_wgate, [CSA_MAIN_OUT_DIM, D], [loop_i * CSA_MAIN_OUT_DIM, 0])
         csa_cmp_ape_csa: pl.Tensor[[CSA_COMPRESS_RATIO, CSA_MAIN_OUT_DIM], pl.FP32] = pl.slice(csa_cmp_ape, [CSA_COMPRESS_RATIO, CSA_MAIN_OUT_DIM], [loop_i * CSA_COMPRESS_RATIO, 0])
@@ -356,23 +364,27 @@ def decode_fwd(
         m_csa = layer_moe(moe_stacks, csa_layer)
         with pl.scope():
             attention_csa(
-                hidden, *a_csa.hc, *a_csa.qkv, freqs_cos, freqs_sin,
+                hidden, *h_csa.hc, *h_csa.qkv, freqs_cos, freqs_sin,
                 *CmpWeights(csa_cmp_wkv_csa, csa_cmp_wgate_csa, csa_cmp_ape_csa, csa_cmp_norm_w_csa),
                 *CmpState(csa_compress_state_csa, csa_compress_state_block_table),
                 *IdxWeights(csa_idx_wq_b_csa, csa_idx_wq_b_scale_csa, csa_weights_proj_csa, csa_hadamard_idx_csa),
                 *CmpWeights(csa_inner_wkv_csa, csa_inner_wgate_csa, csa_inner_ape_csa, csa_inner_norm_w_csa),
                 *CmpState(csa_inner_compress_state_csa, csa_inner_compress_state_block_table),
-                *KvPools(a_csa.kv_cache, cmp_kv_csa, cmp_block_table),
+                *KvPools(kv_cache_csa, cmp_kv_csa, cmp_block_table),
                 *IdxKv(idx_kv_cache_csa, idx_kv_scale_csa, idx_block_table),
                 *csa_slots, *seq,
-                a_csa.attn_sink, *a_csa.o, x_attn_csa,
+                o_csa.attn_sink, *o_csa.o, x_attn_csa,
             )
         with pl.scope():
             moe(
                 x_attn_csa, *m_csa.hc, *m_csa.router, input_ids, *m_csa.routed, *m_csa.shared,
                 hidden_mid, *moe_windows, csa_layer, num_tokens, my_rank, csa_moe_epoch,
             )
-        a_hca = layer_attn(attn_stacks, hca_layer)
+        h_hca = attn_head(attn_stacks, hca_layer)
+        kv_cache_hca: pl.Tensor[[ORI_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], pl.BF16] = pl.slice(
+            kv_cache, [ORI_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], [hca_layer * ORI_BLOCK_NUM, 0, 0, 0]
+        )
+        o_hca = attn_out(attn_stacks, hca_layer)
         hca_cmp_wkv_hca: pl.Tensor[[HCA_MAIN_OUT_DIM, D], pl.BF16] = pl.slice(hca_cmp_wkv, [HCA_MAIN_OUT_DIM, D], [loop_i * HCA_MAIN_OUT_DIM, 0])
         hca_cmp_wgate_hca: pl.Tensor[[HCA_MAIN_OUT_DIM, D], pl.BF16] = pl.slice(hca_cmp_wgate, [HCA_MAIN_OUT_DIM, D], [loop_i * HCA_MAIN_OUT_DIM, 0])
         hca_cmp_ape_hca: pl.Tensor[[HCA_COMPRESS_RATIO, HCA_MAIN_OUT_DIM], pl.FP32] = pl.slice(hca_cmp_ape, [HCA_COMPRESS_RATIO, HCA_MAIN_OUT_DIM], [loop_i * HCA_COMPRESS_RATIO, 0])
@@ -382,12 +394,12 @@ def decode_fwd(
         m_hca = layer_moe(moe_stacks, hca_layer)
         with pl.scope():
             attention_hca(
-                hidden_mid, *a_hca.hc, *a_hca.qkv, freqs_cos, freqs_sin,
+                hidden_mid, *h_hca.hc, *h_hca.qkv, freqs_cos, freqs_sin,
                 *CmpWeights(hca_cmp_wkv_hca, hca_cmp_wgate_hca, hca_cmp_ape_hca, hca_cmp_norm_w_hca),
                 *CmpState(hca_compress_state_hca, hca_compress_state_block_table),
-                *KvPools(a_hca.kv_cache, cmp_kv_hca, cmp_block_table),
+                *KvPools(kv_cache_hca, cmp_kv_hca, cmp_block_table),
                 *hca_slots, *seq,
-                a_hca.attn_sink, *a_hca.o, x_attn_hca,
+                o_hca.attn_sink, *o_hca.o, x_attn_hca,
             )
         with pl.scope():
             moe(
@@ -400,7 +412,11 @@ def decode_fwd(
     csa_layer_last: pl.Scalar[pl.INT32] = pl.cast(FWD_LAST_LAYER, pl.INT32)
     last_moe_epoch: pl.Scalar[pl.INT32] = pl.cast(2 * HCA_NUM_LAYERS + 3, pl.INT32)
     x_attn_last: pl.Tensor[[T, HC_MULT, D], pl.FP32] = pl.create_tensor([T, HC_MULT, D], dtype=pl.FP32)
-    a_last = layer_attn(attn_stacks, csa_layer_last)
+    h_last = attn_head(attn_stacks, csa_layer_last)
+    kv_cache_last: pl.Tensor[[ORI_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], pl.BF16] = pl.slice(
+        kv_cache, [ORI_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], [csa_layer_last * ORI_BLOCK_NUM, 0, 0, 0]
+    )
+    o_last = attn_out(attn_stacks, csa_layer_last)
     csa_cmp_wkv_last: pl.Tensor[[CSA_MAIN_OUT_DIM, D], pl.BF16] = pl.slice(csa_cmp_wkv, [CSA_MAIN_OUT_DIM, D], [(CSA_NUM_LAYERS - 1) * CSA_MAIN_OUT_DIM, 0])
     csa_cmp_wgate_last: pl.Tensor[[CSA_MAIN_OUT_DIM, D], pl.BF16] = pl.slice(csa_cmp_wgate, [CSA_MAIN_OUT_DIM, D], [(CSA_NUM_LAYERS - 1) * CSA_MAIN_OUT_DIM, 0])
     csa_cmp_ape_last: pl.Tensor[[CSA_COMPRESS_RATIO, CSA_MAIN_OUT_DIM], pl.FP32] = pl.slice(csa_cmp_ape, [CSA_COMPRESS_RATIO, CSA_MAIN_OUT_DIM], [(CSA_NUM_LAYERS - 1) * CSA_COMPRESS_RATIO, 0])
@@ -421,16 +437,16 @@ def decode_fwd(
     m_last = layer_moe(moe_stacks, csa_layer_last)
     with pl.scope():
         attention_csa(
-            hidden, *a_last.hc, *a_last.qkv, freqs_cos, freqs_sin,
+            hidden, *h_last.hc, *h_last.qkv, freqs_cos, freqs_sin,
             *CmpWeights(csa_cmp_wkv_last, csa_cmp_wgate_last, csa_cmp_ape_last, csa_cmp_norm_w_last),
             *CmpState(csa_compress_state_last, csa_compress_state_block_table),
             *IdxWeights(csa_idx_wq_b_last, csa_idx_wq_b_scale_last, csa_weights_proj_last, csa_hadamard_idx_last),
             *CmpWeights(csa_inner_wkv_last, csa_inner_wgate_last, csa_inner_ape_last, csa_inner_norm_w_last),
             *CmpState(csa_inner_compress_state_last, csa_inner_compress_state_block_table),
-            *KvPools(a_last.kv_cache, cmp_kv_last, cmp_block_table),
+            *KvPools(kv_cache_last, cmp_kv_last, cmp_block_table),
             *IdxKv(idx_kv_cache_last, idx_kv_scale_last, idx_block_table),
             *csa_slots, *seq,
-            a_last.attn_sink, *a_last.o, x_attn_last,
+            o_last.attn_sink, *o_last.o, x_attn_last,
         )
     with pl.scope():
         moe(

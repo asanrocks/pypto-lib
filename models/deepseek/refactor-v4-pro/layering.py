@@ -17,7 +17,11 @@ layers, a staged scalar inside the loop. One ``@pl.expand`` body therefore
 serves every occurrence (host int and staged scalar flow through the same
 Python arithmetic), emitting the slice statements verbatim at each call.
 
-The layer index convention: attention and MoE stacks are per-FWD-layer
+The drivers compose the attention view as ``attn_head`` + the kv slice
+(inlined at its original statement position) + ``attn_out``; decode's
+unrolled layers are head/kv/out-contiguous, the prefill loop interleaves
+kind-specific slices between the head and the kv/out parts. The layer
+index convention: attention and MoE stacks are per-FWD-layer
 (dim-0 extent = one layer's operand), so ``layer`` is the FWD layer id
 (0, 1, csa_layer, hca_layer, FWD_LAST_LAYER). Kind-specific stacks (the
 CSA/HCA compressor and indexer weights) are stacked per-kind-layer and are
@@ -76,27 +80,6 @@ class MoeRouter(Pack):
 
 
 @dataclasses.dataclass(frozen=True)
-class AttnView(Pack):
-    """One layer's attention operand groups, sliced from the stacks."""
-
-    hc: HcMix
-    qkv: QkvProj
-    kv_cache: pl.Tensor[[ORI_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], pl.BF16]
-    attn_sink: pl.Tensor[[H], pl.FP32]
-    o: OProj
-
-
-@dataclasses.dataclass(frozen=True)
-class MoeView(Pack):
-    """One layer's MoE operand groups, sliced from the stacks."""
-
-    hc: HcMix
-    router: MoeRouter
-    routed: RoutedExperts
-    shared: SharedExperts
-
-
-@dataclasses.dataclass(frozen=True)
 class AttnStacks(Pack):
     """The per-FWD-layer-stacked attention weights and ori KV pool (the traced FWD driver's params)."""
 
@@ -142,9 +125,25 @@ class MoeStacks(Pack):
     shared_w2_scale: pl.Tensor[[D], pl.FP32]
 
 
+@dataclasses.dataclass(frozen=True)
+class AttnHead(Pack):
+    """The head of one layer's attention view (mixing + projection weights)."""
+
+    hc: HcMix
+    qkv: QkvProj
+
+
+@dataclasses.dataclass(frozen=True)
+class AttnOut(Pack):
+    """The tail of one layer's attention view (sink + output projection)."""
+
+    attn_sink: pl.Tensor[[H], pl.FP32]
+    o: OProj
+
+
 @pl.expand
-def layer_attn(s: AttnStacks, layer) -> AttnView:
-    """Slice one FWD layer's attention operand groups out of the stacks."""
+def attn_head(s: AttnStacks, layer) -> AttnHead:
+    """Slice one FWD layer's mixing + qkv projection weights (11 statements)."""
     hc_attn_fn = pl.slice(s.hc_attn_fn, [MIX_HC, HC_DIM], [layer * MIX_HC, 0])
     hc_attn_scale = pl.slice(s.hc_attn_scale, [3], [layer * 3])
     hc_attn_base = pl.slice(s.hc_attn_base, [MIX_HC], [layer * MIX_HC])
@@ -155,18 +154,28 @@ def layer_attn(s: AttnStacks, layer) -> AttnView:
     wkv = pl.slice(s.wkv, [D, HEAD_DIM], [layer * D, 0])
     gamma_cq = pl.slice(s.gamma_cq, [Q_LORA], [layer * Q_LORA])
     gamma_ckv = pl.slice(s.gamma_ckv, [HEAD_DIM], [layer * HEAD_DIM])
-    kv_cache = pl.slice(s.kv_cache, [ORI_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], [layer * ORI_BLOCK_NUM, 0, 0, 0])
+    return AttnHead(hc=HcMix(hc_attn_fn, hc_attn_scale, hc_attn_base),
+                    qkv=QkvProj(attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv))
+
+
+@pl.expand
+def attn_out(s: AttnStacks, layer) -> AttnOut:
+    """Slice one FWD layer's attention sink + output projection (4 statements)."""
     attn_sink = pl.slice(s.attn_sink, [H], [layer * H])
     wo_a = pl.slice(s.wo_a, [O_GROUPS, O_LORA, O_GROUP_IN], [layer * O_GROUPS, 0, 0])
     wo_b = pl.slice(s.wo_b, [D, O_GROUPS * O_LORA], [layer * D, 0])
     wo_b_scale = pl.slice(s.wo_b_scale, [D], [layer * D])
-    return AttnView(
-        hc=HcMix(hc_attn_fn, hc_attn_scale, hc_attn_base),
-        qkv=QkvProj(attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv),
-        kv_cache=kv_cache,
-        attn_sink=attn_sink,
-        o=OProj(wo_a, wo_b, wo_b_scale),
-    )
+    return AttnOut(attn_sink=attn_sink, o=OProj(wo_a, wo_b, wo_b_scale))
+
+
+@dataclasses.dataclass(frozen=True)
+class MoeView(Pack):
+    """One layer's MoE operand groups, sliced from the stacks."""
+
+    hc: HcMix
+    router: MoeRouter
+    routed: RoutedExperts
+    shared: SharedExperts
 
 
 @pl.expand
