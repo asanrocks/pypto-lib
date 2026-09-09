@@ -73,6 +73,7 @@ from prefill_attention_swa import (
     prefill_attention_swa,
 )
 from prefill_fwd import build_single_layer_tensor_specs
+from packs import HcMix, MoeInputs, MoeWindows, OProj, QkvRope, RoutedExperts, SharedExperts
 from rmsnorm import golden_rms_norm, rms_norm
 
 
@@ -164,26 +165,22 @@ def mtp_prefill_fwd(
 
     prefill_attention_swa(
         projected,
-        hc_attn_fn, hc_attn_scale, hc_attn_base, attn_norm_w,
-        wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv,
-        freqs_cos, freqs_sin,
+        *HcMix(hc_attn_fn, hc_attn_scale, hc_attn_base),
+        *QkvRope(attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv, freqs_cos, freqs_sin),
         kv_cache, ori_block_table, ori_slot_mapping,
         position_ids,
-        attn_sink, wo_a, wo_b, wo_b_scale,
+        attn_sink, *OProj(wo_a, wo_b, wo_b_scale),
         x_attn, nt,
     )
 
     moe(
         x_attn,
-        hc_ffn_fn, hc_ffn_scale, hc_ffn_base,
-        norm_w, gate_w, gate_bias, tid2eid, input_ids,
-        routed_w1, routed_w1_scale, routed_w3, routed_w3_scale,
-        routed_w2, routed_w2_scale,
-        shared_w1, shared_w1_scale, shared_w3, shared_w3_scale,
-        shared_w2, shared_w2_scale,
+        *HcMix(hc_ffn_fn, hc_ffn_scale, hc_ffn_base),
+        *MoeInputs(norm_w, gate_w, gate_bias, tid2eid, input_ids),
+        *RoutedExperts(routed_w1, routed_w1_scale, routed_w3, routed_w3_scale, routed_w2, routed_w2_scale),
+        *SharedExperts(shared_w1, shared_w1_scale, shared_w3, shared_w3_scale, shared_w2, shared_w2_scale),
         pre_hc_hidden_out,
-        recv_meta, recv_x, recv_aux, recv_route, arrived, data_arrived,
-        routed_y_buf, combine_arrived,
+        *MoeWindows(recv_meta, recv_x, recv_aux, recv_route, arrived, data_arrived, routed_y_buf, combine_arrived),
         pl.cast(MTP_LAYER_ID, pl.INT32), nt, my_rank, pl.cast(MTP_MOE_EPOCH, pl.INT32),
     )
 
