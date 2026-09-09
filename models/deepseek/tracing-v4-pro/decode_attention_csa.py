@@ -243,7 +243,7 @@ def attention_csa(
         idx_kv_cache, idx_kv_scale, idx_block_table,
         idx_score_unused, idx_topk_full,
         position_ids_bsd, idx_slot_mapping_bsd, inner_state_slot_mapping_bsd,
-        kv_seq_lens, 0, late_dep,
+        kv_seq_lens, pl.cast(0, pl.INT32), late_dep,
     )
 
     # sparse_attn now folds the compressed-slot masking + valid-block flags in from
