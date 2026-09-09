@@ -1251,6 +1251,32 @@ def run(
     return RunResult(passed=True, execution_time=total, work_dir=work_dir, bench=bench)
 
 
+_TORCH_TO_PL_DTYPE = {
+    torch.int8: "INT8",
+    torch.int16: "INT16",
+    torch.int32: "INT32",
+    torch.int64: "INT64",
+    torch.bool: "BOOL",
+    torch.float32: "FP32",
+    torch.float16: "FP16",
+    torch.bfloat16: "BF16",
+}
+
+
+def _JIT_RUNTIME_SCALAR(value: Any, torch_dtype: Any) -> Any:
+    """Wrap a ScalarSpec value for the tracing jit's compile call.
+
+    The tracing jit pins parameter worlds by declaration: a host scalar
+    reaches a ``pl.Scalar`` -declared parameter only through the
+    ``pl.runtime`` marker (the dispatch cache keys on the dtype, never the
+    value). The quarantined AST jit keeps raw host values — its compile
+    classifies by value.
+    """
+    import pypto.language as pl  # noqa: PLC0415
+
+    return pl.runtime(value, getattr(pl, _TORCH_TO_PL_DTYPE[torch_dtype]))
+
+
 def run_jit(
     fn: Any,
     specs: list[TensorSpec | ScalarSpec],
@@ -1345,8 +1371,11 @@ def run_jit(
             # Dummy args only carry shape/dtype (and scalar values) into the
             # specialization key; real tensors of the same shape hit the same
             # JIT cache entry at dispatch.
+            from pypto.language.tracer.decorators.jit import _JitSpecializer  # noqa: PLC0415
+
+            runtime_marker = _JIT_RUNTIME_SCALAR if isinstance(fn, _JitSpecializer) else (lambda v, dt: v)
             dummy_args = [
-                spec.value.item() if isinstance(spec, ScalarSpec)
+                runtime_marker(spec.value.item(), spec.dtype) if isinstance(spec, ScalarSpec)
                 else torch.empty(spec.shape, dtype=spec.dtype)
                 for spec in specs
             ]

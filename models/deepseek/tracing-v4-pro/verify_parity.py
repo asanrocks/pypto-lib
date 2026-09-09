@@ -151,13 +151,15 @@ def build_tracing(layer_id: int, num_tokens: int) -> Any:
     from pypto.pypto_core import ir
 
     entry_jit = moe.l3_moe
+    import pypto.language as pl
+
     hints = typing.get_type_hints(entry_jit.kernel)
     args: list[Any] = []
     for p in entry_jit._param_names:
         if p == "layer_id":
-            args.append(layer_id)
+            args.append(pl.runtime(layer_id, pl.INT32))
         elif p == "num_tokens":
-            args.append(num_tokens)
+            args.append(pl.runtime(num_tokens, pl.INT32))
         else:
             args.append(hints[p])  # the original annotation IS the facade
     bridged, _ = entry_jit._bridge_args(args)

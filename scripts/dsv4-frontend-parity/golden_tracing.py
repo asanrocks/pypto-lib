@@ -21,12 +21,12 @@ RunConfig)`` — the pending tracing-port item. ``run`` accepts the
 ``ir.Program`` directly and forwards the same compile knobs, so the golden
 path lands without that port.
 
-Differences vs the AST-side invocation, both consequences of the baked
-scalars:
+Differences vs the AST-side invocation, both consequences of the runtime
+scalars (``pl.Scalar`` -declared, ``pl.runtime`` at the trace call):
 
-- ``layer_id`` / ``num_tokens`` are traced as host values (folded into the
-  IR per call), so their ``ScalarSpec`` s are dropped from the dispatch
-  specs — the traced entry signature has no such params.
+- ``layer_id`` / ``num_tokens`` are runtime scalar params of the traced
+  entry, so their ``ScalarSpec`` s stay in the dispatch specs and are fed
+  at dispatch time — one artifact serves every value.
 - ``golden_moe`` still reads them from its scratch dict, so a wrapper
   injects the baked values.
 
@@ -284,8 +284,10 @@ def main() -> int:
         num_tokens=num_tokens,
         balanced_routing=args.balanced_routing,
     )
-    specs = [s for s in full_specs if s.name not in ("layer_id", "num_tokens")]  # baked into the traced IR
-    assert len(full_specs) - len(specs) == 2, "expected exactly layer_id/num_tokens to drop"
+    # layer_id/num_tokens are runtime scalar params of the traced entry
+    # (pl.Scalar-declared, fed by pl.runtime at the trace call), so their
+    # ScalarSpecs stay in the dispatch specs.
+    specs = list(full_specs)
 
     def golden_with_baked_scalars(values: dict[str, Any]) -> None:
         moe.golden_moe({**values, "layer_id": args.layer_id, "num_tokens": num_tokens})
