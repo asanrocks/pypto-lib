@@ -281,6 +281,93 @@ hca_kind = layer_view(
 )
 
 
+# ---- the layer-step vocabulary --------------------------------------------
+
+
+@dataclasses.dataclass(frozen=True)
+class StepCtx:
+    """The cross-step operand groups every layer step consumes (built once).
+
+    Values only — the per-step views (attn_head / kv slice / attn_out / kind
+    view / layer_moe products) are built by the driver and passed alongside;
+    expansions cannot nest, so the step bodies take their views pre-built.
+    """
+
+    freqs_cos: pl.Tensor[[MAX_SEQ_LEN, ROPE_HEAD_DIM], pl.BF16]
+    freqs_sin: pl.Tensor[[MAX_SEQ_LEN, ROPE_HEAD_DIM], pl.BF16]
+    swa_slot_mapping: pl.Tensor[[T], pl.INT64]
+    swa_indices: pl.Tensor[[T, SWA_WIN], pl.INT32]
+    swa_lens: pl.Tensor[[T], pl.INT32]
+    position_ids: pl.Tensor[[T], pl.INT32]
+    csa_slots: CsaSlots
+    hca_slots: HcaSlots
+    seq: SeqMeta
+    moe_windows: MoeWindows
+    input_ids: pl.Tensor[[T], pl.INT64]
+    csa_state_table: pl.Tensor[[B, CSA_MAIN_STATE_MAX_BLOCKS], pl.INT32]
+    csa_inner_state_table: pl.Tensor[[B, CSA_INNER_STATE_MAX_BLOCKS], pl.INT32]
+    hca_state_table: pl.Tensor[[B, HCA_COMPRESS_STATE_MAX_BLOCKS], pl.INT32]
+    cmp_block_table: pl.Tensor[[B, CSA_CMP_MAX_BLOCKS], pl.INT32]
+    idx_block_table: pl.Tensor[[B, CSA_IDX_CACHE_MAX_BLOCKS], pl.INT32]
+    num_tokens: pl.Scalar[pl.INT32]
+    my_rank: pl.Scalar[pl.INT32]
+
+
+@pl.expand
+def swa_step(attention, moe_fn, ctx, h, kv, o, m, x_in, x_attn, x_hidden, layer_id, epoch):
+    """One SWA (ratio-0) layer: attention, then MoE, each in its own scope."""
+    with pl.scope():
+        attention(
+            x_in, *h.hc, *h.qkv, ctx.freqs_cos, ctx.freqs_sin,
+            *SwaKv(kv, ctx.swa_slot_mapping, ctx.swa_indices, ctx.swa_lens, ctx.position_ids),
+            o.attn_sink, *o.o, x_attn,
+        )
+    with pl.scope():
+        moe_fn(
+            x_attn, *m.hc, *m.router, ctx.input_ids, *m.routed, *m.shared, x_hidden, *ctx.moe_windows,
+            layer_id, ctx.num_tokens, ctx.my_rank, epoch,
+        )
+
+
+@pl.expand
+def csa_step(attention, moe_fn, ctx, h, kv, o, c, cmp_kv, idx_kv_cache, idx_kv_scale, m, x_in, x_attn, x_hidden, layer_id, epoch):
+    """One CSA (ratio-4) layer: attention, then MoE, each in its own scope."""
+    with pl.scope():
+        attention(
+            x_in, *h.hc, *h.qkv, ctx.freqs_cos, ctx.freqs_sin,
+            *c.main_w, *CmpState(c.main_state, ctx.csa_state_table),
+            *c.idx_w,
+            *c.inner_w, *CmpState(c.inner_state, ctx.csa_inner_state_table),
+            *KvPools(kv, cmp_kv, ctx.cmp_block_table),
+            *IdxKv(idx_kv_cache, idx_kv_scale, ctx.idx_block_table),
+            *ctx.csa_slots, *ctx.seq,
+            o.attn_sink, *o.o, x_attn,
+        )
+    with pl.scope():
+        moe_fn(
+            x_attn, *m.hc, *m.router, ctx.input_ids, *m.routed, *m.shared, x_hidden, *ctx.moe_windows,
+            layer_id, ctx.num_tokens, ctx.my_rank, epoch,
+        )
+
+
+@pl.expand
+def hca_step(attention, moe_fn, ctx, h, kv, o, c, cmp_kv, m, x_in, x_attn, x_hidden, layer_id, epoch):
+    """One HCA (ratio-128) layer: attention, then MoE, each in its own scope."""
+    with pl.scope():
+        attention(
+            x_in, *h.hc, *h.qkv, ctx.freqs_cos, ctx.freqs_sin,
+            *c.main_w, *CmpState(c.main_state, ctx.hca_state_table),
+            *KvPools(kv, cmp_kv, ctx.cmp_block_table),
+            *ctx.hca_slots, *ctx.seq,
+            o.attn_sink, *o.o, x_attn,
+        )
+    with pl.scope():
+        moe_fn(
+            x_attn, *m.hc, *m.router, ctx.input_ids, *m.routed, *m.shared, x_hidden, *ctx.moe_windows,
+            layer_id, ctx.num_tokens, ctx.my_rank, epoch,
+        )
+
+
 @pl.jit(auto_scope=False)
 def decode_fwd(
     x_hc: pl.Tensor[[T, HC_MULT, D], pl.FP32],
@@ -404,6 +491,14 @@ def decode_fwd(
                          csa_state_slot_mapping, csa_inner_state_slot_mapping)
     hca_slots = HcaSlots(ori_slot_mapping, window_swa_indices, window_swa_lens,
                          hca_cmp_slot_mapping, hca_state_slot_mapping)
+    ctx = StepCtx(
+        freqs_cos, freqs_sin,
+        swa_slot_mapping, swa_indices, swa_lens, position_ids,
+        csa_slots, hca_slots, seq, moe_windows, input_ids,
+        csa_compress_state_block_table, csa_inner_compress_state_block_table,
+        hca_compress_state_block_table, cmp_block_table, idx_block_table,
+        num_tokens, my_rank,
+    )
 
     # Layers 0/1 (SWA, ratio-0) unrolled: their const layer ids keep the stack
     # offsets const-folded, unlike the loop's staged layer indices below.
@@ -420,28 +515,8 @@ def decode_fwd(
     x_attn0: pl.Tensor[[T, HC_MULT, D], pl.FP32] = pl.create_tensor([T, HC_MULT, D], dtype=pl.FP32)
     x_attn1: pl.Tensor[[T, HC_MULT, D], pl.FP32] = pl.create_tensor([T, HC_MULT, D], dtype=pl.FP32)
     hidden: pl.Tensor[[T, HC_MULT, D], pl.FP32] = pl.create_tensor([T, HC_MULT, D], dtype=pl.FP32)
-    with pl.scope():
-        attention_swa(
-            x_hc, *h0.hc, *h0.qkv, freqs_cos, freqs_sin,
-            *SwaKv(kv_cache_l0, swa_slot_mapping, swa_indices, swa_lens, position_ids),
-            o0.attn_sink, *o0.o, x_attn0,
-        )
-    with pl.scope():
-        moe(
-            x_attn0, *m0.hc, *m0.router, input_ids, *m0.routed, *m0.shared, hidden, *moe_windows,
-            pl.cast(0, pl.INT32), num_tokens, my_rank, pl.cast(1, pl.INT32),
-        )
-    with pl.scope():
-        attention_swa(
-            hidden, *h1.hc, *h1.qkv, freqs_cos, freqs_sin,
-            *SwaKv(kv_cache_l1, swa_slot_mapping, swa_indices, swa_lens, position_ids),
-            o1.attn_sink, *o1.o, x_attn1,
-        )
-    with pl.scope():
-        moe(
-            x_attn1, *m1.hc, *m1.router, input_ids, *m1.routed, *m1.shared, hidden, *moe_windows,
-            pl.cast(1, pl.INT32), num_tokens, my_rank, pl.cast(2, pl.INT32),
-        )
+    swa_step(attention_swa, moe, ctx, h0, kv_cache_l0, o0, m0, x_hc, x_attn0, hidden, pl.cast(0, pl.INT32), pl.cast(1, pl.INT32))
+    swa_step(attention_swa, moe, ctx, h1, kv_cache_l1, o1, m1, hidden, x_attn1, hidden, pl.cast(1, pl.INT32), pl.cast(2, pl.INT32))
     # Layers 2..41: per iteration one CSA layer (even FWD id) then one HCA layer
     # (odd FWD id); the kind-specific compressor/indexer stacks are per-kind-layer.
     for loop_i in pl.range(HCA_NUM_LAYERS):
@@ -462,22 +537,8 @@ def decode_fwd(
         idx_kv_cache_csa: pl.Tensor[[CSA_IDX_CACHE_BLOCK_NUM, BLOCK_SIZE, 1, CSA_IDX_HEAD_DIM], pl.INT8] = pl.slice(idx_kv_cache, [CSA_IDX_CACHE_BLOCK_NUM, BLOCK_SIZE, 1, CSA_IDX_HEAD_DIM], [loop_i * CSA_IDX_CACHE_BLOCK_NUM, 0, 0, 0])
         idx_kv_scale_csa: pl.Tensor[[CSA_IDX_CACHE_BLOCK_NUM, BLOCK_SIZE, 1, 1], pl.FP32] = pl.slice(idx_kv_scale, [CSA_IDX_CACHE_BLOCK_NUM, BLOCK_SIZE, 1, 1], [loop_i * CSA_IDX_CACHE_BLOCK_NUM, 0, 0, 0])
         m_csa = layer_moe(moe_stacks, csa_layer)
-        with pl.scope():
-            attention_csa(
-                hidden, *h_csa.hc, *h_csa.qkv, freqs_cos, freqs_sin,
-                *c_csa.main_w, *CmpState(c_csa.main_state, csa_compress_state_block_table),
-                *c_csa.idx_w,
-                *c_csa.inner_w, *CmpState(c_csa.inner_state, csa_inner_compress_state_block_table),
-                *KvPools(kv_cache_csa, cmp_kv_csa, cmp_block_table),
-                *IdxKv(idx_kv_cache_csa, idx_kv_scale_csa, idx_block_table),
-                *csa_slots, *seq,
-                o_csa.attn_sink, *o_csa.o, x_attn_csa,
-            )
-        with pl.scope():
-            moe(
-                x_attn_csa, *m_csa.hc, *m_csa.router, input_ids, *m_csa.routed, *m_csa.shared,
-                hidden_mid, *moe_windows, csa_layer, num_tokens, my_rank, csa_moe_epoch,
-            )
+        csa_step(attention_csa, moe, ctx, h_csa, kv_cache_csa, o_csa, c_csa, cmp_kv_csa, idx_kv_cache_csa, idx_kv_scale_csa,
+                 m_csa, hidden, x_attn_csa, hidden_mid, csa_layer, csa_moe_epoch)
         h_hca = attn_head(attn_stacks, hca_layer)
         kv_cache_hca: pl.Tensor[[ORI_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], pl.BF16] = pl.slice(
             kv_cache, [ORI_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], [hca_layer * ORI_BLOCK_NUM, 0, 0, 0]
@@ -486,19 +547,8 @@ def decode_fwd(
         c_hca = hca_kind(hca_stacks, loop_i)
         cmp_kv_hca: pl.Tensor[[CSA_CMP_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], pl.BF16] = pl.slice(cmp_kv, [CSA_CMP_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], [hca_layer * CSA_CMP_BLOCK_NUM, 0, 0, 0])
         m_hca = layer_moe(moe_stacks, hca_layer)
-        with pl.scope():
-            attention_hca(
-                hidden_mid, *h_hca.hc, *h_hca.qkv, freqs_cos, freqs_sin,
-                *c_hca.main_w, *CmpState(c_hca.main_state, hca_compress_state_block_table),
-                *KvPools(kv_cache_hca, cmp_kv_hca, cmp_block_table),
-                *hca_slots, *seq,
-                o_hca.attn_sink, *o_hca.o, x_attn_hca,
-            )
-        with pl.scope():
-            moe(
-                x_attn_hca, *m_hca.hc, *m_hca.router, input_ids, *m_hca.routed, *m_hca.shared,
-                hidden, *moe_windows, hca_layer, num_tokens, my_rank, hca_moe_epoch,
-            )
+        hca_step(attention_hca, moe, ctx, h_hca, kv_cache_hca, o_hca, c_hca, cmp_kv_hca,
+                 m_hca, hidden_mid, x_attn_hca, hidden, hca_layer, hca_moe_epoch)
     # Layer 42 (last CSA layer). FWD index (42 = FWD_LAST_LAYER), NOT
     # CSA_LAST_LAYER (20): the *_last slices below index per-FWD-layer stacked
     # weights; csa-stacked weights use the literal (CSA_NUM_LAYERS-1).
@@ -515,22 +565,8 @@ def decode_fwd(
     idx_kv_cache_last: pl.Tensor[[CSA_IDX_CACHE_BLOCK_NUM, BLOCK_SIZE, 1, CSA_IDX_HEAD_DIM], pl.INT8] = pl.slice(idx_kv_cache, [CSA_IDX_CACHE_BLOCK_NUM, BLOCK_SIZE, 1, CSA_IDX_HEAD_DIM], [(CSA_NUM_LAYERS - 1) * CSA_IDX_CACHE_BLOCK_NUM, 0, 0, 0])
     idx_kv_scale_last: pl.Tensor[[CSA_IDX_CACHE_BLOCK_NUM, BLOCK_SIZE, 1, 1], pl.FP32] = pl.slice(idx_kv_scale, [CSA_IDX_CACHE_BLOCK_NUM, BLOCK_SIZE, 1, 1], [(CSA_NUM_LAYERS - 1) * CSA_IDX_CACHE_BLOCK_NUM, 0, 0, 0])
     m_last = layer_moe(moe_stacks, csa_layer_last)
-    with pl.scope():
-        attention_csa(
-            hidden, *h_last.hc, *h_last.qkv, freqs_cos, freqs_sin,
-            *c_last.main_w, *CmpState(c_last.main_state, csa_compress_state_block_table),
-            *c_last.idx_w,
-            *c_last.inner_w, *CmpState(c_last.inner_state, csa_inner_compress_state_block_table),
-            *KvPools(kv_cache_last, cmp_kv_last, cmp_block_table),
-            *IdxKv(idx_kv_cache_last, idx_kv_scale_last, idx_block_table),
-            *csa_slots, *seq,
-            o_last.attn_sink, *o_last.o, x_attn_last,
-        )
-    with pl.scope():
-        moe(
-            x_attn_last, *m_last.hc, *m_last.router, input_ids, *m_last.routed, *m_last.shared,
-            pre_hc_hidden_out, *moe_windows, csa_layer_last, num_tokens, my_rank, last_moe_epoch,
-        )
+    csa_step(attention_csa, moe, ctx, h_last, kv_cache_last, o_last, c_last, cmp_kv_last, idx_kv_cache_last, idx_kv_scale_last,
+             m_last, hidden, x_attn_last, pre_hc_hidden_out, csa_layer_last, last_moe_epoch)
     x_head: pl.Tensor[[T, D], pl.BF16] = pl.create_tensor([T, D], dtype=pl.BF16)
     with pl.scope():
         hc_head(pre_hc_hidden_out, hc_head_fn, hc_head_scale, hc_head_base, x_head)
