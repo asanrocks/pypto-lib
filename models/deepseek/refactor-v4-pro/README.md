@@ -187,3 +187,35 @@ One refactor unit = one commit = one green verifier run
 sweep before committing). Live-only, no pinning: a refactor whose
 result needs pinning has failed. A mirrored unit additionally refreshes
 the touched module's entrance-parity record (see the ladder above).
+
+## Parked units (attempted, reverted, root-caused)
+
+**`mtp_projection` (parked 2026-09-10).** The jit.inline → expansion
+conversion reverts cleanly but cannot land today; three compared facts
+block every wrapper shape (probed exhaustively — bare-return impl,
+value-crossing impl, view-rebuilding wrapper):
+
+1. **Return-contract pinning asymmetry.** A jit-inline callee whose
+   traced return reshapes through a body-local `t_dim` Var leaves the
+   call result *untyped* (`signature_expressible` rejects body-local
+   extent Vars), so a test shim doing `return mtp_projection(...)` pins
+   `return_types=[]` — and the frozen AST corpus pins the same. An
+   expansion (or a wrapper returning the param, or an inline
+   `pl.tensor.dim(...)` expr extent — non-Var extents are *accepted*)
+   pins a typed contract and flips the module EQUAL→DIFFER.
+2. **The return-crossing alias-let.** An expansion's returned value
+   binds at the call site through an alias-let the Default pipeline does
+   not fold (25 vs 23 post-pass statements).
+3. **Outline capture follows post-scope dataflow.** The old
+   assign-through-to-param keeps the value live for the scope-outline
+   pass (the outlined `mtp_projection_output` *returns* `out_flat`); an
+   expansion's discarded return leaves no kept fact, and a wrapper that
+   rebuilds the view from the param breaks the capture (the scope
+   degrades to an InOut param).
+
+Unlock conditions, any one of which reopens the unit: the pipeline
+folding crossing alias-lets; the pinning rule aligning with the parser's
+(expr-extent types treated as inexpressible); or an explicit
+wrapper/entrance pattern landing upstream that reproduces the untyped
+call result. The module's entrance-parity record re-verified EQUAL after
+the revert.
