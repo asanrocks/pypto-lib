@@ -1,25 +1,38 @@
 # refactor-v4-pro — the DeepSeek v4-pro refactor corpus
 
 The candidate corpus of the DeepSeek refactor: same programs as
-`tracing-v4-pro`, better source. The oracle is
-`scripts/dsv4-frontend-parity/check_refactor_parity.py` — pre-pass
-structural IR equality against `tracing-v4-pro` (see that script's
-docstring for the verification ladder). **A refactor unit's contract is
-"same program, better source"** — every commit must verify EQUAL.
+`tracing-v4-pro`, better source. **A refactor unit's contract is "same
+program, better source"** — every commit must verify green on the IR rung.
 
-## The architecture
+## The verification ladder
 
-Four source-level mechanisms, all transparent to the collected IR:
+```text
+v4-pro (AST, frozen) <--semantics--> tracing-v4-pro <--canonical IR--> refactor-v4-pro
+```
 
-**`packs.py` — the dataclass ABI vocabulary.** Kernel signatures stay
-flat (the tracing frontend requires one staged annotation per IR
-parameter; packs can never cross a jit-call boundary). A pack is the
-source-level grouping above that ABI: constructed from flat parameters,
-unpacked at call sites with `*pack` in field (ABI) order. `Pack[r]` (the
-rank view) indexes every field by `r` — the L3 orchestrators shard their
-rank-stacked host params this way. Nested packs flatten recursively.
-Parameter directions (`In`/`Out`/`InOut`) live in the flat signatures —
-packs carry values only.
+- **IR rung** (`check_refactor_parity.py`): both corpora's `__main__`
+  programs, compared two-tier — strict pre-pass structural equality, then
+  (on DIFFER only) a cleanup prefix (InlineFunctions + ConvertToSSA +
+  Simplify + NormalizeStmtStructure + FlattenCallExpr) and re-compare,
+  converging to `EQUAL_CANONICAL`. Tier-2 absorbs canonicalization slack
+  (helper extraction, rebinding style, folded scalars) — visible in the
+  TOTAL split, never silently.
+- **Semantics rung** (`check_entrance_parity.py` + the device goldens):
+  `tracing-v4-pro` against the frozen AST corpus, post-pass. This is the
+  anchor that makes the middle corpus *maintained*, not frozen.
+
+**Mirroring protocol.** A structural refactor whose canonical form still
+differs (e.g. pure-let order inside a loop) may be *mirrored into the
+tracing corpus* instead of weakening the canonicalizer. The unit then
+verifies as:
+
+1. apply the same source change to both corpora → the IR rung must be
+   tier-1 `EQUAL` (the corpora stay in lockstep);
+2. refresh the touched module's entrance-parity record
+   (`check_entrance_parity.py --module <m> --refresh`) → an `EQUAL`
+   module must stay `EQUAL`; a pinned-`DIFFER` module must keep a
+   byte-identical diff detail (no new divergence vs AST). Where neither
+   can see, the device golden is owed.
 
 ## The architecture
 
@@ -38,7 +51,7 @@ packs carry values only.
 **`tensor_pack.py` — layer views generated from pack geometry.** The
 stacked ABI tensors *are* the materialized tensor pack: a view pack's
 leaf annotations declare the concrete per-layer geometry, the stacks
-packs declare the stacked fields, and
+pack declares the stacked fields, and
 `layer_view(name, Stacks, View)` generates the per-field `pl.slice`
 expansion body (one binding per leaf, dim-0 offset `layer * shape[0]`)
 plus the nested pack construction — prepared over the public entrance
@@ -63,12 +76,17 @@ including the layering-local `RoutedView`/`SharedView`, since the
 Drivers compose `attn_head` + the inline kv slice + `attn_out` +
 `layer_moe`; the prefill loop interleaves its kind-specific slices
 between head and kv/out (its original statement layout). The
-kind-specific `csa_kind`/`hca_kind` expanders stay hand-written in the
-drivers (their geometry is phase-local).
+kind-specific `csa_kind`/`hca_kind` views are `layer_view` products over
+driver-local `CsaStacks`/`HcaStacks` (their geometry is phase-local).
 
-**The L3 rank dispatch.** `l3_*` host functions build operand packs once
-from the rank-stacked params and spell `*pack[r]` in the per-rank loop —
-the `X[r]` indexing ops emit at their original argument positions.
+**`rank_dispatch.py` — the generic L3 rank loop.** Every `l3_*`
+orchestrator is one shape: window-buffer allocs once, then
+`rank_loop(body)` — a `pl.expand` that runs `body(r)` per rank of the
+distributed world. The per-rank call rebinds its windows inline in the
+callee arguments (hoisted by the canonicalizer / the real pipeline);
+allocations stay named bindings before the loop so they are not
+duplicated per rank. Orchestrators supply the per-rank body as a
+lambda over `r` — the remaining `l3_*` bodies are exactly that lambda.
 
 ## The seam rules (what the IR comparator makes binding)
 
@@ -96,6 +114,12 @@ along these seams:
    is a host int, a staged expr otherwise) — matching the original
    const-folded unrolled layers vs staged loop offsets.
 
+Seam 1 is the one the mirroring protocol relaxes: a *pure* statement
+reorder (no dataflow between the moved lets) is semantically inert and
+is absorbed by the full pipeline, so it may land as a mirrored pair
+(both corpora) verified per the ladder above instead of contorting the
+source to preserve textual order.
+
 ## What deliberately stays as it is
 
 - The `decode_*`/`prefill_*` pairs are genuinely different programs
@@ -111,6 +135,7 @@ along these seams:
 ## Workflow
 
 One refactor unit = one commit = one green verifier run
-(`check_refactor_parity.py --module <m>` per touched module, the mega
+(`check_refactor_parity.py --module <m>` per touched module, the full
 sweep before committing). Live-only, no pinning: a refactor whose
-result needs pinning has failed.
+result needs pinning has failed. A mirrored unit additionally refreshes
+the touched module's entrance-parity record (see the ladder above).

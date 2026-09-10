@@ -249,14 +249,6 @@
  },
  {
   "case": 0,
-  "detail": "finish_logits_step: Structural equality assertion failed at: params[0]; l3_lm_head: Structural equality assertion failed at: return_types; lm_head: Structural equality assertion failed at: params[0]; lm_head_output: Structural equality assertion failed at: body[2].body",
-  "module": "lm_head",
-  "pinned": "2026-09-08T17:39:31",
-  "tier": "eager",
-  "verdict": "DIFFER"
- },
- {
-  "case": 0,
   "detail": "12 functions",
   "module": "hc_pre",
   "pinned": "2026-09-08T17:39:37",
@@ -300,6 +292,14 @@
   "detail": "prefill_idx_c4_softmax_pool: Structural equality assertion failed at: params; prefill_idx_c4_softmax_pool_spmd: Structural equality assertion failed at: params; prefill_idx_c4_state_update: Structural equality assertion failed at: params; prefill_idx_c4_state_update_spmd: Structural equality assertion failed at: params",
   "module": "prefill_indexer",
   "pinned": "2026-09-08T19:52:57",
+  "tier": "eager",
+  "verdict": "DIFFER"
+ },
+ {
+  "case": 0,
+  "detail": "finish_logits_step: Structural equality assertion failed at: params[0]; l3_lm_head: Structural equality assertion failed at: return_types; lm_head: Structural equality assertion failed at: params[0]; lm_head_output: Structural equality assertion failed at: body[2].body",
+  "module": "lm_head",
+  "pinned": "2026-09-09T20:42:30",
   "tier": "eager",
   "verdict": "DIFFER"
  }

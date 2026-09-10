@@ -27,6 +27,7 @@ import pypto.language.distributed as pld
 from pypto.ir.distributed_compiled_program import DistributedConfig
 
 from config import DECODE_TOKENS, FLASH as M, LM_HEAD_TP_SIZE, PREFILL_TOKENS
+from rank_dispatch import rank_loop
 
 
 T_DYN = pl.dynamic("LM_HEAD_T_DYN")
@@ -336,22 +337,19 @@ def l3_lm_head(
     logits_window_buf = pld.alloc_window_buffer([T_MAX, VOCAB], dtype=pl.FP32)
     logits_done_buf = pld.alloc_window_buffer([TP_SIZE, 1], dtype=pl.INT32)
 
-    for r in pl.range(pld.world_size()):
-        hidden_window = pld.window(hidden_window_buf, [TP_SIZE * T_MAX, D], dtype=pl.BF16)
-        hidden_done = pld.window(hidden_done_buf, [TP_SIZE, 1], dtype=pl.INT32)
-        logits_window = pld.window(logits_window_buf, [T_MAX, VOCAB], dtype=pl.FP32)
-        logits_done = pld.window(logits_done_buf, [TP_SIZE, 1], dtype=pl.INT32)
-        lm_head_tp(
+    rank_loop(
+        lambda r: lm_head_tp(
             hidden_states[r],
             lm_head_weight[r],
             logits[r],
-            hidden_window,
-            hidden_done,
-            logits_window,
-            logits_done,
+            pld.window(hidden_window_buf, [TP_SIZE * T_MAX, D], dtype=pl.BF16),
+            pld.window(hidden_done_buf, [TP_SIZE, 1], dtype=pl.INT32),
+            pld.window(logits_window_buf, [T_MAX, VOCAB], dtype=pl.FP32),
+            pld.window(logits_done_buf, [TP_SIZE, 1], dtype=pl.INT32),
             r,
             device=r,
         )
+    )
 
 
 def golden_lm_head(tensors):
