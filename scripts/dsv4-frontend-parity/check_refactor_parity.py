@@ -15,24 +15,31 @@ README):
 
 The semantics rung is owned elsewhere (``check_entrance_parity.py``'s
 two-tier split plus the device goldens). This script is the quick IR rung:
-run each mega kernel's ``__main__`` in both corpora, let the lazy jit lane
+run each corpus module's ``__main__`` in both corpora, let the lazy jit lane
 assemble the multi-function program (entry plus every callee reached
-in-trace, as detached ``ir.Call``s), and compare the **pre-pass**
-``pl.program`` with structural equality. No AST side, no pass pipeline, no
+in-trace, as detached ``ir.Call``s), and compare the ``pl.program`` programs
+with structural equality. No AST side, no full pass pipeline, no
 compilation.
 
-Why pre-pass suffices: both corpora are built by the same tracing builder
-and compiled by the same pipeline, so structurally equal pre-pass programs
-*are* the same program — every downstream validation (device goldens and
-AST daily-CI inheritance alike) follows, and the only possible post-pass
-divergence is the known cosmetic pipeline nondeterminism, which cannot
-appear pre-pass. Dropping the pipeline also removes the flake-retry
-machinery entirely (it existed only to absorb that nondeterminism), so the
-verdict is deterministic and single-process.
+Comparison is two-tier. Tier 1: strict pre-pass structural equality — both
+corpora are built by the same tracing builder, so structurally equal
+pre-pass programs *are* the same program; every downstream validation
+(device goldens and AST daily-CI inheritance alike) follows. Tier 2 (only
+when tier 1 DIFFERs): both programs run through a cleanup prefix (the
+Default pipeline's tensor prefix minus unroll_loops/ctrl_flow_transform,
+so loop and branch structure stay compared facts) and are re-compared;
+convergence reports EQUAL_CANONICAL — the refactor consumed
+canonicalization slack (helper extraction into FunctionType.Inline
+functions, rebinding style, folded scalars), visible in the TOTAL split
+rather than silently absorbed. Determinism survives the prefix: of the two
+known post-pass entropy sites (INVESTIGATION-postpass-nondeterminism.md)
+the InlineFunctions var-suffix permutation is absorbed by the comparer's
+auto-mapping and the scope-outline result-tuple permutation lives in
+passes the prefix never runs. No flake-retry machinery, deterministic,
+single-process.
 
-    ``--module X`` checks one corpus module; the default sweep checks
-every corpus module (still pre-pass, still deterministic, ~2 min for the
-full net).
+``--module X`` checks one corpus module; the default sweep checks every
+corpus module (~2 min for the full net).
 
 Calibration contract: on the verbatim initial copy every case must be
 EQUAL. Live-only, no manifest pinning — a refactor whose result needs
@@ -40,7 +47,7 @@ pinning has failed.
 
 Run (host only — no NPU, no ptoas):
 
-    <pypto-worktree>/.venv/bin/python check_refactor_parity.py [--module moe | --all]
+    <pypto-worktree>/.venv/bin/python check_refactor_parity.py [--module moe]
 """
 
 import argparse
@@ -62,6 +69,26 @@ BASELINE_DIR = LIB_ROOT / "models" / "deepseek" / "tracing-v4-pro"
 CANDIDATE_DIR = LIB_ROOT / "models" / "deepseek" / "refactor-v4-pro"
 
 SIDES = (("baseline", BASELINE_DIR), ("candidate", CANDIDATE_DIR))
+
+
+def _canon(prog: Any) -> Any:
+    """Run the cleanup prefix on *prog*: the Default pipeline's tensor prefix
+    minus unroll_loops/ctrl_flow_transform (loop and branch structure stay
+    compared facts), same pass objects in the same relative order the real
+    pipeline would run them. A fresh pipeline per program — pass objects may
+    carry per-run state, and this path is rare (tier-2 only)."""
+    from pypto.pypto_core import passes as pl_passes
+
+    pipeline = pl_passes.PassPipeline()
+    for factory in (
+        pl_passes.inline_functions,
+        pl_passes.convert_to_ssa,
+        pl_passes.simplify,
+        pl_passes.normalize_stmt_structure,
+        pl_passes.flatten_call_expr,
+    ):
+        pipeline.add_pass(factory())
+    return pipeline.run(prog)
 
 
 def _stub_value_randomization() -> None:
@@ -138,14 +165,14 @@ def _build_side(module: str, corpus_dir: pathlib.Path) -> list[dict[str, Any]]:
 
 
 def run_sweep(modules: list[str]) -> int:
-    print(f"{'module':<32} {'case':<5} {'tier':<6} {'verdict':<12} detail")
-    print("-" * 110, flush=True)
+    print(f"{'module':<32} {'case':<5} {'tier':<6} {'verdict':<16} detail")
+    print("-" * 114, flush=True)
     summary: dict[str, int] = {}
 
     def row(module: str, rec: dict[str, Any]) -> None:
         print(
             f"{module:<32} {rec['case']:<5} {rec.get('tier', '?'):<6} "
-            f"{rec['verdict']:<12} {rec.get('detail', '')[:70]}",
+            f"{rec['verdict']:<16} {rec.get('detail', '')[:70]}",
             flush=True,
         )
         summary[rec["verdict"]] = summary.get(rec["verdict"], 0) + 1
@@ -185,14 +212,31 @@ def run_sweep(modules: list[str]) -> int:
                     )[:200],
                 )
             elif b["verdict"] == "BUILT":
-                c.update(CEP._compare_programs(b["prog"], c["prog"]))
+                res = CEP._compare_programs(b["prog"], c["prog"])
+                if res["verdict"] == "DIFFER":
+                    # tier 2: does a cleanup pass prefix normalize the difference?
+                    try:
+                        canon = CEP._compare_programs(_canon(b["prog"]), _canon(c["prog"]))
+                    except Exception as e:  # noqa: BLE001 - report, don't crash the sweep
+                        canon = {"verdict": "DIFFER", "detail": f"cleanup error: {type(e).__name__}: {e}"}
+                    if canon["verdict"] == "EQUAL":
+                        res = {
+                            "verdict": "EQUAL_CANONICAL",
+                            "detail": f"tier-1 differ normalized: {res['detail']}",
+                        }
+                    else:
+                        res = {
+                            "verdict": "DIFFER",
+                            "detail": f"{res['detail']} | after cleanup: {canon['detail']}",
+                        }
+                c.update(res)
             row(m, c)
 
-    print("-" * 110)
+    print("-" * 114)
     print(
         f"TOTAL: {sum(summary.values())} cases: " + ", ".join(f"{k}={v}" for k, v in sorted(summary.items()))
     )
-    return 0 if summary and all(k in ("EQUAL", "SKIP_SHAPE") for k in summary) else 1
+    return 0 if summary and all(k in ("EQUAL", "EQUAL_CANONICAL", "SKIP_SHAPE") for k in summary) else 1
 
 
 def main() -> int:
