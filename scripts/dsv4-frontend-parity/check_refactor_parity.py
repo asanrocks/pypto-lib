@@ -55,6 +55,19 @@ never runs. No flake-retry machinery, deterministic, single-process.
 an entrance (iteration mode -- coverage is skipped); the default sweep
 checks the entrance net and the coverage contract.
 
+The build is **side-major, import-once**: all of one corpus, then all of
+the other, with the side's corpus modules kept in ``sys.modules`` across
+its ``__main__`` runs (each module's own file still executes fresh per
+run -- it is the unit under test; only sibling *reuse* changes). The
+per-main purge set is the EP-sensitive family (config/moe/gate/
+expert_routed/expert_shared -- moe.py mutates config at import from
+sys.argv, and several mains bind post-mutation values), everything else
+is imported and traced once per side. The former per-main purge
+re-traced 82% of 902 decoration traces on byte-identical source, ~60%
+of the sweep wall time; the merged discipline runs the full net in
+~39s. Validated verdict-identical (module, case, verdict, detail) on
+the full net.
+
 Fixture execution is **shape-only by default**: the corpus ``__main__``s
 run under torch's meta device, so fixtures carry shapes/dtypes but no
 data and no allocation. Nothing here has a reader for the data -- jit
@@ -294,36 +307,71 @@ def _purge_corpus_modules() -> None:
             sys.path.remove(p)
 
 
-def _build_side(module: str, corpus_dir: pathlib.Path) -> list[dict[str, Any]]:
-    """Run <corpus_dir>/<module>.py's __main__ with capture on; build every
-    captured case into a pre-pass program (eager decoration assembly / lazy
-    per-call lane). Mirrors check_entrance_parity's tracing side exactly."""
+def _build_side_cached(modules: list[str], corpus_dir: pathlib.Path) -> dict[str, list[dict[str, Any]]]:
+    """Run every module's ``__main__`` for one side under a single import
+    context: purge once, then keep the side's corpus modules in
+    ``sys.modules`` across the runs. Programs are built right after each
+    ``__main__`` (capture list and closure pool are per-run facts — only
+    sibling *reuse* changes; each module's own file still executes fresh
+    per run, it is the unit under test).
+
+    The per-main purge set is the EP-sensitive family, nothing else.
+    ``moe.py`` mutates the shared ``config`` module at import time
+    (``config.FLASH = replace(FLASH, n_routed_experts=...//8*EP)`` etc.,
+    derived from ``sys.argv``), so the modules that read those fields —
+    moe itself, gate, expert_routed, expert_shared — bind order-dependent
+    values that a purge-everything discipline reset per main. Purging just
+    the family reproduces those bindings exactly (each ``__main__`` and
+    each fresh ``moe.py`` exec sees a pristine config, one mutation, in
+    the sweep's import order) while every order-insensitive sibling —
+    attention, hc_*, rmsnorm, rope, indexer, compressor, ... — is imported
+    and traced once per side (the former per-main purge re-traced 82% of
+    the 902 decoration traces on byte-identical source, ~60% of the
+    sweep wall time).
+    """
     _purge_corpus_modules()
     sys.path.insert(0, str(LIB_ROOT))
     sys.path.insert(0, str(corpus_dir))
     os.chdir(corpus_dir)
 
-    capture = CEP._capture_mainends()
-    mod_globals = CEP._run_module_main(module, corpus_dir)
-    cases = [{"fn": c["fn"], "specs": c["specs"]} for c in capture if c["fn"] is not None]
-    corpus_mods = [
-        m for m in sys.modules.values() if getattr(m, "__file__", None) and str(corpus_dir) in str(m.__file__)
-    ]
+    out: dict[str, list[dict[str, Any]]] = {}
+    for module in modules:
+        # The EP-sensitive family is purged before every main. Two reasons,
+        # both load-bearing for verdict parity:
+        # (1) moe.py's exec mutates config in place, and the compounding
+        #     must not survive into a later moe.py exec;
+        # (2) several files import moe *before* config (expert_routed,
+        #     expert_shared, prefill_fwd, ...) — their ``__main__`` bound
+        #     post-mutation config values because the fresh moe exec had
+        #     already run. A cached moe would hand them pristine config and
+        #     silently change their shapes. So every moe-importing main
+        #     re-execs moe, exactly as the per-main-purge harness did.
+        for name in ("config", "moe", "gate", "expert_routed", "expert_shared"):
+            sys.modules.pop(name, None)
+        capture = CEP._capture_mainends()
+        mod_globals = CEP._run_module_main(module, corpus_dir)
+        cases = [{"fn": c["fn"], "specs": c["specs"]} for c in capture if c["fn"] is not None]
+        corpus_mods = [
+            m
+            for m in sys.modules.values()
+            if getattr(m, "__file__", None) and str(corpus_dir) in str(m.__file__)
+        ]
 
-    out: list[dict[str, Any]] = []
-    for idx, case in enumerate(cases):
-        fn = case["fn"]
-        tier = "eager" if not hasattr(fn, "_param_names") else "lazy"
-        rec: dict[str, Any] = {"case": idx, "tier": tier, "prog": None}
-        try:
-            if tier == "eager" and not CEP._specs_shapes_match(fn, case["specs"]):
-                rec.update(verdict="SKIP_SHAPE", detail="case shapes differ from eager annotations")
-            else:
-                prog = CEP._build_tracing_program(case, mod_globals, corpus_mods)
-                rec.update(verdict="BUILT", detail=f"{len(CEP._fn_map(prog))} functions", prog=prog)
-        except Exception as e:  # noqa: BLE001 - report, don't crash the sweep
-            rec.update(verdict="BUILD_ERROR", detail=f"{type(e).__name__}: {e}"[:200])
-        out.append(rec)
+        recs: list[dict[str, Any]] = []
+        for idx, case in enumerate(cases):
+            fn = case["fn"]
+            tier = "eager" if not hasattr(fn, "_param_names") else "lazy"
+            rec: dict[str, Any] = {"case": idx, "tier": tier, "prog": None}
+            try:
+                if tier == "eager" and not CEP._specs_shapes_match(fn, case["specs"]):
+                    rec.update(verdict="SKIP_SHAPE", detail="case shapes differ from eager annotations")
+                else:
+                    prog = CEP._build_tracing_program(case, mod_globals, corpus_mods)
+                    rec.update(verdict="BUILT", detail=f"{len(CEP._fn_map(prog))} functions", prog=prog)
+            except Exception as e:  # noqa: BLE001 - report, don't crash the sweep
+                rec.update(verdict="BUILD_ERROR", detail=f"{type(e).__name__}: {e}"[:200])
+            recs.append(rec)
+        out[module] = recs
     return out
 
 
@@ -345,7 +393,7 @@ def _called_names(fn: Any) -> set[str]:
 def _coverage_fixpoint(universe_fns: dict[str, Any], covered: set[str]) -> tuple[set[str], set[str]]:
     """Close the gap between the baseline universe and the entrance-reachable
     set. A gap function is an exempt wrapper iff every corpus function it
-    calls is covered (or exempt) — l3 wrappers and single-layer test drivers
+    calls is covered (or exempt) -- l3 wrappers and single-layer test drivers
     dissolve this way. What survives is genuinely uncovered: kernels no
     entrance reaches."""
     gap = set(universe_fns) - covered
@@ -377,21 +425,24 @@ def run_sweep(modules: list[str], compare_all: bool = False) -> int:
         )
         summary[rec["verdict"]] = summary.get(rec["verdict"], 0) + 1
 
+    # side-major build: all of one corpus, then all of the other; output
+    # stays module-major (the tables are compared after both sides are built).
+    sides: dict[str, dict[str, list[dict[str, Any]]] | None] = {}
+    errors: list[str] = []
+    for label, corpus_dir in SIDES:
+        try:
+            sides[label] = _build_side_cached(modules, corpus_dir)
+        except SystemExit as e:  # argparse --help / guarded exits
+            sides[label] = None
+            errors.append(f"{label} side exited: {e}")
+
     for m in modules:
         is_entrance = compare_all or m in ENTRANCE_MODULES
-        sides: dict[str, list[dict[str, Any]] | None] = {}
-        errors: list[str] = []
-        for label, corpus_dir in SIDES:
-            try:
-                sides[label] = _build_side(m, corpus_dir)
-            except SystemExit as e:  # argparse --help / guarded exits
-                sides[label] = None
-                errors.append(f"{label} main exited: {e}")
-        if any(v is None for v in sides.values()):
+        if any(sides[label] is None for label, _ in SIDES):
             row(m, {"case": 0, "tier": "?", "verdict": "RUN_ERROR" if is_entrance else "INFO",
                     "detail": "; ".join(errors)})
             continue
-        base, cand = sides["baseline"], sides["candidate"]
+        base, cand = sides["baseline"].get(m, []), sides["candidate"].get(m, [])
         # inventory for the coverage contract (baseline side, every module)
         for rec in base:
             if rec.get("prog") is not None:
