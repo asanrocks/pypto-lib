@@ -13,9 +13,17 @@ The FWD drivers receive every per-layer weight stacked along dim 0
 operand groups out at each layer step. The slice blocks are identical
 across the unrolled SWA layers, the CSA/HCA loop iterations, and the final
 CSA layer — only the layer index differs: a host constant for the unrolled
-layers, a staged scalar inside the loop. One ``@pl.expand`` body therefore
+layers, a staged scalar inside the loop. One expansion body therefore
 serves every occurrence (host int and staged scalar flow through the same
 Python arithmetic), emitting the slice statements verbatim at each call.
+
+The expansion bodies are *generated* (``tensor_pack.layer_view``) from the
+pack declarations: the view packs below carry the concrete per-layer
+geometry on their leaf annotations, the stacks packs declare the stacked
+fields, and the generator cross-validates the pair (rank, dtype,
+non-stacked dims) before emitting one ``pl.slice`` binding per leaf in
+field order — the same statement shape the hand-written bodies used.
+``__source__`` on each view holds the generated body for inspection.
 
 The drivers compose the attention view as ``attn_head`` + the kv slice
 (inlined at its original statement position) + ``attn_out``; decode's
@@ -27,9 +35,9 @@ index convention: attention and MoE stacks are per-FWD-layer
 CSA/HCA compressor and indexer weights) are stacked per-kind-layer and are
 sliced by the drivers themselves, next to their call sites.
 
-Slice statement order inside each helper mirrors the drivers' original
+Slice statement order inside each view mirrors the drivers' original
 blocks — the IR-equality contract makes statement order part of the
-program, so extraction happens along statement boundaries only.
+program, so the leaf order of each view pack is part of its contract.
 """
 
 import dataclasses
@@ -39,7 +47,8 @@ import pypto.language as pl
 
 from config import BLOCK_SIZE, DECODE_ORI_BLOCK_NUM, FLASH as M
 from moe import MOE_INTER, N_EXPERTS_GLOBAL, N_LOCAL, TOPK, VOCAB
-from packs import HcMix, OProj, Pack, RoutedExperts, SharedExperts
+from packs import HcMix, OProj, Pack
+from tensor_pack import layer_view
 
 # model config (phase-invariant; T and the cache pool geometry live in config)
 D = M.hidden_size
@@ -121,8 +130,8 @@ class MoeStacks(Pack):
     shared_w1_scale: pl.Tensor[[Any], pl.FP32]
     shared_w3: pl.Tensor[[Any, D], pl.INT8]
     shared_w3_scale: pl.Tensor[[Any], pl.FP32]
-    shared_w2: pl.Tensor[[D, Any], pl.INT8]
-    shared_w2_scale: pl.Tensor[[D], pl.FP32]
+    shared_w2: pl.Tensor[[Any, MOE_INTER], pl.INT8]
+    shared_w2_scale: pl.Tensor[[Any], pl.FP32]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -141,31 +150,46 @@ class AttnOut(Pack):
     o: OProj
 
 
-@pl.expand
-def attn_head(s: AttnStacks, layer) -> AttnHead:
-    """Slice one FWD layer's mixing + qkv projection weights (11 statements)."""
-    hc_attn_fn = pl.slice(s.hc_attn_fn, [MIX_HC, HC_DIM], [layer * MIX_HC, 0])
-    hc_attn_scale = pl.slice(s.hc_attn_scale, [3], [layer * 3])
-    hc_attn_base = pl.slice(s.hc_attn_base, [MIX_HC], [layer * MIX_HC])
-    attn_norm_w = pl.slice(s.attn_norm_w, [D], [layer * D])
-    wq_a = pl.slice(s.wq_a, [D, Q_LORA], [layer * D, 0])
-    wq_b = pl.slice(s.wq_b, [Q_LORA, H * HEAD_DIM], [layer * Q_LORA, 0])
-    wq_b_scale = pl.slice(s.wq_b_scale, [H * HEAD_DIM], [layer * H * HEAD_DIM])
-    wkv = pl.slice(s.wkv, [D, HEAD_DIM], [layer * D, 0])
-    gamma_cq = pl.slice(s.gamma_cq, [Q_LORA], [layer * Q_LORA])
-    gamma_ckv = pl.slice(s.gamma_ckv, [HEAD_DIM], [layer * HEAD_DIM])
-    return AttnHead(hc=HcMix(hc_attn_fn, hc_attn_scale, hc_attn_base),
-                    qkv=QkvProj(attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv))
+attn_head = layer_view(
+    "attn_head",
+    AttnStacks,
+    AttnHead,
+    env=globals(),
+    doc="Slice one FWD layer's mixing + qkv projection weights (11 statements).",
+)
+
+attn_out = layer_view(
+    "attn_out",
+    AttnStacks,
+    AttnOut,
+    env=globals(),
+    first="attn_sink",
+    doc="Slice one FWD layer's attention sink + output projection (4 statements).",
+)
 
 
-@pl.expand
-def attn_out(s: AttnStacks, layer) -> AttnOut:
-    """Slice one FWD layer's attention sink + output projection (4 statements)."""
-    attn_sink = pl.slice(s.attn_sink, [H], [layer * H])
-    wo_a = pl.slice(s.wo_a, [O_GROUPS, O_LORA, O_GROUP_IN], [layer * O_GROUPS, 0, 0])
-    wo_b = pl.slice(s.wo_b, [D, O_GROUPS * O_LORA], [layer * D, 0])
-    wo_b_scale = pl.slice(s.wo_b_scale, [D], [layer * D])
-    return AttnOut(attn_sink=attn_sink, o=OProj(wo_a, wo_b, wo_b_scale))
+@dataclasses.dataclass(frozen=True)
+class RoutedView(Pack):
+    """One layer's routed-expert shard — the concrete per-layer geometry of the stacked fields."""
+
+    w1: pl.Tensor[[N_LOCAL, MOE_INTER, D], pl.INT8]
+    w1_scale: pl.Tensor[[N_LOCAL, MOE_INTER], pl.FP32]
+    w3: pl.Tensor[[N_LOCAL, MOE_INTER, D], pl.INT8]
+    w3_scale: pl.Tensor[[N_LOCAL, MOE_INTER], pl.FP32]
+    w2: pl.Tensor[[N_LOCAL, D, MOE_INTER], pl.INT8]
+    w2_scale: pl.Tensor[[N_LOCAL, D], pl.FP32]
+
+
+@dataclasses.dataclass(frozen=True)
+class SharedView(Pack):
+    """One layer's shared-expert weights — the concrete per-layer geometry of the stacked fields."""
+
+    w1: pl.Tensor[[MOE_INTER, D], pl.INT8]
+    w1_scale: pl.Tensor[[MOE_INTER], pl.FP32]
+    w3: pl.Tensor[[MOE_INTER, D], pl.INT8]
+    w3_scale: pl.Tensor[[MOE_INTER], pl.FP32]
+    w2: pl.Tensor[[D, MOE_INTER], pl.INT8]
+    w2_scale: pl.Tensor[[D], pl.FP32]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -174,35 +198,14 @@ class MoeView(Pack):
 
     hc: HcMix
     router: MoeRouter
-    routed: RoutedExperts
-    shared: SharedExperts
+    routed: RoutedView
+    shared: SharedView
 
 
-@pl.expand
-def layer_moe(s: MoeStacks, layer) -> MoeView:
-    """Slice one FWD layer's MoE operand groups out of the stacks."""
-    hc_ffn_fn = pl.slice(s.hc_ffn_fn, [MIX_HC, HC_DIM], [layer * MIX_HC, 0])
-    hc_ffn_scale = pl.slice(s.hc_ffn_scale, [3], [layer * 3])
-    hc_ffn_base = pl.slice(s.hc_ffn_base, [MIX_HC], [layer * MIX_HC])
-    norm_w = pl.slice(s.norm_w, [D], [layer * D])
-    gate_w = pl.slice(s.gate_w, [N_EXPERTS_GLOBAL, D], [layer * N_EXPERTS_GLOBAL, 0])
-    gate_bias = pl.slice(s.gate_bias, [N_EXPERTS_GLOBAL], [layer * N_EXPERTS_GLOBAL])
-    tid2eid = pl.slice(s.tid2eid, [VOCAB, TOPK], [layer * VOCAB, 0])
-    routed_w1 = pl.slice(s.routed_w1, [N_LOCAL, MOE_INTER, D], [layer * N_LOCAL, 0, 0])
-    routed_w1_scale = pl.slice(s.routed_w1_scale, [N_LOCAL, MOE_INTER], [layer * N_LOCAL, 0])
-    routed_w3 = pl.slice(s.routed_w3, [N_LOCAL, MOE_INTER, D], [layer * N_LOCAL, 0, 0])
-    routed_w3_scale = pl.slice(s.routed_w3_scale, [N_LOCAL, MOE_INTER], [layer * N_LOCAL, 0])
-    routed_w2 = pl.slice(s.routed_w2, [N_LOCAL, D, MOE_INTER], [layer * N_LOCAL, 0, 0])
-    routed_w2_scale = pl.slice(s.routed_w2_scale, [N_LOCAL, D], [layer * N_LOCAL, 0])
-    shared_w1 = pl.slice(s.shared_w1, [MOE_INTER, D], [layer * MOE_INTER, 0])
-    shared_w1_scale = pl.slice(s.shared_w1_scale, [MOE_INTER], [layer * MOE_INTER])
-    shared_w3 = pl.slice(s.shared_w3, [MOE_INTER, D], [layer * MOE_INTER, 0])
-    shared_w3_scale = pl.slice(s.shared_w3_scale, [MOE_INTER], [layer * MOE_INTER])
-    shared_w2 = pl.slice(s.shared_w2, [D, MOE_INTER], [layer * D, 0])
-    shared_w2_scale = pl.slice(s.shared_w2_scale, [D], [layer * D])
-    return MoeView(
-        hc=HcMix(hc_ffn_fn, hc_ffn_scale, hc_ffn_base),
-        router=MoeRouter(norm_w, gate_w, gate_bias, tid2eid),
-        routed=RoutedExperts(routed_w1, routed_w1_scale, routed_w3, routed_w3_scale, routed_w2, routed_w2_scale),
-        shared=SharedExperts(shared_w1, shared_w1_scale, shared_w3, shared_w3_scale, shared_w2, shared_w2_scale),
-    )
+layer_moe = layer_view(
+    "layer_moe",
+    MoeStacks,
+    MoeView,
+    env=globals(),
+    doc="Slice one FWD layer's MoE operand groups out of the stacks.",
+)

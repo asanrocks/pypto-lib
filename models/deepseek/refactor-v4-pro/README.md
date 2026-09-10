@@ -9,7 +9,7 @@ docstring for the verification ladder). **A refactor unit's contract is
 
 ## The architecture
 
-Three source-level mechanisms, all transparent to the collected IR:
+Four source-level mechanisms, all transparent to the collected IR:
 
 **`packs.py` — the dataclass ABI vocabulary.** Kernel signatures stay
 flat (the tracing frontend requires one staged annotation per IR
@@ -21,15 +21,50 @@ rank-stacked host params this way. Nested packs flatten recursively.
 Parameter directions (`In`/`Out`/`InOut`) live in the flat signatures —
 packs carry values only.
 
+## The architecture
+
+Four source-level mechanisms, all transparent to the collected IR:
+
+**`packs.py` — the dataclass ABI vocabulary.** Kernel signatures stay
+flat (the tracing frontend requires one staged annotation per IR
+parameter; packs can never cross a jit-call boundary). A pack is the
+source-level grouping above that ABI: constructed from flat parameters,
+unpacked at call sites with `*pack` in field (ABI) order. `Pack[r]` (the
+rank view) indexes every field by `r` — the L3 orchestrators shard their
+rank-stacked host params this way. Nested packs flatten recursively.
+Parameter directions (`In`/`Out`/`InOut`) live in the flat signatures —
+packs carry values only.
+
+**`tensor_pack.py` — layer views generated from pack geometry.** The
+stacked ABI tensors *are* the materialized tensor pack: a view pack's
+leaf annotations declare the concrete per-layer geometry, the stacks
+packs declare the stacked fields, and
+`layer_view(name, Stacks, View)` generates the per-field `pl.slice`
+expansion body (one binding per leaf, dim-0 offset `layer * shape[0]`)
+plus the nested pack construction — prepared over the public entrance
+foundation (`TracedCallable.from_string` + `current_trace().expand`),
+same contract as `@pl.expand`. The stacks/view pair is cross-validated
+(rank, dtype, non-stacked dims) so the two declarations cannot drift;
+the generated body is inspectable as `__source__`. Source generation —
+not a generic slicing loop — because bindings are a compared fact: a
+loop rebinds one local, only generated source reproduces the per-field
+binding structure.
+
 **`layering.py` — per-layer weight views over the stacked FWD tensors.**
 The FWD drivers receive every per-layer weight leading-dim stacked and
 slice one layer's operand groups at each layer step. The slice blocks
 are identical across the unrolled SWA layers, the CSA/HCA loop, and the
 final CSA layer — only the layer index differs (host const vs staged
-scalar; one `@pl.expand` body serves both). Drivers compose
-`attn_head` + the inline kv slice + `attn_out` + `layer_moe`; the
-prefill loop interleaves its kind-specific slices between head and kv/out
-(its original statement layout).
+scalar; one expansion body serves both). `attn_head`/`attn_out`/
+`layer_moe` are `tensor_pack.layer_view` products over `AttnStacks` /
+`MoeStacks`; the concrete per-layer geometry lives on the view packs —
+including the layering-local `RoutedView`/`SharedView`, since the
+`packs.py` expert groups stay `Any`-shaped for cross-phase reuse.
+Drivers compose `attn_head` + the inline kv slice + `attn_out` +
+`layer_moe`; the prefill loop interleaves its kind-specific slices
+between head and kv/out (its original statement layout). The
+kind-specific `csa_kind`/`hca_kind` expanders stay hand-written in the
+drivers (their geometry is phase-local).
 
 **The L3 rank dispatch.** `l3_*` host functions build operand packs once
 from the rank-stacked params and spell `*pack[r]` in the per-rank loop —
