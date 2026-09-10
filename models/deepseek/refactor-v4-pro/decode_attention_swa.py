@@ -31,7 +31,7 @@ from config import (
 )
 from hc_pre import hc_pre
 from hc_post import hc_post
-from qkv_proj_rope import qkv_proj_rope
+from qkv_proj_rope import QkvOut, QkvWeights, qkv_proj_rope
 from rmsnorm import rms_norm
 from decode_sparse_attn_swa import sparse_attn_swa
 from packs import HcMix, OProj, QkvRope, SwaKv
@@ -131,9 +131,11 @@ def attention_swa(
     qr = pl.create_tensor([T, Q_LORA], dtype=pl.INT8)
     qr_scale = pl.create_tensor([T, 1], dtype=pl.FP32)
     qkv_proj_rope(
-        x_normed_t, wq_a, wq_b, wq_b_scale, wkv,
-        rope_cos_t, rope_sin_t, gamma_cq, gamma_ckv,
-        q, kv, qr, qr_scale, late_dep,
+        x_normed_t,
+        QkvWeights(wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv),
+        rope_cos_t, rope_sin_t,
+        QkvOut(q, kv, qr, qr_scale),
+        late_dep,
     )
 
     # Commit current decode KV and build its additive padding mask in one task.

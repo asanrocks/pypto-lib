@@ -42,7 +42,13 @@ from prefill_compressor_ratio128 import (
     golden_prefill_compressor_ratio128,
     prefill_compressor_ratio128,
 )
-from qkv_proj_rope import golden_qkv_proj_rope, materialize_rope_rows, qkv_proj_rope
+from qkv_proj_rope import (
+    QkvOut,
+    QkvWeights,
+    golden_qkv_proj_rope,
+    materialize_rope_rows,
+    qkv_proj_rope,
+)
 from rmsnorm import golden_rms_norm, rms_norm
 from prefill_sparse_attn import (
     _quant_w_per_channel,
@@ -165,9 +171,11 @@ def prefill_attention_hca(
     qr = pl.create_tensor([T, Q_LORA], dtype=pl.INT8)
     qr_scale = pl.create_tensor([T, 1], dtype=pl.FP32)
     qkv_proj_rope(
-        x_normed, wq_a, wq_b, wq_b_scale, wkv,
-        rope_cos_t, rope_sin_t, gamma_cq, gamma_ckv,
-        q, kv, qr, qr_scale, late_dep,
+        x_normed,
+        QkvWeights(wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv),
+        rope_cos_t, rope_sin_t,
+        QkvOut(q, kv, qr, qr_scale),
+        late_dep,
     )
 
     kv_cache_flat = pl.reshape(kv_cache, [HCA_ORI_BLOCK_NUM * BLOCK_SIZE, HEAD_DIM])

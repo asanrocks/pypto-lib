@@ -10,7 +10,11 @@
 attention-normalized inputs for both decode and prefill attention paths."""
 
 
+import dataclasses
+
 import pypto.language as pl
+
+from packs import Pack
 
 from config import FLASH as M, DECODE_BATCH, DECODE_SEQ, PREFILL_BATCH, PREFILL_SEQ, INT8_SCALE_MAX, INT8_AMAX_EPS
 
@@ -74,6 +78,28 @@ assert (DECODE_BATCH * DECODE_SEQ) % Q_ROPE_T_TILE == 0
 assert (PREFILL_BATCH * PREFILL_SEQ) % Q_ROPE_T_TILE == 0
 
 
+@dataclasses.dataclass(frozen=True)
+class QkvWeights(Pack):
+    """The q/kv weight group — a value group crossing the expansion (not an ABI)."""
+
+    wq_a: pl.Tensor[[D, Q_LORA], pl.BF16]
+    wq_b: pl.Tensor[[Q_LORA, H * HEAD_DIM], pl.INT8]
+    wq_b_scale: pl.Tensor[[H * HEAD_DIM], pl.FP32]
+    wkv: pl.Tensor[[D, HEAD_DIM], pl.BF16]
+    gamma_cq: pl.Tensor[[Q_LORA], pl.BF16]
+    gamma_ckv: pl.Tensor[[HEAD_DIM], pl.BF16]
+
+
+@dataclasses.dataclass(frozen=True)
+class QkvOut(Pack):
+    """The q/kv output group — q, the raw kv rows, and the quantized lora rows."""
+
+    q: pl.Tensor[[T_DYN, H, HEAD_DIM], pl.BF16]
+    kv: pl.Tensor[[T_DYN, HEAD_DIM], pl.BF16]
+    qr: pl.Tensor[[T_DYN, Q_LORA], pl.INT8]
+    qr_scale: pl.Tensor[[T_DYN, 1], pl.FP32]
+
+
 @pl.jit.inline
 def materialize_rope_rows(
     freqs_cos: pl.Tensor[[MAX_SEQ_LEN, ROPE_DIM], pl.BF16],
@@ -93,30 +119,28 @@ def materialize_rope_rows(
                 rope_cos_t[rope_t : rope_t + 1, 0:ROPE_DIM] = freqs_cos[rope_pos : rope_pos + 1, 0:ROPE_DIM]
                 rope_sin_t[rope_t : rope_t + 1, 0:ROPE_DIM] = freqs_sin[rope_pos : rope_pos + 1, 0:ROPE_DIM]
 
-@pl.jit.inline
+@pl.expand
 def qkv_proj_rope(
-    x: pl.Tensor[[T_DYN, D], pl.BF16],
-    wq_a: pl.Tensor[[D, Q_LORA], pl.BF16],
-    wq_b: pl.Tensor[[Q_LORA, H * HEAD_DIM], pl.INT8],
-    wq_b_scale: pl.Tensor[[H * HEAD_DIM], pl.FP32],
-    wkv: pl.Tensor[[D, HEAD_DIM], pl.BF16],
-    rope_cos: pl.Tensor[[T_DYN, ROPE_DIM], pl.BF16],
-    rope_sin: pl.Tensor[[T_DYN, ROPE_DIM], pl.BF16],
-    gamma_cq: pl.Tensor[[Q_LORA], pl.BF16],
-    gamma_ckv: pl.Tensor[[HEAD_DIM], pl.BF16],
-    q: pl.Tensor[[T_DYN, H, HEAD_DIM], pl.BF16],
-    kv: pl.Tensor[[T_DYN, HEAD_DIM], pl.BF16],
-    qr: pl.Tensor[[T_DYN, Q_LORA], pl.INT8],
-    qr_scale: pl.Tensor[[T_DYN, 1], pl.FP32],
-    late_dep: pl.Scalar[pl.TASK_ID],
+    x,
+    w,
+    rope_cos,
+    rope_sin,
+    out,
+    late_dep,
 ):
+    """The fused q/kv projection + RoPE block, as an expansion entrance.
+
+    The body emits at each call site (manual inlining; the flat jit-inline
+    ABI is gone — ``w`` (``QkvWeights``) and ``out`` (``QkvOut``) are value
+    groups, not IR parameters, and the annotations below are documentation).
+    """
     t_dim = pl.tensor.dim(x, 0)
     x_view = pl.reshape(x, [t_dim, D])
     rope_cos_view = pl.reshape(rope_cos, [t_dim, ROPE_DIM])
     rope_sin_view = pl.reshape(rope_sin, [t_dim, ROPE_DIM])
-    kv_view = pl.reshape(kv, [t_dim, HEAD_DIM])
-    qr_view = pl.reshape(qr, [t_dim, Q_LORA])
-    qr_scale_view = pl.reshape(qr_scale, [t_dim, 1])
+    kv_view = pl.reshape(out.kv, [t_dim, HEAD_DIM])
+    qr_view = pl.reshape(out.qr, [t_dim, Q_LORA])
+    qr_scale_view = pl.reshape(out.qr_scale, [t_dim, 1])
     t_matmul = pl.max(t_dim, MATMUL_T_TILE)
 
     # RoPE indices and interleaved cos/signed-sin rows are head-invariant.
@@ -176,7 +200,7 @@ def qkv_proj_rope(
                 qr_d0 = qr_k_base + db * QR_K_TILE
                 qr_rows = pl.min(QR_M_TILE, t_dim - t0)
                 q_x_chunk_bf16 = pl.slice(x_view, [QR_M_TILE, QR_K_TILE], [t0, qr_d0], valid_shape=[qr_rows, QR_K_TILE])
-                w_chunk = wq_a[qr_d0 : qr_d0 + QR_K_TILE, q_a_col0 : q_a_col0 + QR_N_TILE]
+                w_chunk = w.wq_a[qr_d0 : qr_d0 + QR_K_TILE, q_a_col0 : q_a_col0 + QR_N_TILE]
                 if db == 0:
                     q_acc = pl.matmul(q_x_chunk_bf16, w_chunk, out_dtype=pl.FP32)
                 else:
@@ -192,7 +216,7 @@ def qkv_proj_rope(
             qr_rms_col0 = qr_rms_qb * Q_LORA_TILE
             qr_rms_chunk = qr_fp32[tg : tg + T_TILE, qr_rms_col0 : qr_rms_col0 + Q_LORA_TILE]
             qr_sq_sum = pl.add(qr_sq_sum, pl.reshape(pl.row_sum(pl.mul(qr_rms_chunk, qr_rms_chunk)), [1, T_TILE]))
-            gamma_rms_cast = pl.cast(gamma_cq[qr_rms_col0 : qr_rms_col0 + Q_LORA_TILE], target_type=pl.FP32)
+            gamma_rms_cast = pl.cast(w.gamma_cq[qr_rms_col0 : qr_rms_col0 + Q_LORA_TILE], target_type=pl.FP32)
             gamma_rms_chunk = pl.reshape(gamma_rms_cast, [1, Q_LORA_TILE])
             qr_g = pl.col_expand_mul(qr_rms_chunk, gamma_rms_chunk)
             qr_g_abs = pl.abs(qr_g)
@@ -210,7 +234,7 @@ def qkv_proj_rope(
 
         for qa in pl.pipeline(0, Q_LORA, QUANT_TILE, stage=2):
             qr_chunk = qr_fp32[tg : tg + T_TILE, qa : qa + QUANT_TILE]
-            gamma_q_cast = pl.cast(gamma_cq[qa : qa + QUANT_TILE], target_type=pl.FP32)
+            gamma_q_cast = pl.cast(w.gamma_cq[qa : qa + QUANT_TILE], target_type=pl.FP32)
             gamma_q_chunk = pl.reshape(gamma_q_cast, [1, QUANT_TILE])
             qr_q_normed = pl.col_expand_mul(pl.row_expand_mul(qr_chunk, qr_inv_rms_t), gamma_q_chunk)
             qr_q_scaled = pl.row_expand_mul(qr_q_normed, qr_scale_quant_t)
@@ -234,7 +258,7 @@ def qkv_proj_rope(
                 for qb in pl.pipeline(0, Q_LORA // Q_PROJ_TILE, stage=2):
                     qr_proj_col0 = qb * Q_PROJ_TILE
                     qr_i8_chunk = qr_i8_matmul[t0 : t0 + QPROJ_M_TILE, qr_proj_col0 : qr_proj_col0 + Q_PROJ_TILE]
-                    wq_chunk = wq_b[qr_proj_col0 : qr_proj_col0 + Q_PROJ_TILE, w_col0 : w_col0 + QPROJ_MM_N_TILE]
+                    wq_chunk = w.wq_b[qr_proj_col0 : qr_proj_col0 + Q_PROJ_TILE, w_col0 : w_col0 + QPROJ_MM_N_TILE]
                     if qr_proj_col0 == 0:
                         col_acc = pl.matmul(qr_i8_chunk, wq_chunk, out_dtype=pl.INT32)
                     else:
@@ -245,7 +269,7 @@ def qkv_proj_rope(
     # A full [token, head] tile fits in Vec UB, so dequantize each head once and
     # retain it across the RMS reduction instead of rereading/recomputing NOPE.
     # RoPE: out[j] = inv_rms * (x[j] * cos[j] + x[j^1] * sign[j] * sin[j]).
-    q_flat = pl.reshape(q, [t_dim, H * HEAD_DIM])
+    q_flat = pl.reshape(out.q, [t_dim, H * HEAD_DIM])
     for hg_idx in pl.spmd(H // Q_ROPE_H_TILE, name_hint="qproj_dequant_rms_nope_rope", allow_early_resolve=True):
         hg = hg_idx * Q_ROPE_H_TILE
         for tg_idx in pl.range(t_dim // Q_ROPE_T_TILE):
@@ -260,7 +284,7 @@ def qkv_proj_rope(
                 h = hg + h_inner
                 h0 = h * HEAD_DIM
                 q_head_acc = q_proj_i32[tg : tg + Q_ROPE_T_TILE, h0 : h0 + HEAD_DIM]
-                q_head_scale = pl.reshape(wq_b_scale[h0 : h0 + HEAD_DIM], [1, HEAD_DIM])
+                q_head_scale = pl.reshape(w.wq_b_scale[h0 : h0 + HEAD_DIM], [1, HEAD_DIM])
                 q_head_acc_fp32 = pl.cast(q_head_acc, target_type=pl.FP32, mode="none")
                 q_head_row_scaled = pl.row_expand_mul(q_head_acc_fp32, qr_scale_dq_t)
                 q_head_dq = pl.col_expand_mul(q_head_row_scaled, q_head_scale)
@@ -319,7 +343,7 @@ def qkv_proj_rope(
                 d0 = kv_k_base + db * KV_K_TILE
                 kv_rows = pl.min(KV_M_TILE, t_dim - t0)
                 kv_x_chunk_bf16 = pl.slice(x_view, [KV_M_TILE, KV_K_TILE], [t0, d0], valid_shape=[kv_rows, KV_K_TILE])
-                wkv_chunk = wkv[d0 : d0 + KV_K_TILE, kv_col0 : kv_col0 + KV_N_TILE]
+                wkv_chunk = w.wkv[d0 : d0 + KV_K_TILE, kv_col0 : kv_col0 + KV_N_TILE]
                 if db == 0:
                     kv_acc = pl.matmul(kv_x_chunk_bf16, wkv_chunk, out_dtype=pl.FP32)
                 else:
@@ -348,7 +372,7 @@ def qkv_proj_rope(
         for nb in pl.pipeline(NOPE_DIM // KV_TILE, stage=2):
             n0 = nb * KV_TILE
             kv_chunk = kv_fp32[tg : tg + KV_RMS_T_TILE, n0 : n0 + KV_TILE]
-            gamma_kv_cast = pl.cast(gamma_ckv[n0 : n0 + KV_TILE], target_type=pl.FP32)
+            gamma_kv_cast = pl.cast(w.gamma_ckv[n0 : n0 + KV_TILE], target_type=pl.FP32)
             gamma_kv_chunk = pl.reshape(gamma_kv_cast, [1, KV_TILE])
             kv_normed = pl.col_expand_mul(pl.row_expand_mul(kv_chunk, kv_inv_rms_t), gamma_kv_chunk)
             kv_view[tg : tg + KV_RMS_T_TILE, n0 : n0 + KV_TILE] = pl.cast(kv_normed, target_type=pl.BF16, mode="rint")
@@ -359,7 +383,7 @@ def qkv_proj_rope(
         # kv_rope_norm_chunk BEFORE the swap so the swapped lane n[j^1] carries gamma[j^1]
         # (gamma does NOT commute with the rotation; inv_rms does).
         #   out[j] = n[j]*cos_il[j] + n[j^1]*sign[j]*sin_il[j]
-        gamma_rope_cast = pl.cast(gamma_ckv[NOPE_DIM : NOPE_DIM + ROPE_DIM], target_type=pl.FP32)
+        gamma_rope_cast = pl.cast(w.gamma_ckv[NOPE_DIM : NOPE_DIM + ROPE_DIM], target_type=pl.FP32)
         gamma_rope = pl.reshape(gamma_rope_cast, [1, ROPE_DIM])
         kv_rope_chunk = kv_fp32[tg : tg + KV_RMS_T_TILE, NOPE_DIM : NOPE_DIM + ROPE_DIM]
         kv_rope_norm_chunk = pl.col_expand_mul(pl.row_expand_mul(kv_rope_chunk, kv_inv_rms_t), gamma_rope)
@@ -377,7 +401,7 @@ def qkv_proj_rope(
         kv_rope_i16 = pl.cast(kv_rope_rot, target_type=pl.BF16, mode="rint")
         kv_view[tg : tg + KV_RMS_T_TILE, NOPE_DIM : NOPE_DIM + ROPE_DIM] = kv_rope_i16
 
-    return q
+    return
 
 
 @pl.jit
@@ -408,18 +432,10 @@ def qkv_proj_rope_test(
     late_dep = pl.system.task_dummy(deps=[])
     qkv_proj_rope(
         x,
-        wq_a,
-        wq_b,
-        wq_b_scale,
-        wkv,
+        QkvWeights(wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv),
         rope_cos,
         rope_sin,
-        gamma_cq,
-        gamma_ckv,
-        q,
-        kv,
-        qr,
-        qr_scale,
+        QkvOut(q, kv, qr, qr_scale),
         late_dep,
     )
     return q
