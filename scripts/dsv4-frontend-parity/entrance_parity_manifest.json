@@ -113,14 +113,6 @@
  },
  {
   "case": 0,
-  "detail": "combine_wait: Structural equality assertion failed at: params[0]; dispatch_meta: Structural equality assertion failed at: params; dispatch_push: Structural equality assertion failed at: params; dispatch_push_spmd: Structural equality assertion failed at: params",
-  "module": "prefill_mtp",
-  "pinned": "2026-09-08T09:47:02",
-  "tier": "eager",
-  "verdict": "DIFFER"
- },
- {
-  "case": 0,
   "detail": "3 functions",
   "module": "rmsnorm",
   "pinned": "2026-09-08T17:17:30",
@@ -300,6 +292,14 @@
   "detail": "combine_wait: Structural equality assertion failed at: params[0]; dispatch_meta: Structural equality assertion failed at: params; dispatch_push: Structural equality assertion failed at: params; dispatch_push_spmd: Structural equality assertion failed at: params",
   "module": "decode_mtp",
   "pinned": "2026-09-09T20:55:01",
+  "tier": "eager",
+  "verdict": "DIFFER"
+ },
+ {
+  "case": 0,
+  "detail": "combine_wait: Structural equality assertion failed at: params[0]; dispatch_meta: Structural equality assertion failed at: params; dispatch_push: Structural equality assertion failed at: params; dispatch_push_spmd: Structural equality assertion failed at: params",
+  "module": "prefill_mtp",
+  "pinned": "2026-09-09T20:59:55",
   "tier": "eager",
   "verdict": "DIFFER"
  }
