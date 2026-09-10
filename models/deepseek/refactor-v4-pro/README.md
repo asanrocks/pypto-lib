@@ -25,14 +25,21 @@ v4-pro (AST, frozen) <--semantics--> tracing-v4-pro <--canonical IR--> refactor-
   - `pl.jit.inline` boundaries are **soft**: tier 2 inlines them into the
     entry on both sides and drops the dead standalones, so the corpus may
     merge, split, or drop them as long as the inlined entry converges.
-    The manual-inline recipe (validated on `qkv_proj_rope`, 2026-09-09):
-    flip the callee to `@pl.expand` (the body emits at each call site;
-    the flat ABI dissolves and packs may cross the edge), make the
-    trailing return **bare** (a discarded return value is emitted as a
-    bare-Var `EvalStmt` that survives the cleanup prefix), and reference
-    group fields directly (`w.wq_a`, `out.q`) instead of unpacking (the
+    The manual-inline recipe (validated on `qkv_proj_rope`, 2026-09-09;
+    refined on `mtp_projection`, 2026-09-10): flip the callee to
+    `@pl.expand` (the body emits at each call site; the flat ABI
+    dissolves and packs may cross the edge), make the trailing return
+    **bare** (a discarded return value is emitted as a bare-Var
+    `EvalStmt` that survives the cleanup prefix), and reference group
+    fields directly (`w.wq_a`, `out.q`) instead of unpacking (the
     instrumented unpack emits one copy-let per field, which nothing in
-    the prefix folds).
+    the prefix folds). Two `mtp_projection` refinements: **keep a
+    trailing rebind as a dead let when the baseline had one** (a dead
+    assign-through survives the cleanup prefix even in discard context
+    — dropping it leaves a one-statement delta at the entrances), and
+    **make single-kernel test wrappers void** (the jit-inline
+    baseline's wrapper return types are `[]` after inlining —
+    returning the Out param pins a typed contract and diverges).
   - Module groupings, single-layer test wrappers, and their `__main__`
     entrances are unconstrained by the gate (the device CI owns them).
   - A programmatic coverage check enforces that the entrance set
@@ -40,8 +47,27 @@ v4-pro (AST, frozen) <--semantics--> tracing-v4-pro <--canonical IR--> refactor-
     entrance-reachable or an exempt wrapper whose callees are covered
     (fixpoint; a genuine gap fails the gate by name).
 - **Semantics rung** (`check_entrance_parity.py` + the device goldens):
-  `tracing-v4-pro` against the frozen AST corpus, post-pass. This is the
-  anchor that makes the middle corpus *maintained*, not frozen.
+  `tracing-v4-pro` against the frozen AST corpus, post-pass. The rung's
+  obligation is **semantic conformance, not IR conformance**: post-pass
+  structural equality is the cheap instrument — equal IR means both
+  frontends feed the shared compiler identical programs, so the middle
+  corpus inherits the AST corpus's device validation for free — but it
+  is an instrument, not a requirement. A `DIFFER` record is acceptable
+  when every divergence belongs to a known semantics-neutral class;
+  the proof obligation then moves to the device golden, which the
+  record carries as debt until it is paid.
+
+**Known semantics-neutral divergence classes.** The `tensor.dim`
+extent fold (root-caused 2026-09-10): an expansion traces
+`pl.tensor.dim` against the caller's *bound* facade, and the bind hook
+(`tensor_ops._make_dim_fold`) folds it to the param extent symbol; the
+AST specializer's inline splice keeps the `tensor.dim` call. Codegen
+resolves both spellings identically from the operand's type (ConstInt
+extent → literal; symbol → the declaring argument's descriptor read —
+`pto_ops_memory.cpp`, `tensor_op_codegen.cpp`), so the values are
+equal by construction. Device goldens paid for this class:
+`rmsnorm`, `mtp_projection` (2026-09-10, `golden_tracing_modules.py`,
+both cases PASS on a2a3).
 
 **Mirroring protocol.** A structural refactor whose canonical form still
 differs (e.g. pure-let order inside a loop) may be *mirrored into the
@@ -51,10 +77,16 @@ verifies as:
 1. apply the same source change to both corpora → the IR rung must be
    tier-1 `EQUAL` (the corpora stay in lockstep);
 2. refresh the touched module's entrance-parity record
-   (`check_entrance_parity.py --module <m> --refresh`) → an `EQUAL`
-   module must stay `EQUAL`; a pinned-`DIFFER` module must keep a
-   byte-identical diff detail (no new divergence vs AST). Where neither
-   can see, the device golden is owed.
+   (`check_entrance_parity.py --module <m> --refresh`) **in the same
+   unit** — a mirror landing without its refresh leaves the ledger
+   claiming trust that no longer exists (the `rmsnorm` lesson,
+   2026-09-10: its record pinned `EQUAL` for hours while the anchor
+   was actually `DIFFER`). The refreshed verdict is the ledger, not
+   the gate: an `EQUAL` module staying `EQUAL` keeps inherited device
+   trust; a flip to `DIFFER` is acceptable when every divergence
+   belongs to a known semantics-neutral class (see above) — pay the
+   device golden to close the debt. A divergence outside the known
+   classes fails the mirror.
 
 ## The architecture
 
@@ -190,10 +222,12 @@ the touched module's entrance-parity record (see the ladder above).
 
 ## Parked units (attempted, reverted, root-caused)
 
-**`mtp_projection` (parked 2026-09-10).** The jit.inline → expansion
-conversion reverts cleanly but cannot land today; three compared facts
-block every wrapper shape (probed exhaustively — bare-return impl,
-value-crossing impl, view-rebuilding wrapper):
+(None currently parked. The historical record below is kept for the
+root-cause knowledge.)
+
+**`mtp_projection` (parked 2026-09-10; landed same day).** The first
+attempt probed three wrapper shapes (bare-return impl, value-crossing
+impl, view-rebuilding wrapper) and hit three compared-fact blockers:
 
 1. **Return-contract pinning asymmetry.** A jit-inline callee whose
    traced return reshapes through a body-local `t_dim` Var leaves the
@@ -213,9 +247,13 @@ value-crossing impl, view-rebuilding wrapper):
    rebuilds the view from the param breaks the capture (the scope
    degrades to an InOut param).
 
-Unlock conditions, any one of which reopens the unit: the pipeline
-folding crossing alias-lets; the pinning rule aligning with the parser's
-(expr-extent types treated as inexpressible); or an explicit
-wrapper/entrance pattern landing upstream that reproduces the untyped
-call result. The module's entrance-parity record re-verified EQUAL after
-the revert.
+The landing shape clears all three with one wrapper recipe: the **void
+test wrapper** (blocker 1 — pins `return_types=[]` like the AST
+baseline), the **bare return** (blocker 2 — no value crosses, so no
+alias-let and no typed call-result contract), and the **kept dead
+assign-through** (blocker 3 — the dead let preserves the statement the
+outline pass captures). Landed mirrored (both corpora): IR rung
+tier-1 `EQUAL` on the module, `EQUAL_CANONICAL` on both consuming
+entrances, full sweep green; the module's entrance-parity record is
+pinned `DIFFER` on the known extent-fold class and the device golden
+is paid (see the ladder's divergence classes).

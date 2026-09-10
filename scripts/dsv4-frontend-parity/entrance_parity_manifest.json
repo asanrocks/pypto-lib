@@ -52,22 +52,6 @@
  {
   "case": 0,
   "detail": "3 functions",
-  "module": "rmsnorm",
-  "pinned": "2026-09-08T17:17:30",
-  "tier": "eager",
-  "verdict": "EQUAL"
- },
- {
-  "case": 1,
-  "detail": "3 functions",
-  "module": "rmsnorm",
-  "pinned": "2026-09-08T17:17:30",
-  "tier": "eager",
-  "verdict": "EQUAL"
- },
- {
-  "case": 0,
-  "detail": "3 functions",
   "module": "hc_post",
   "pinned": "2026-09-08T17:17:39",
   "tier": "eager",
@@ -275,9 +259,41 @@
  },
  {
   "case": 0,
+  "detail": "mtp_projection_test: Structural equality assertion failed at: body.body",
+  "module": "mtp_projection",
+  "pinned": "2026-09-10T07:58:25",
+  "tier": "eager",
+  "verdict": "DIFFER"
+ },
+ {
+  "case": 1,
+  "detail": "mtp_projection_test: Structural equality assertion failed at: body.body",
+  "module": "mtp_projection",
+  "pinned": "2026-09-10T07:58:25",
+  "tier": "eager",
+  "verdict": "DIFFER"
+ },
+ {
+  "case": 0,
+  "detail": "rms_norm_spmd: Structural equality assertion failed at: attrs.left; rms_norm_test: Structural equality assertion failed at: body.body[0].var",
+  "module": "rmsnorm",
+  "pinned": "2026-09-10T07:58:35",
+  "tier": "eager",
+  "verdict": "DIFFER"
+ },
+ {
+  "case": 1,
+  "detail": "rms_norm_spmd: Structural equality assertion failed at: attrs.left; rms_norm_test: Structural equality assertion failed at: body.body[0].var",
+  "module": "rmsnorm",
+  "pinned": "2026-09-10T07:58:35",
+  "tier": "eager",
+  "verdict": "DIFFER"
+ },
+ {
+  "case": 0,
   "detail": "combine_wait: Structural equality assertion failed at: params[0]; dispatch_meta: Structural equality assertion failed at: params; dispatch_push: Structural equality assertion failed at: params; dispatch_push_spmd: Structural equality assertion failed at: params",
   "module": "decode_mtp",
-  "pinned": "2026-09-10T04:12:35",
+  "pinned": "2026-09-10T08:01:50",
   "tier": "eager",
   "verdict": "DIFFER"
  },
@@ -285,24 +301,8 @@
   "case": 0,
   "detail": "combine_wait: Structural equality assertion failed at: params[0]; dispatch_meta: Structural equality assertion failed at: params; dispatch_push: Structural equality assertion failed at: params; dispatch_push_spmd: Structural equality assertion failed at: params",
   "module": "prefill_mtp",
-  "pinned": "2026-09-10T04:15:36",
+  "pinned": "2026-09-10T08:07:50",
   "tier": "eager",
   "verdict": "DIFFER"
- },
- {
-  "case": 0,
-  "detail": "8 functions",
-  "module": "mtp_projection",
-  "pinned": "2026-09-10T04:31:54",
-  "tier": "eager",
-  "verdict": "EQUAL"
- },
- {
-  "case": 1,
-  "detail": "8 functions",
-  "module": "mtp_projection",
-  "pinned": "2026-09-10T04:31:54",
-  "tier": "eager",
-  "verdict": "EQUAL"
  }
 ]
