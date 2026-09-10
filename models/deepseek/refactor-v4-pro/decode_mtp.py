@@ -33,6 +33,7 @@ import pypto.language.distributed as pld
 from pypto.ir.distributed_compiled_program import DistributedConfig
 
 from config import DECODE_START_POS, FLASH as M
+from rank_dispatch import rank_loop
 from decode_attention_swa import (
     BLOCK_SIZE,
     HEAD_DIM,
@@ -274,16 +275,8 @@ def l3_mtp_decode_layer(
     routed = RoutedExperts(routed_w1, routed_w1_scale, routed_w3, routed_w3_scale, routed_w2, routed_w2_scale)
     shared = SharedExperts(shared_w1, shared_w1_scale, shared_w3, shared_w3_scale, shared_w2, shared_w2_scale)
 
-    for r in pl.range(pld.world_size()):
-        recv_meta = pld.window(recv_meta_buf, [N_RANKS, N_LOCAL], dtype=pl.INT32)
-        recv_x = pld.window(recv_x_buf, [N_LOCAL * RECV_MAX, D], dtype=pl.INT8)
-        recv_aux = pld.window(recv_aux_buf, [N_LOCAL * RECV_MAX, AUX_PAD], dtype=pl.FP32)
-        recv_route = pld.window(recv_route_buf, [N_LOCAL * RECV_MAX, IDX_PAD], dtype=pl.INT32)
-        arrived = pld.window(arrived_buf, [N_RANKS, 1], dtype=pl.INT32)
-        data_arrived = pld.window(data_arrived_buf, [N_RANKS, 1], dtype=pl.INT32)
-        routed_y_buf = pld.window(routed_y_buf_buf, [N_ROUTES, D], dtype=pl.BF16)
-        combine_arrived = pld.window(combine_arrived_buf, [N_RANKS, 1], dtype=pl.INT32)
-        mtp_decode_layer(
+    rank_loop(
+        lambda r: mtp_decode_layer(
             hidden_states[r],
             prev_pre_hc_hidden[r],
             position_ids[r],
@@ -313,18 +306,19 @@ def l3_mtp_decode_layer(
             mtp_norm_w[r],
             hidden_out[r],
             next_pre_hc_hidden[r],
-            recv_meta,
-            recv_x,
-            recv_aux,
-            recv_route,
-            arrived,
-            data_arrived,
-            routed_y_buf,
-            combine_arrived,
-            r,
-            num_tokens,
+            pld.window(recv_meta_buf, [N_RANKS, N_LOCAL], dtype=pl.INT32),
+            pld.window(recv_x_buf, [N_LOCAL * RECV_MAX, D], dtype=pl.INT8),
+            pld.window(recv_aux_buf, [N_LOCAL * RECV_MAX, AUX_PAD], dtype=pl.FP32),
+            pld.window(recv_route_buf, [N_LOCAL * RECV_MAX, IDX_PAD], dtype=pl.INT32),
+            pld.window(arrived_buf, [N_RANKS, 1], dtype=pl.INT32),
+            pld.window(data_arrived_buf, [N_RANKS, 1], dtype=pl.INT32),
+            pld.window(routed_y_buf_buf, [N_ROUTES, D], dtype=pl.BF16),
+            pld.window(combine_arrived_buf, [N_RANKS, 1], dtype=pl.INT32),
+            r, num_tokens,
             device=r,
         )
+    )
+
 
 
 def _ranked_init(single_spec, *, replicated=False):

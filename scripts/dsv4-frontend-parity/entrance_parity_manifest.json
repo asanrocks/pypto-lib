@@ -233,14 +233,6 @@
  },
  {
   "case": 0,
-  "detail": "combine_wait: Structural equality assertion failed at: params[0]; dispatch_meta: Structural equality assertion failed at: params; dispatch_push: Structural equality assertion failed at: params; dispatch_push_spmd: Structural equality assertion failed at: params",
-  "module": "decode_mtp",
-  "pinned": "2026-09-08T17:31:10",
-  "tier": "eager",
-  "verdict": "DIFFER"
- },
- {
-  "case": 0,
   "detail": "12 functions",
   "module": "hc_pre",
   "pinned": "2026-09-08T17:39:37",
@@ -300,6 +292,14 @@
   "detail": "function-set mismatch: tracing-only=['route_sort', 'route_sort_spmd'] ast-only=[]",
   "module": "moe",
   "pinned": "2026-09-09T20:51:08",
+  "tier": "eager",
+  "verdict": "DIFFER"
+ },
+ {
+  "case": 0,
+  "detail": "combine_wait: Structural equality assertion failed at: params[0]; dispatch_meta: Structural equality assertion failed at: params; dispatch_push: Structural equality assertion failed at: params; dispatch_push_spmd: Structural equality assertion failed at: params",
+  "module": "decode_mtp",
+  "pinned": "2026-09-09T20:55:01",
   "tier": "eager",
   "verdict": "DIFFER"
  }
