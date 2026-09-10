@@ -121,15 +121,21 @@ SIDES = (("baseline", BASELINE_DIR), ("candidate", CANDIDATE_DIR))
 ENTRANCE_MODULES = ("decode_fwd", "prefill_fwd", "decode_mtp", "prefill_mtp", "lm_head")
 
 
-class _AliasLetFolder(IRMutator):
-    """Fold Var->Var copy lets (alias lets).
+class _Tier2Folder(IRMutator):
+    """The tier-2 folds the cleanup prefix lacks (both symmetric, sound):
 
-    The one rewrite the cleanup prefix lacks: an expansion's returned value
-    binds at the call site through a bare copy let (``x = y``), which survives
-    InlineFunctions/SSA/Simplify. Copy folding is a pass concern by the
-    language contract; this is its minimal tier-2 form: a single-def assign
-    whose value is a bare Var is dropped and its uses substituted. Symmetric
-    on both sides; never fires on multi-def (mutable) names or params.
+    1. ``tensor.dim(var, axis)`` folds to the operand's declared extent —
+       the same fold the tracing frontend's bind hook performs on bound
+       facades (a runtime dim read must return the static extent; symbol or
+       ConstInt). Inline-callee sub-kernel traces keep the dim call, the
+       expansion's bind hook folds it — tier 2 normalizes both spellings.
+    2. Var->Var copy lets (alias lets) fold away: a single-def assign whose
+       value is a bare Var is dropped and its uses substituted. An
+       expansion's returned value binds at the call site through one such
+       copy, and SSA re-materializes loop-exit versions as more. Copy
+       folding is a pass concern by the language contract; this is its
+       minimal tier-2 form. Never fires on multi-def (mutable) names or
+       params.
     """
 
     def __init__(self) -> None:
@@ -138,6 +144,27 @@ class _AliasLetFolder(IRMutator):
 
         self._ir = ir
         self._subst: dict[int, Any] = {}
+
+    def visit_call(self, op: Any) -> Any:
+        op = super().visit_call(op)
+        ir = self._ir
+        if op.op.name != "tensor.dim" or len(op.args) != 2:
+            return op
+        base, axis = op.args[0], op.args[1]
+        if not isinstance(base, ir.Var) or not isinstance(axis, ir.ConstInt):
+            return op
+        t = base.type
+        if not isinstance(t, ir.TensorType):
+            return op
+        a = axis.value
+        if a < 0:
+            a += len(t.shape)
+        if not 0 <= a < len(t.shape):
+            return op
+        ext = t.shape[a]
+        if isinstance(ext, (ir.Var, ir.ConstInt)):
+            return ext  # the declared extent: symbol or compile-time constant
+        return op
 
     def collect(self, fn: Any) -> None:
         ir = self._ir
@@ -188,13 +215,18 @@ class _AliasLetFolder(IRMutator):
 
 
 def _fold_alias_lets(prog: Any) -> Any:
-    folder = _AliasLetFolder()
+    # pass 1: fold dim reads — inline-callee traces keep ``x = tensor.dim(t, a)``
+    # as statements; folding to the declared extent turns them into alias lets
+    folder = _Tier2Folder()
+    prog = folder.visit_program(prog)
+    # pass 2: collect and fold the alias lets (including the ones pass 1 made)
+    folder2 = _Tier2Folder()
     for fn in CEP._fn_map(prog).values():
-        folder.collect(fn)
-    if folder._subst:
+        folder2.collect(fn)
+    if folder2._subst:
         # visit_program rebuilds functions with mutated bodies (the Python
         # Function binding cannot assign .body directly)
-        return folder.visit_program(prog)
+        return folder2.visit_program(prog)
     return prog
 
 

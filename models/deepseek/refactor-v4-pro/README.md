@@ -16,8 +16,11 @@ v4-pro (AST, frozen) <--semantics--> tracing-v4-pro <--canonical IR--> refactor-
   and the device CI's `run_jit` call) are compared, two-tier — strict
   pre-pass structural equality, then (on DIFFER only) a cleanup prefix
   (InlineFunctions + ConvertToSSA + Simplify + NormalizeStmtStructure +
-  FlattenCallExpr, plus Var→Var alias-let folding before and after — see
-  the recipe note below) and re-compare, converging to `EQUAL_CANONICAL`.
+  FlattenCallExpr, plus two tier-2 folds before and after the pipeline —
+  `tensor.dim` reads fold to the operand's declared extent (symbol or
+  ConstInt; the same fold the tracing bind hook performs), and Var→Var
+  alias lets fold away — see the recipe note below) and re-compare,
+  converging to `EQUAL_CANONICAL`.
   Both verdicts are equally green — the tier is diagnostic, not severity:
   boundary refactors are *expected* to land `EQUAL_CANONICAL` (internal
   boundaries are soft by design). Every other module's `__main__` builds
@@ -276,6 +279,17 @@ Recipe knowledge banked en route (recorded above): the scratch-typing rule
 (const-typed scratch next to a staged-typed rebind splits the in-place chain
 and derives an Unroll carry), and the pad-knob pattern (host facts for
 zero-fill extents in tiled scopes).
+
+**`compressor_ratio128` flip (parked 2026-09-10, verifier knowledge kept).**
+The mechanical flip (packs + knobs, the ratio4 recipe) converges to the
+last statement: with the tier-2 dim-read fold (below) the statement
+structure matches exactly, but the auto-mapper cannot pair the
+symbol-derived dataflow chains — each corpus module creates its own
+`pl.dynamic` extent-symbol objects (`B_DYN`, ...), and lets like
+`t_matmul = max(bs, 16)` over those symbols do not map across corpora
+("Variable mapping inconsistent"). Landing needs either symbol-name-based
+mapping in the comparer or a per-module instrument that unifies the symbol
+objects. The verifier keeps the fold (sound, symmetric, no regressions).
 
 
 **`mtp_projection` (parked 2026-09-10; landed same day).** The first
