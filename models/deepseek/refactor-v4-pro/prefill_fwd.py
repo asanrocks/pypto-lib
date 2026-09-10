@@ -321,6 +321,100 @@ hca_kind = layer_view(
 )
 
 
+# ---- the layer-step vocabulary --------------------------------------------
+
+
+@dataclasses.dataclass(frozen=True)
+class StepCtx:
+    """The cross-step operand groups every layer step consumes (built once).
+
+    Values only — the per-step views are built by the driver and passed
+    alongside; expansions cannot nest, so the step bodies take their views
+    (and their jit-inline callees) pre-built.
+    """
+
+    freqs_cos: pl.Tensor[[MAX_SEQ_LEN, ROPE_HEAD_DIM], pl.BF16]
+    freqs_sin: pl.Tensor[[MAX_SEQ_LEN, ROPE_HEAD_DIM], pl.BF16]
+    ori_block_table: pl.Tensor[[SPARSE_ORI_MAX_BLOCKS], pl.INT32]
+    ori_slot_mapping: pl.Tensor[[T], pl.INT64]
+    position_ids: pl.Tensor[[T], pl.INT32]
+    csa_cmp_slot_mapping: pl.Tensor[[T], pl.INT64]
+    csa_idx_slot_mapping: pl.Tensor[[T], pl.INT64]
+    csa_state_slot_mapping: pl.Tensor[[T], pl.INT64]
+    csa_inner_state_slot_mapping: pl.Tensor[[T], pl.INT64]
+    hca_cmp_slot_mapping: pl.Tensor[[T], pl.INT64]
+    hca_state_slot_mapping: pl.Tensor[[T], pl.INT64]
+    csa_state_table: pl.Tensor[[CSA_STATE_MAX_BLOCKS], pl.INT32]
+    csa_inner_state_table: pl.Tensor[[INNER_STATE_MAX_BLOCKS], pl.INT32]
+    hca_state_table: pl.Tensor[[HCA_STATE_MAX_BLOCKS], pl.INT32]
+    cmp_block_table: pl.Tensor[[SPARSE_CMP_MAX_BLOCKS], pl.INT32]
+    idx_block_table: pl.Tensor[[IDX_CACHE_MAX_BLOCKS], pl.INT32]
+    moe_windows: MoeWindows
+    input_ids: pl.Tensor[[T], pl.INT64]
+    nt: pl.Scalar[pl.INT32]
+    my_rank: pl.Scalar[pl.INT32]
+
+
+@pl.expand
+def swa_step(attention, moe_fn, ctx, h, kv, o, m, x_in, x_attn, x_hidden, layer_id, epoch):
+    """One SWA (ratio-0) layer: attention, then MoE, each in its own scope."""
+    with pl.scope():
+        attention(
+            x_in, *h.hc, *h.qkv, ctx.freqs_cos, ctx.freqs_sin,
+            kv, ctx.ori_block_table, ctx.ori_slot_mapping, ctx.position_ids,
+            o.attn_sink, *o.o,
+            x_attn, ctx.nt,
+        )
+    with pl.scope():
+        moe_fn(
+            x_attn, *m.hc, *m.router, ctx.input_ids, *m.routed, *m.shared, x_hidden, *ctx.moe_windows,
+            layer_id, ctx.nt, ctx.my_rank, epoch,
+        )
+
+
+@pl.expand
+def csa_step(attention, moe_fn, ctx, h, kv, o, c, cmp_kv, idx_kv_cache, idx_kv_scale, m, x_in, x_attn, x_hidden, layer_id, epoch):
+    """One CSA (ratio-4) layer: attention, then MoE, each in its own scope."""
+    with pl.scope():
+        attention(
+            x_in, *h.hc, *h.qkv, ctx.freqs_cos, ctx.freqs_sin,
+            *c.main_w, *CmpState(c.main_state, ctx.csa_state_table),
+            c.hadamard, c.idx_wq_b, c.idx_wq_b_scale, c.weights_proj,
+            *c.inner_w, *CmpState(c.inner_state, ctx.csa_inner_state_table),
+            kv, ctx.ori_block_table, ctx.ori_slot_mapping,
+            cmp_kv, ctx.cmp_block_table, *IdxKv(idx_kv_cache, idx_kv_scale, ctx.idx_block_table),
+            ctx.position_ids, ctx.csa_cmp_slot_mapping, ctx.csa_idx_slot_mapping,
+            ctx.csa_state_slot_mapping, ctx.csa_inner_state_slot_mapping,
+            o.attn_sink, *o.o,
+            x_attn, ctx.nt,
+        )
+    with pl.scope():
+        moe_fn(
+            x_attn, *m.hc, *m.router, ctx.input_ids, *m.routed, *m.shared, x_hidden, *ctx.moe_windows,
+            layer_id, ctx.nt, ctx.my_rank, epoch,
+        )
+
+
+@pl.expand
+def hca_step(attention, moe_fn, ctx, h, kv, o, c, cmp_kv, m, x_in, x_attn, x_hidden, layer_id, epoch):
+    """One HCA (ratio-128) layer: attention, then MoE, each in its own scope."""
+    with pl.scope():
+        attention(
+            x_in, *h.hc, *h.qkv, ctx.freqs_cos, ctx.freqs_sin,
+            *c.main_w, *CmpState(c.main_state, ctx.hca_state_table),
+            kv, ctx.ori_slot_mapping, ctx.ori_block_table,
+            cmp_kv, ctx.cmp_block_table,
+            ctx.position_ids, ctx.hca_cmp_slot_mapping, ctx.hca_state_slot_mapping,
+            o.attn_sink, *o.o,
+            x_attn, ctx.nt,
+        )
+    with pl.scope():
+        moe_fn(
+            x_attn, *m.hc, *m.router, ctx.input_ids, *m.routed, *m.shared, x_hidden, *ctx.moe_windows,
+            layer_id, ctx.nt, ctx.my_rank, epoch,
+        )
+
+
 @pl.jit(auto_scope=False)
 def prefill_fwd(
     x_hc: pl.Tensor[[T, HC_MULT, D], pl.FP32],
@@ -434,6 +528,14 @@ def prefill_fwd(
     hca_stacks = HcaStacks(hca_cmp_wkv, hca_cmp_wgate, hca_cmp_ape, hca_cmp_norm_w, hca_compress_state)
     moe_windows = MoeWindows(recv_meta, recv_x, recv_aux, recv_route, arrived, data_arrived,
                              routed_y_buf, combine_arrived)
+    ctx = StepCtx(
+        freqs_cos, freqs_sin, ori_block_table, ori_slot_mapping, position_ids,
+        csa_cmp_slot_mapping, csa_idx_slot_mapping, csa_state_slot_mapping, csa_inner_state_slot_mapping,
+        hca_cmp_slot_mapping, hca_state_slot_mapping,
+        csa_compress_state_block_table, csa_inner_compress_state_block_table,
+        hca_compress_state_block_table, cmp_block_table, idx_block_table,
+        moe_windows, input_ids, nt, my_rank,
+    )
 
     # Layers 0/1 (SWA, ratio-0) unrolled: const layer ids keep the stack
     # offsets const-folded, unlike the loop's staged layer indices below.
@@ -442,35 +544,15 @@ def prefill_fwd(
     o0 = attn_out(attn_stacks, 0)
     m0 = layer_moe(moe_stacks, 0)
     x_attn0: pl.Tensor[[T, HC_MULT, D], pl.FP32] = pl.create_tensor([T, HC_MULT, D], dtype=pl.FP32)
-    with pl.scope():
-        prefill_attention_swa(
-            x_hc, *h0.hc, *h0.qkv, freqs_cos, freqs_sin,
-            kv_cache_l0, ori_block_table, ori_slot_mapping, position_ids,
-            o0.attn_sink, *o0.o,
-            x_attn0, nt,
-        )
-    with pl.scope():
-        moe(
-            x_attn0, *m0.hc, *m0.router, input_ids, *m0.routed, *m0.shared, hidden, *moe_windows,
-            pl.cast(0, pl.INT32), nt, my_rank, pl.cast(1, pl.INT32),
-        )
+    swa_step(prefill_attention_swa, moe, ctx, h0, kv_cache_l0, o0, m0,
+             x_hc, x_attn0, hidden, pl.cast(0, pl.INT32), pl.cast(1, pl.INT32))
     h1 = attn_head(attn_stacks, 1)
     kv_cache_l1: pl.Tensor[[CSA_ORI_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], pl.BF16] = pl.slice(kv_cache, [CSA_ORI_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], [1 * CSA_ORI_BLOCK_NUM, 0, 0, 0])
     o1 = attn_out(attn_stacks, 1)
     m1 = layer_moe(moe_stacks, 1)
     x_attn1: pl.Tensor[[T, HC_MULT, D], pl.FP32] = pl.create_tensor([T, HC_MULT, D], dtype=pl.FP32)
-    with pl.scope():
-        prefill_attention_swa(
-            hidden, *h1.hc, *h1.qkv, freqs_cos, freqs_sin,
-            kv_cache_l1, ori_block_table, ori_slot_mapping, position_ids,
-            o1.attn_sink, *o1.o,
-            x_attn1, nt,
-        )
-    with pl.scope():
-        moe(
-            x_attn1, *m1.hc, *m1.router, input_ids, *m1.routed, *m1.shared, hidden, *moe_windows,
-            pl.cast(1, pl.INT32), nt, my_rank, pl.cast(2, pl.INT32),
-        )
+    swa_step(prefill_attention_swa, moe, ctx, h1, kv_cache_l1, o1, m1,
+             hidden, x_attn1, hidden, pl.cast(1, pl.INT32), pl.cast(2, pl.INT32))
     # Layers 2..41: per iteration one CSA layer (even FWD id) then one HCA layer
     # (odd FWD id); the kind-specific compressor/indexer stacks are per-kind-layer.
     for loop_i in pl.range(HCA_NUM_LAYERS):
@@ -488,24 +570,9 @@ def prefill_fwd(
         m_csa = layer_moe(moe_stacks, csa_layer)
         x_attn_csa: pl.Tensor[[T, HC_MULT, D], pl.FP32] = pl.create_tensor([T, HC_MULT, D], dtype=pl.FP32)
         hidden_mid: pl.Tensor[[T, HC_MULT, D], pl.FP32] = pl.create_tensor([T, HC_MULT, D], dtype=pl.FP32)
-        with pl.scope():
-            prefill_attention_csa(
-                hidden, *h_csa.hc, *h_csa.qkv, freqs_cos, freqs_sin,
-                *c_csa.main_w, *CmpState(c_csa.main_state, csa_compress_state_block_table),
-                c_csa.hadamard, c_csa.idx_wq_b, c_csa.idx_wq_b_scale, c_csa.weights_proj,
-                *c_csa.inner_w, *CmpState(c_csa.inner_state, csa_inner_compress_state_block_table),
-                kv_cache_csa, ori_block_table, ori_slot_mapping,
-                cmp_kv_csa, cmp_block_table, *IdxKv(idx_kv_cache_csa, idx_kv_scale_csa, idx_block_table),
-                position_ids, csa_cmp_slot_mapping, csa_idx_slot_mapping,
-                csa_state_slot_mapping, csa_inner_state_slot_mapping,
-                o_csa.attn_sink, *o_csa.o,
-                x_attn_csa, nt,
-            )
-        with pl.scope():
-            moe(
-                x_attn_csa, *m_csa.hc, *m_csa.router, input_ids, *m_csa.routed, *m_csa.shared,
-                hidden_mid, *moe_windows, csa_layer, nt, my_rank, csa_moe_epoch,
-            )
+        csa_step(prefill_attention_csa, moe, ctx, h_csa, kv_cache_csa, o_csa, c_csa, cmp_kv_csa,
+                 idx_kv_cache_csa, idx_kv_scale_csa, m_csa,
+                 hidden, x_attn_csa, hidden_mid, csa_layer, csa_moe_epoch)
         h_hca = attn_head(attn_stacks, hca_layer)
         c_hca = hca_kind(hca_stacks, loop_i)
         kv_cache_hca: pl.Tensor[[CSA_ORI_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], pl.BF16] = pl.slice(kv_cache, [CSA_ORI_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], [hca_layer * CSA_ORI_BLOCK_NUM, 0, 0, 0])
@@ -513,21 +580,8 @@ def prefill_fwd(
         o_hca = attn_out(attn_stacks, hca_layer)
         m_hca = layer_moe(moe_stacks, hca_layer)
         x_attn_hca: pl.Tensor[[T, HC_MULT, D], pl.FP32] = pl.create_tensor([T, HC_MULT, D], dtype=pl.FP32)
-        with pl.scope():
-            prefill_attention_hca(
-                hidden_mid, *h_hca.hc, *h_hca.qkv, freqs_cos, freqs_sin,
-                *c_hca.main_w, *CmpState(c_hca.main_state, hca_compress_state_block_table),
-                kv_cache_hca, ori_slot_mapping, ori_block_table,
-                cmp_kv_hca, cmp_block_table,
-                position_ids, hca_cmp_slot_mapping, hca_state_slot_mapping,
-                o_hca.attn_sink, *o_hca.o,
-                x_attn_hca, nt,
-            )
-        with pl.scope():
-            moe(
-                x_attn_hca, *m_hca.hc, *m_hca.router, input_ids, *m_hca.routed, *m_hca.shared,
-                hidden, *moe_windows, hca_layer, nt, my_rank, hca_moe_epoch,
-            )
+        hca_step(prefill_attention_hca, moe, ctx, h_hca, kv_cache_hca, o_hca, c_hca, cmp_kv_hca,
+                 m_hca, hidden_mid, x_attn_hca, hidden, hca_layer, hca_moe_epoch)
     # Layer 42 (last CSA layer). FWD index (42 = FWD_LAST_LAYER) for the
     # per-FWD-layer stacks; csa-stacked weights use the kind order (csa_order_last).
     csa_layer_last: pl.Scalar[pl.INT32] = pl.cast(FWD_LAST_LAYER, pl.INT32)
@@ -542,24 +596,9 @@ def prefill_fwd(
     o_last = attn_out(attn_stacks, csa_layer_last)
     m_last = layer_moe(moe_stacks, csa_layer_last)
     x_attn_last: pl.Tensor[[T, HC_MULT, D], pl.FP32] = pl.create_tensor([T, HC_MULT, D], dtype=pl.FP32)
-    with pl.scope():
-        prefill_attention_csa(
-            hidden, *h_last.hc, *h_last.qkv, freqs_cos, freqs_sin,
-            *c_last.main_w, *CmpState(c_last.main_state, csa_compress_state_block_table),
-            c_last.hadamard, c_last.idx_wq_b, c_last.idx_wq_b_scale, c_last.weights_proj,
-            *c_last.inner_w, *CmpState(c_last.inner_state, csa_inner_compress_state_block_table),
-            kv_cache_last, ori_block_table, ori_slot_mapping,
-            cmp_kv_last, cmp_block_table, *IdxKv(idx_kv_cache_last, idx_kv_scale_last, idx_block_table),
-            position_ids, csa_cmp_slot_mapping, csa_idx_slot_mapping,
-            csa_state_slot_mapping, csa_inner_state_slot_mapping,
-            o_last.attn_sink, *o_last.o,
-            x_attn_last, nt,
-        )
-    with pl.scope():
-        moe(
-            x_attn_last, *m_last.hc, *m_last.router, input_ids, *m_last.routed, *m_last.shared,
-            pre_hc_hidden_out, *moe_windows, csa_layer_last, nt, my_rank, last_moe_epoch,
-        )
+    csa_step(prefill_attention_csa, moe, ctx, h_last, kv_cache_last, o_last, c_last, cmp_kv_last,
+             idx_kv_cache_last, idx_kv_scale_last, m_last,
+             hidden, x_attn_last, pre_hc_hidden_out, csa_layer_last, last_moe_epoch)
     x_head: pl.Tensor[[T, D], pl.BF16] = pl.create_tensor([T, D], dtype=pl.BF16)
     with pl.scope():
         hc_head(pre_hc_hidden_out, hc_head_fn, hc_head_scale, hc_head_base, x_head)
