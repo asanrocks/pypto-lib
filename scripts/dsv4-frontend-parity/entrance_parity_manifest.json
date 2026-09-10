@@ -290,16 +290,16 @@
  {
   "case": 0,
   "detail": "combine_wait: Structural equality assertion failed at: params[0]; combine_wait_0: Structural equality assertion failed at: params[0]; combine_wait_1: Structural equality assertion failed at: params[0]; combine_wait_2: Structural equality assertion failed at: params[0]",
-  "module": "decode_fwd",
-  "pinned": "2026-09-09T21:21:28",
+  "module": "prefill_fwd",
+  "pinned": "2026-09-09T21:31:17",
   "tier": "eager",
   "verdict": "DIFFER"
  },
  {
   "case": 0,
   "detail": "combine_wait: Structural equality assertion failed at: params[0]; combine_wait_0: Structural equality assertion failed at: params[0]; combine_wait_1: Structural equality assertion failed at: params[0]; combine_wait_2: Structural equality assertion failed at: params[0]",
-  "module": "prefill_fwd",
-  "pinned": "2026-09-09T21:31:17",
+  "module": "decode_fwd",
+  "pinned": "2026-09-09T21:52:28",
   "tier": "eager",
   "verdict": "DIFFER"
  }
