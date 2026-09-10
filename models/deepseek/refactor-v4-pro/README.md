@@ -17,7 +17,10 @@ v4-pro (AST, frozen) <--semantics--> tracing-v4-pro <--canonical IR--> refactor-
   pre-pass structural equality, then (on DIFFER only) a cleanup prefix
   (InlineFunctions + ConvertToSSA + Simplify + NormalizeStmtStructure +
   FlattenCallExpr) and re-compare, converging to `EQUAL_CANONICAL`.
-  Every other module's `__main__` builds as inventory only. Consequences:
+  Both verdicts are equally green — the tier is diagnostic, not severity:
+  boundary refactors are *expected* to land `EQUAL_CANONICAL` (internal
+  boundaries are soft by design). Every other module's `__main__` builds
+  as inventory only. Consequences:
 
   - `pl.jit.inline` boundaries are **soft**: tier 2 inlines them into the
     entry on both sides and drops the dead standalones, so the corpus may

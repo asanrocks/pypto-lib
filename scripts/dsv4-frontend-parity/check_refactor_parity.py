@@ -29,7 +29,11 @@ programs. The sweep therefore:
   cleanup prefix (InlineFunctions + ConvertToSSA + Simplify +
   NormalizeStmtStructure + FlattenCallExpr -- the Default tensor prefix
   minus unroll/ctrl-flow) and re-compare, converging to EQUAL_CANONICAL.
-  Tier 2 is where internal boundaries are soft: the prefix inlines
+  Both verdicts are equally green -- the tier is diagnostic, not a
+  severity ranking: EQUAL says the pre-pass programs already match,
+  EQUAL_CANONICAL says they match through the canonical form (internal
+  boundaries and binding shape are soft by design, so boundary refactors
+  are *expected* to land EQUAL_CANONICAL). The prefix inlines
   ``FunctionType::Inline`` callees into the entry on both sides and drops
   the dead standalones, so the corpus is free to merge, split, or drop
   them as long as the inlined entry converges;
@@ -486,7 +490,7 @@ def run_sweep(modules: list[str], compare_all: bool = False) -> int:
                     if canon["verdict"] == "EQUAL":
                         res = {
                             "verdict": "EQUAL_CANONICAL",
-                            "detail": f"tier-1 differ normalized: {res['detail']}",
+                            "detail": f"canonical form equal: {res['detail']}",
                         }
                     else:
                         res = {
@@ -508,8 +512,10 @@ def run_sweep(modules: list[str], compare_all: bool = False) -> int:
         if gap:
             ok = False
             print(f"UNCOVERED (no entrance exercises these kernels): {', '.join(sorted(gap))}")
+    green = summary.get("EQUAL", 0) + summary.get("EQUAL_CANONICAL", 0)
     print(
-        f"TOTAL: {sum(summary.values())} cases: " + ", ".join(f"{k}={v}" for k, v in sorted(summary.items()))
+        f"TOTAL: {sum(summary.values())} cases: green={green} "
+        + "(" + ", ".join(f"{k}={v}" for k, v in sorted(summary.items())) + ")"
     )
     return 0 if ok else 1
 
