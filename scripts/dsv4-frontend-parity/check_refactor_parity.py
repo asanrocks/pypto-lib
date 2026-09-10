@@ -106,6 +106,7 @@ SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))  # reuse the entrance checker's machinery
 
 import check_entrance_parity as CEP  # noqa: E402
+from pypto.pypto_core.ir import IRMutator  # noqa: E402
 
 LIB_ROOT = SCRIPT_DIR.parents[1]
 BASELINE_DIR = LIB_ROOT / "models" / "deepseek" / "tracing-v4-pro"
@@ -120,6 +121,83 @@ SIDES = (("baseline", BASELINE_DIR), ("candidate", CANDIDATE_DIR))
 ENTRANCE_MODULES = ("decode_fwd", "prefill_fwd", "decode_mtp", "prefill_mtp", "lm_head")
 
 
+class _AliasLetFolder(IRMutator):
+    """Fold Var->Var copy lets (alias lets).
+
+    The one rewrite the cleanup prefix lacks: an expansion's returned value
+    binds at the call site through a bare copy let (``x = y``), which survives
+    InlineFunctions/SSA/Simplify. Copy folding is a pass concern by the
+    language contract; this is its minimal tier-2 form: a single-def assign
+    whose value is a bare Var is dropped and its uses substituted. Symmetric
+    on both sides; never fires on multi-def (mutable) names or params.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        from pypto.pypto_core import ir
+
+        self._ir = ir
+        self._subst: dict[int, Any] = {}
+
+    def collect(self, fn: Any) -> None:
+        ir = self._ir
+        defs: dict[int, int] = {}
+        copies: dict[int, Any] = {}
+
+        def walk(stmt: Any) -> None:
+            if isinstance(stmt, ir.AssignStmt):
+                defs[stmt.var.unique_id] = defs.get(stmt.var.unique_id, 0) + 1
+                if isinstance(stmt.value, ir.Var):
+                    copies[stmt.var.unique_id] = (stmt.var, stmt.value)
+            for attr in ("body", "then_body", "else_body"):
+                child = getattr(stmt, attr, None)
+                if isinstance(child, ir.Stmt):
+                    walk(child)
+            if isinstance(stmt, ir.SeqStmts):
+                for child in stmt.stmts:
+                    walk(child)
+
+        walk(fn.body)
+        param_ids = {p.unique_id for p in fn.params}
+        changed = True
+        # resolve copy chains (x = y, y = z) to their final target
+        targets = {
+            uid: target
+            for uid, (var, target) in copies.items()
+            if defs[uid] == 1 and uid not in param_ids and uid != target.unique_id
+        }
+        while changed:
+            changed = False
+            for uid, target in list(targets.items()):
+                t = targets.get(target.unique_id)
+                if t is not None and t.unique_id != uid:
+                    targets[uid] = t
+                    changed = True
+        for uid, target in targets.items():
+            self._subst[uid] = target
+
+    def visit_var(self, op: Any) -> Any:
+        return self._subst.get(op.unique_id, op)
+
+    def visit_assign_stmt(self, op: Any) -> Any:
+        from pypto.pypto_core import ir
+
+        if op.var.unique_id in self._subst and isinstance(op.value, ir.Var):
+            return ir.SeqStmts([], op.span)
+        return super().visit_assign_stmt(op)
+
+
+def _fold_alias_lets(prog: Any) -> Any:
+    folder = _AliasLetFolder()
+    for fn in CEP._fn_map(prog).values():
+        folder.collect(fn)
+    if folder._subst:
+        # visit_program rebuilds functions with mutated bodies (the Python
+        # Function binding cannot assign .body directly)
+        return folder.visit_program(prog)
+    return prog
+
+
 def _canon(prog: Any) -> Any:
     """Run the cleanup prefix on *prog*: the Default pipeline's tensor prefix
     minus unroll_loops/ctrl_flow_transform (loop and branch structure stay
@@ -128,6 +206,7 @@ def _canon(prog: Any) -> Any:
     carry per-run state, and this path is rare (tier-2 only)."""
     from pypto.pypto_core import passes as pl_passes
 
+    _fold_alias_lets(prog)
     pipeline = pl_passes.PassPipeline()
     for factory in (
         pl_passes.inline_functions,
@@ -137,7 +216,9 @@ def _canon(prog: Any) -> Any:
         pl_passes.flatten_call_expr,
     ):
         pipeline.add_pass(factory())
-    return pipeline.run(prog)
+    prog = pipeline.run(prog)
+    # SSA re-materializes loop-exit version copies (x_ssa = x_rv); fold those too
+    return _fold_alias_lets(prog)
 
 
 def _stub_value_randomization() -> None:

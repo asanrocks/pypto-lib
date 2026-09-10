@@ -10,10 +10,16 @@
 
 Uses overlapping state layout with 8 slots.
 Front slots 0-3 at columns [0:HEAD_DIM], back slots 4-7 at columns [HEAD_DIM:OUT_DIM].
-Tree reduction for softmax+pool. State shift after compression."""
+Tree reduction for softmax+pool. State shift after compression.
+
+The kernel itself is a self-contained expansion block: geometry and tiling
+policy live inside it as contract knobs — the module constants below feed
+only the knobs' defaults and the test wrapper's fixture shapes."""
 
 
 import pypto.language as pl
+
+from packs import CmpState, CmpWeights
 
 from config import (
     FLASH as M,
@@ -53,65 +59,94 @@ COMPRESS_STATE_DIM = 2 * OUT_DIM
 CMP_MAX_BLOCKS = KV_CMP_MAX_BLOCKS
 CMP_BLOCK_NUM = DECODE_CMP_BLOCK_NUM
 
-# tiling
+# tiling kept module-level where the fixture/golden surface states it
 ROPE_TILE = 32
-K_TILE = 512
-OUT_TILE = 64
-B_TILE = 8
-MM_B_TILE = 16
-BS_PAD = ((B * S + MM_B_TILE - 1) // MM_B_TILE) * MM_B_TILE
-HEAD_TILE = 64
-HEAD_DIM_TILE = 128
-RMS_PAD_TILE = 16  # pad B rows up to one 16-row block (min M for FP32 vec ops)
-RMS_PAD_ROWS = RMS_PAD_TILE  # single block; requires B <= RMS_PAD_TILE
-assert B <= RMS_PAD_TILE
 
 
-@pl.jit.inline
+@pl.expand
 def compressor_ratio4(
-    x: pl.Tensor[[B, S, D], pl.BF16],
-    kv: pl.Tensor[[B, S, HEAD_DIM], pl.FP32],
-    compress_state: pl.Tensor[[COMPRESS_STATE_BLOCK_NUM, COMPRESS_STATE_BLOCK_SIZE, COMPRESS_STATE_DIM], pl.FP32],
-    compress_state_block_table: pl.Tensor[[B, COMPRESS_STATE_MAX_BLOCKS], pl.INT32],
-    wkv: pl.Tensor[[OUT_DIM, D], pl.BF16],
-    wgate: pl.Tensor[[OUT_DIM, D], pl.BF16],
-    ape: pl.Tensor[[COMPRESS_RATIO, OUT_DIM], pl.FP32],
-    norm_w: pl.Tensor[[HEAD_DIM], pl.BF16],
-    cos: pl.Tensor[[B, ROPE_HEAD_DIM // 2], pl.FP32],
-    sin: pl.Tensor[[B, ROPE_HEAD_DIM // 2], pl.FP32],
-    cmp_kv_cache: pl.Tensor[[CMP_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], pl.BF16],
-    position_ids: pl.Tensor[[B, S], pl.INT32],
-    cmp_slot_mapping: pl.Tensor[[B, S], pl.INT64],
-    state_slot_mapping: pl.Tensor[[B, S], pl.INT64],
-    late_dep: pl.Scalar[pl.TASK_ID],
+    x,
+    kv,
+    cs,
+    weights,
+    cos,
+    sin,
+    cmp_kv_cache,
+    position_ids,
+    cmp_slot_mapping,
+    state_slot_mapping,
+    late_dep,
+    b=B,
+    s=S,
+    d=D,
+    head_dim=HEAD_DIM,
+    rope_head_dim=ROPE_HEAD_DIM,
+    eps=EPS,
+    fp32_neg_inf=FP32_NEG_INF,
+    state_block_size=COMPRESS_STATE_BLOCK_SIZE,
+    state_block_num=COMPRESS_STATE_BLOCK_NUM,
+    state_max_blocks=COMPRESS_STATE_MAX_BLOCKS,
+    cmp_block_num=CMP_BLOCK_NUM,
+    block_size=BLOCK_SIZE,
 ):
-    x_flat = pl.reshape(x, [B * S, D])
-    cmp4_kv_proj_pad = pl.create_tensor([BS_PAD, OUT_DIM], dtype=pl.FP32)
-    cmp4_score_proj_pad = pl.create_tensor([BS_PAD, OUT_DIM], dtype=pl.FP32)
-    compress_state_flat = pl.reshape(compress_state, [COMPRESS_STATE_BLOCK_NUM * COMPRESS_STATE_BLOCK_SIZE, COMPRESS_STATE_DIM])
-    kv_flat = pl.reshape(kv, [B * S, HEAD_DIM])
-    cmp_kv_cache_flat = pl.reshape(cmp_kv_cache, [CMP_BLOCK_NUM * BLOCK_SIZE, HEAD_DIM])
+    """The ratio-4 overlapping KV compressor, as an expansion entrance (the
+    body emits at each call site; the flat jit-inline ABI is gone — ``cs``
+    (``CmpState``) and ``weights`` (``CmpWeights``) are value groups).
+
+    Contract: ``x`` is ``[b, s, d]`` BF16, ``kv`` is the ``[b, s, head_dim]``
+    FP32 output buffer (raw projected KV, written whole), ``cs.state`` is the
+    ``[state_block_num, state_block_size, 2 * out_dim]`` FP32 pool addressed
+    by ``cs.block_table`` (``[b, state_max_blocks]`` INT32), ``weights`` is
+    the ``CmpWeights`` group (``[out_dim, d]`` projections, ``[4, out_dim]``
+    APE rows, ``[head_dim]`` norm), ``cos``/``sin`` are ``[b, rope_head_dim //
+    2]`` FP32, ``cmp_kv_cache`` is the ``[cmp_block_num, block_size, 1,
+    head_dim]`` BF16 pool, the mappings are ``[b, s]``, and ``late_dep`` is
+    the caller's barrier. Staged contract: ``b <= 16`` (one RMS block) and
+    ``b * s <= 16`` (one GEMM M tile); ``compress_ratio == 4`` with overlap.
+    """
+    # derived geometry (ratio-4 overlapping compressor)
+    out_dim = 2 * head_dim
+    state_dim = 2 * out_dim
+    nope_dim = head_dim - rope_head_dim
+    head_dim_inv = 1.0 / head_dim
+    compress_ratio = 4
+    # tiling policy (the block's own scheduling decision)
+    out_tile = 64
+    mm_b_tile = 16
+    k_tile = 512
+    head_tile = 64
+    rms_pad_tile = 16  # pad b rows up to one 16-row block (min M for FP32 vec ops)
+    rms_pad_rows = rms_pad_tile  # single block; requires b <= rms_pad_tile
+    assert b <= rms_pad_tile
+    bs_pad = ((b * s + mm_b_tile - 1) // mm_b_tile) * mm_b_tile
+
+    x_flat = pl.reshape(x, [b * s, d])
+    cmp4_kv_proj_pad = pl.create_tensor([bs_pad, out_dim], dtype=pl.FP32)
+    cmp4_score_proj_pad = pl.create_tensor([bs_pad, out_dim], dtype=pl.FP32)
+    compress_state_flat = pl.reshape(cs.state, [state_block_num * state_block_size, state_dim])
+    kv_flat = pl.reshape(kv, [b * s, head_dim])
+    cmp_kv_cache_flat = pl.reshape(cmp_kv_cache, [cmp_block_num * block_size, head_dim])
 
     # Deferred behind the caller's rms_norm dummy barrier: qkv's qr_proj_matmul is the
     # critical path and must win the cores when rms_norm retires.
     with pl.spmd(
-        BS_PAD * OUT_DIM // (MM_B_TILE * OUT_TILE), name_hint="kv_score_proj", deps=[late_dep]
+        bs_pad * out_dim // (mm_b_tile * out_tile), name_hint="kv_score_proj", deps=[late_dep]
     ) as _kv_score_tid:
         idx = pl.tile.get_block_idx()
-        global_row0 = (idx // (OUT_DIM // OUT_TILE)) * MM_B_TILE
-        o0 = (idx % (OUT_DIM // OUT_TILE)) * OUT_TILE
-        kv_acc = pl.create_tensor([MM_B_TILE, OUT_TILE], dtype=pl.FP32)
-        score_acc = pl.create_tensor([MM_B_TILE, OUT_TILE], dtype=pl.FP32)
-        for kb in pl.pipeline(0, D // K_TILE, stage=2):
-            k0 = kb * K_TILE
-            x_rows = pl.min(MM_B_TILE, B * S - global_row0)
-            x_tile = pl.slice(x_flat, [MM_B_TILE, K_TILE], [global_row0, k0], valid_shape=[x_rows, K_TILE])
-            # Weights stored transposed [OUT_DIM, D] and consumed via b_trans=True so the
-            # GM->L1 load is a DN2ZN (each [OUT_TILE, K_TILE] row is K-contiguous = long
-            # bursts) instead of ND2NZ on [K_TILE, OUT_TILE] (K strided = many short
+        global_row0 = (idx // (out_dim // out_tile)) * mm_b_tile
+        o0 = (idx % (out_dim // out_tile)) * out_tile
+        kv_acc = pl.create_tensor([mm_b_tile, out_tile], dtype=pl.FP32)
+        score_acc = pl.create_tensor([mm_b_tile, out_tile], dtype=pl.FP32)
+        for kb in pl.pipeline(0, d // k_tile, stage=2):
+            k0 = kb * k_tile
+            x_rows = pl.min(mm_b_tile, b * s - global_row0)
+            x_tile = pl.slice(x_flat, [mm_b_tile, k_tile], [global_row0, k0], valid_shape=[x_rows, k_tile])
+            # Weights stored transposed [out_dim, d] and consumed via b_trans=True so the
+            # GM->L1 load is a DN2ZN (each [out_tile, k_tile] row is K-contiguous = long
+            # bursts) instead of ND2NZ on [k_tile, out_tile] (K strided = many short
             # bursts). Cuts the transaction-bound MTE2 cost ~14% busy / ~7% compressor wall.
-            wkv_tile = wkv[o0 : o0 + OUT_TILE, k0 : k0 + K_TILE]
-            wgate_tile = wgate[o0 : o0 + OUT_TILE, k0 : k0 + K_TILE]
+            wkv_tile = weights.wkv[o0 : o0 + out_tile, k0 : k0 + k_tile]
+            wgate_tile = weights.wgate[o0 : o0 + out_tile, k0 : k0 + k_tile]
             if k0 == 0:
                 kv_acc = pl.matmul(x_tile, wkv_tile, out_dtype=pl.FP32, b_trans=True)
                 score_acc = pl.matmul(x_tile, wgate_tile, out_dtype=pl.FP32, b_trans=True)
@@ -119,58 +154,58 @@ def compressor_ratio4(
                 kv_acc = pl.matmul_acc(kv_acc, x_tile, wkv_tile, b_trans=True)
                 score_acc = pl.matmul_acc(score_acc, x_tile, wgate_tile, b_trans=True)
 
-        cmp4_kv_proj_pad[global_row0 : global_row0 + MM_B_TILE, o0 : o0 + OUT_TILE] = kv_acc
-        cmp4_score_proj_pad[global_row0 : global_row0 + MM_B_TILE, o0 : o0 + OUT_TILE] = score_acc
+        cmp4_kv_proj_pad[global_row0 : global_row0 + mm_b_tile, o0 : o0 + out_tile] = kv_acc
+        cmp4_score_proj_pad[global_row0 : global_row0 + mm_b_tile, o0 : o0 + out_tile] = score_acc
 
-    # scatter_softmax_pool: per batch, scatter the padded proj rows into compress_state, then
+    # scatter_softmax_pool: per batch, scatter the padded proj rows into cs.state, then
     # online-softmax pool that batch's window into pooled_kv. One region -- each batch's pool
     # reads only its own just-scattered state (per-batch block table), so no cross-task barrier.
-    pooled_kv = pl.create_tensor([RMS_PAD_ROWS, HEAD_DIM], dtype=pl.FP32)
+    pooled_kv = pl.create_tensor([rms_pad_rows, head_dim], dtype=pl.FP32)
     with pl.at(level=pl.Level.CORE_GROUP, name_hint="scatter_softmax_pool"):
-        for c_idx in pl.range(B):
-            for s_sc in pl.pipeline(S, stage=2):
+        for c_idx in pl.range(b):
+            for s_sc in pl.pipeline(s, stage=2):
                 token_pos = pl.read(position_ids, [c_idx, s_sc])
                 state_row_i64 = pl.read(state_slot_mapping, [c_idx, s_sc])
-                proj_row = c_idx * S + s_sc
-                token_ape_row = pl.cast(token_pos % COMPRESS_RATIO, target_type=pl.INDEX)
+                proj_row = c_idx * s + s_sc
+                token_ape_row = pl.cast(token_pos % compress_ratio, target_type=pl.INDEX)
                 if state_row_i64 >= 0:
                     state_row = pl.cast(state_row_i64, pl.INDEX)
-                    kv_tile = cmp4_kv_proj_pad[proj_row : proj_row + 1, 0 : OUT_DIM]
-                    score_tile = cmp4_score_proj_pad[proj_row : proj_row + 1, 0 : OUT_DIM]
-                    ape_tile = ape[token_ape_row : token_ape_row + 1, 0 : OUT_DIM]
+                    kv_tile = cmp4_kv_proj_pad[proj_row : proj_row + 1, 0 : out_dim]
+                    score_tile = cmp4_score_proj_pad[proj_row : proj_row + 1, 0 : out_dim]
+                    ape_tile = weights.ape[token_ape_row : token_ape_row + 1, 0 : out_dim]
                     score_tile = pl.add(score_tile, ape_tile)
-                    compress_state_flat[state_row : state_row + 1, 0 : OUT_DIM] = kv_tile
-                    compress_state_flat[state_row : state_row + 1, OUT_DIM : 2 * OUT_DIM] = score_tile
+                    compress_state_flat[state_row : state_row + 1, 0 : out_dim] = kv_tile
+                    compress_state_flat[state_row : state_row + 1, out_dim : 2 * out_dim] = score_tile
 
             pad_idx = c_idx
             first_pos_b = pl.read(position_ids, [c_idx, 0])
-            pos_b = first_pos_b % COMPRESS_RATIO
-            pre_tokens_b = COMPRESS_RATIO - pos_b
+            pos_b = first_pos_b % compress_ratio
+            pre_tokens_b = compress_ratio - pos_b
             boundary_end_b = first_pos_b + pre_tokens_b - 1
-            cur_window_start_b = boundary_end_b - COMPRESS_RATIO + 1
-            prev_window_start_b = cur_window_start_b - COMPRESS_RATIO
+            cur_window_start_b = boundary_end_b - compress_ratio + 1
+            prev_window_start_b = cur_window_start_b - compress_ratio
 
-            if pos_b + S >= COMPRESS_RATIO:
-                last_abs = cur_window_start_b + COMPRESS_RATIO - 1
-                last_blk_off = last_abs // COMPRESS_STATE_BLOCK_SIZE
-                last_intra = last_abs % COMPRESS_STATE_BLOCK_SIZE
-                last_blk_id = pl.cast(pl.read(compress_state_block_table, [c_idx, last_blk_off]), pl.INDEX)
-                last_row = last_blk_id * COMPRESS_STATE_BLOCK_SIZE + last_intra
-                mi = compress_state_flat[last_row : last_row + 1, OUT_DIM + HEAD_DIM : COMPRESS_STATE_DIM]
+            if pos_b + s >= compress_ratio:
+                last_abs = cur_window_start_b + compress_ratio - 1
+                last_blk_off = last_abs // state_block_size
+                last_intra = last_abs % state_block_size
+                last_blk_id = pl.cast(pl.read(cs.block_table, [c_idx, last_blk_off]), pl.INDEX)
+                last_row = last_blk_id * state_block_size + last_intra
+                mi = compress_state_flat[last_row : last_row + 1, out_dim + head_dim : state_dim]
                 li = pl.exp(pl.sub(mi, mi))
-                oi = compress_state_flat[last_row : last_row + 1, HEAD_DIM : OUT_DIM]
+                oi = compress_state_flat[last_row : last_row + 1, head_dim : out_dim]
 
-                for s in pl.range(0, COMPRESS_RATIO):
-                    prev_abs = prev_window_start_b + s
-                    front_score = pl.full([1, HEAD_DIM], dtype=pl.FP32, value=FP32_NEG_INF)
-                    front_kv = pl.full([1, HEAD_DIM], dtype=pl.FP32, value=0.0)
-                    if first_pos_b >= COMPRESS_RATIO:
-                        prev_blk_off = prev_abs // COMPRESS_STATE_BLOCK_SIZE
-                        prev_intra = prev_abs % COMPRESS_STATE_BLOCK_SIZE
-                        prev_blk_id = pl.cast(pl.read(compress_state_block_table, [c_idx, prev_blk_off]), pl.INDEX)
-                        prev_row = prev_blk_id * COMPRESS_STATE_BLOCK_SIZE + prev_intra
-                        front_score = compress_state_flat[prev_row : prev_row + 1, OUT_DIM : OUT_DIM + HEAD_DIM]
-                        front_kv = compress_state_flat[prev_row : prev_row + 1, 0 : HEAD_DIM]
+                for slot in pl.range(0, compress_ratio):
+                    prev_abs = prev_window_start_b + slot
+                    front_score = pl.full([1, head_dim], dtype=pl.FP32, value=fp32_neg_inf)
+                    front_kv = pl.full([1, head_dim], dtype=pl.FP32, value=0.0)
+                    if first_pos_b >= compress_ratio:
+                        prev_blk_off = prev_abs // state_block_size
+                        prev_intra = prev_abs % state_block_size
+                        prev_blk_id = pl.cast(pl.read(cs.block_table, [c_idx, prev_blk_off]), pl.INDEX)
+                        prev_row = prev_blk_id * state_block_size + prev_intra
+                        front_score = compress_state_flat[prev_row : prev_row + 1, out_dim : out_dim + head_dim]
+                        front_kv = compress_state_flat[prev_row : prev_row + 1, 0 : head_dim]
                     mi_next_front = pl.maximum(mi, front_score)
                     alpha_front = pl.exp(pl.sub(mi, mi_next_front))
                     beta_front = pl.exp(pl.sub(front_score, mi_next_front))
@@ -178,14 +213,14 @@ def compressor_ratio4(
                     oi = pl.add(pl.mul(oi, alpha_front), pl.mul(front_kv, beta_front))
                     mi = mi_next_front
 
-                for s in pl.range(0, COMPRESS_RATIO - 1):
-                    cur_abs = cur_window_start_b + s
-                    cur_blk_off = cur_abs // COMPRESS_STATE_BLOCK_SIZE
-                    cur_intra = cur_abs % COMPRESS_STATE_BLOCK_SIZE
-                    cur_blk_id = pl.cast(pl.read(compress_state_block_table, [c_idx, cur_blk_off]), pl.INDEX)
-                    cur_row = cur_blk_id * COMPRESS_STATE_BLOCK_SIZE + cur_intra
-                    back_score = compress_state_flat[cur_row : cur_row + 1, OUT_DIM + HEAD_DIM : COMPRESS_STATE_DIM]
-                    back_kv = compress_state_flat[cur_row : cur_row + 1, HEAD_DIM : OUT_DIM]
+                for slot in pl.range(0, compress_ratio - 1):
+                    cur_abs = cur_window_start_b + slot
+                    cur_blk_off = cur_abs // state_block_size
+                    cur_intra = cur_abs % state_block_size
+                    cur_blk_id = pl.cast(pl.read(cs.block_table, [c_idx, cur_blk_off]), pl.INDEX)
+                    cur_row = cur_blk_id * state_block_size + cur_intra
+                    back_score = compress_state_flat[cur_row : cur_row + 1, out_dim + head_dim : state_dim]
+                    back_kv = compress_state_flat[cur_row : cur_row + 1, head_dim : out_dim]
                     mi_next_back = pl.maximum(mi, back_score)
                     alpha_back = pl.exp(pl.sub(mi, mi_next_back))
                     beta_back = pl.exp(pl.sub(back_score, mi_next_back))
@@ -194,33 +229,33 @@ def compressor_ratio4(
                     mi = mi_next_back
 
                 pooled_chunk = pl.div(oi, li)
-                pooled_kv[pad_idx : pad_idx + 1, 0 : HEAD_DIM] = pooled_chunk
+                pooled_kv[pad_idx : pad_idx + 1, 0 : head_dim] = pooled_chunk
 
-    normed_kv = pl.create_tensor([RMS_PAD_ROWS, HEAD_DIM], dtype=pl.FP32)
-    norm_w_2d = pl.reshape(norm_w, [1, HEAD_DIM])
+    normed_kv = pl.create_tensor([rms_pad_rows, head_dim], dtype=pl.FP32)
+    norm_w_2d = pl.reshape(weights.norm_w, [1, head_dim])
     with pl.at(level=pl.Level.CORE_GROUP, name_hint="rmsnorm_rope_cache_write"):
-        # single 16-row block: B real rows at rows 0..B-1, rows B..15 are pad
-        cos_b = pl.full([RMS_PAD_TILE, ROPE_HEAD_DIM // 2], dtype=pl.FP32, value=0.0)
-        sin_b = pl.full([RMS_PAD_TILE, ROPE_HEAD_DIM // 2], dtype=pl.FP32, value=0.0)
-        cos_b[0:B, 0 : ROPE_HEAD_DIM // 2] = cos[0:B, 0 : ROPE_HEAD_DIM // 2]
-        sin_b[0:B, 0 : ROPE_HEAD_DIM // 2] = sin[0:B, 0 : ROPE_HEAD_DIM // 2]
-        partial_sq = pl.full([1, RMS_PAD_TILE], dtype=pl.FP32, value=0.0)
-        for k0 in pl.range(0, HEAD_DIM, HEAD_TILE):
-            kv_rms_chunk = pooled_kv[0 : RMS_PAD_TILE, k0 : k0 + HEAD_TILE]
+        # single 16-row block: b real rows at rows 0..B-1, rows b..15 are pad
+        cos_b = pl.full([rms_pad_tile, rope_head_dim // 2], dtype=pl.FP32, value=0.0)
+        sin_b = pl.full([rms_pad_tile, rope_head_dim // 2], dtype=pl.FP32, value=0.0)
+        cos_b[0:b, 0 : rope_head_dim // 2] = cos[0:b, 0 : rope_head_dim // 2]
+        sin_b[0:b, 0 : rope_head_dim // 2] = sin[0:b, 0 : rope_head_dim // 2]
+        partial_sq = pl.full([1, rms_pad_tile], dtype=pl.FP32, value=0.0)
+        for k0 in pl.range(0, head_dim, head_tile):
+            kv_rms_chunk = pooled_kv[0 : rms_pad_tile, k0 : k0 + head_tile]
             kv_rms_sq = pl.mul(kv_rms_chunk, kv_rms_chunk)
-            kv_rms_rowsum = pl.reshape(pl.row_sum(kv_rms_sq), [1, RMS_PAD_TILE])
+            kv_rms_rowsum = pl.reshape(pl.row_sum(kv_rms_sq), [1, rms_pad_tile])
             partial_sq = pl.add(partial_sq, kv_rms_rowsum)
 
-        variance = pl.reshape(pl.add(pl.mul(partial_sq, HEAD_DIM_INV), EPS), [RMS_PAD_TILE, 1])
+        variance = pl.reshape(pl.add(pl.mul(partial_sq, head_dim_inv), EPS), [rms_pad_tile, 1])
         inv_rms = pl.recip(pl.sqrt(variance))
-        for k0 in pl.range(0, NOPE_HEAD_DIM, HEAD_TILE):
-            kv_norm_chunk = pooled_kv[0 : RMS_PAD_TILE, k0 : k0 + HEAD_TILE]
-            gamma = pl.cast(norm_w_2d[:, k0 : k0 + HEAD_TILE], pl.FP32)
+        for k0 in pl.range(0, nope_dim, head_tile):
+            kv_norm_chunk = pooled_kv[0 : rms_pad_tile, k0 : k0 + head_tile]
+            gamma = pl.cast(norm_w_2d[:, k0 : k0 + head_tile], pl.FP32)
             normed_chunk = pl.col_expand_mul(pl.row_expand_mul(kv_norm_chunk, inv_rms), gamma)
-            normed_kv[0 : RMS_PAD_TILE, k0 : k0 + HEAD_TILE] = normed_chunk
+            normed_kv[0 : rms_pad_tile, k0 : k0 + head_tile] = normed_chunk
 
-        kv_rope_norm = pooled_kv[0 : RMS_PAD_TILE, NOPE_HEAD_DIM : HEAD_DIM]
-        gamma_rope = pl.cast(norm_w_2d[:, NOPE_HEAD_DIM : HEAD_DIM], pl.FP32)
+        kv_rope_norm = pooled_kv[0 : rms_pad_tile, nope_dim : head_dim]
+        gamma_rope = pl.cast(norm_w_2d[:, nope_dim : head_dim], pl.FP32)
         # A3 interleaved swap-gather (same form as kv_rope_fused in qkv_proj_rope),
         # replacing the de-interleave gather + rotate + re-interleave scatter. gamma+inv_rms
         # are folded into rope_normed BEFORE the swap, so the swapped lane n[j^1] correctly
@@ -229,8 +264,8 @@ def compressor_ratio4(
         # are dup-gathered from the per-batch cos/sin rows. normed_kv is FP32 -> write directly.
         #   out[j] = n[j]*cos_il[j] + n[j^1]*sign[j]*sin_il[j]
         rope_normed = pl.col_expand_mul(pl.row_expand_mul(kv_rope_norm, inv_rms), gamma_rope)
-        rope_ones = pl.full([RMS_PAD_TILE, ROPE_HEAD_DIM], dtype=pl.FP32, value=1.0)
-        rope_col = pl.col_expand_mul(rope_ones, pl.cast(pl.arange(0, [1, ROPE_HEAD_DIM], dtype=pl.INT32), target_type=pl.FP32))
+        rope_ones = pl.full([rms_pad_tile, rope_head_dim], dtype=pl.FP32, value=1.0)
+        rope_col = pl.col_expand_mul(rope_ones, pl.cast(pl.arange(0, [1, rope_head_dim], dtype=pl.INT32), target_type=pl.FP32))
         rope_dup_f = pl.cast(pl.cast(pl.mul(rope_col, 0.5), target_type=pl.INT32, mode="trunc"), target_type=pl.FP32)
         rope_dup_idx = pl.cast(rope_dup_f, target_type=pl.INT32)                                       # j>>1
         rope_lane = pl.sub(rope_col, pl.mul(rope_dup_f, 2.0))                                          # j%2
@@ -240,25 +275,26 @@ def compressor_ratio4(
         sin_il = pl.gather(sin_b, dim=-1, index=rope_dup_idx)
         swapped = pl.gather(rope_normed, dim=-1, index=rope_swap_idx)
         rope_rot = pl.add(pl.mul(rope_normed, cos_il), pl.mul(pl.mul(swapped, rope_sign), sin_il))
-        normed_kv[0 : RMS_PAD_TILE, NOPE_HEAD_DIM : HEAD_DIM] = rope_rot
+        normed_kv[0 : rms_pad_tile, nope_dim : head_dim] = rope_rot
 
         # cache write: reads back only this block's own normed_kv rows, so the normed_kv
         # RAW is intra-block -- no separate scope / cross-task barrier needed.
-        for inner in pl.range(B):
+        for inner in pl.range(b):
             c_idx = inner
             first_pos_b = pl.read(position_ids, [c_idx, 0])
-            pos_b = first_pos_b % COMPRESS_RATIO
-            if pos_b + S >= COMPRESS_RATIO:
-                boundary_s = COMPRESS_RATIO - 1 - pos_b
-                kv_row_fp32 = normed_kv[inner : inner + 1, 0 : HEAD_DIM]
+            pos_b = first_pos_b % compress_ratio
+            if pos_b + s >= compress_ratio:
+                boundary_s = compress_ratio - 1 - pos_b
+                kv_row_fp32 = normed_kv[inner : inner + 1, 0 : head_dim]
                 cache_row_i64 = pl.read(cmp_slot_mapping, [c_idx, boundary_s])
                 if cache_row_i64 >= 0:
                     cache_row = pl.cast(cache_row_i64, pl.INDEX)
-                    kv_flat[c_idx * S : c_idx * S + 1, :] = kv_row_fp32
+                    kv_flat[c_idx * s : c_idx * s + 1, :] = kv_row_fp32
                     cmp_kv_cache_flat[cache_row : cache_row + 1, :] = pl.cast(kv_row_fp32, target_type=pl.BF16, mode="rint")
 
-    kv = pl.reshape(kv_flat, [B, S, HEAD_DIM])
-    return kv
+    return kv_flat
+
+
 
 
 @pl.jit
@@ -280,15 +316,11 @@ def compressor_test(
 ):
     # Standalone: no rms_norm producer, so the barrier fences nothing (ready on submit).
     late_dep = pl.system.task_dummy(deps=[])
-    compressor_ratio4(
+    kv_flat = compressor_ratio4(
         x,
         kv,
-        compress_state,
-        compress_state_block_table,
-        wkv,
-        wgate,
-        ape,
-        norm_w,
+        CmpState(compress_state, compress_state_block_table),
+        CmpWeights(wkv, wgate, ape, norm_w),
         cos,
         sin,
         cmp_kv_cache,
@@ -297,6 +329,7 @@ def compressor_test(
         state_slot_mapping,
         late_dep,
     )
+    kv = pl.reshape(kv_flat, [B, S, HEAD_DIM])
     return kv, compress_state, cmp_kv_cache
 
 

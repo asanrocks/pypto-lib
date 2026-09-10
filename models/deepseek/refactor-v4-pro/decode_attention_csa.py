@@ -237,13 +237,16 @@ def attention_csa(
     idx_slot_mapping_bsd = pl.reshape(idx_slot_mapping, [B, S])
     state_slot_mapping_bsd = pl.reshape(state_slot_mapping, [B, S])
     inner_state_slot_mapping_bsd = pl.reshape(inner_state_slot_mapping, [B, S])
-    compressor_ratio4(
-        x_normed, cmp_out,
-        compress_state, compress_state_block_table,
-        cmp_wkv, cmp_wgate, cmp_ape, cmp_norm_w,
-        cmp_cos, cmp_sin, cmp_kv,
-        position_ids_bsd, cmp_slot_mapping_bsd, state_slot_mapping_bsd,
-        late_dep,
+    cmp_out = pl.reshape(
+        compressor_ratio4(
+            x_normed, cmp_out,
+            CmpState(compress_state, compress_state_block_table),
+            CmpWeights(cmp_wkv, cmp_wgate, cmp_ape, cmp_norm_w),
+            cmp_cos, cmp_sin, cmp_kv,
+            position_ids_bsd, cmp_slot_mapping_bsd, state_slot_mapping_bsd,
+            late_dep,
+        ),
+        [B, S, HEAD_DIM],
     )
 
     idx_kv_unused = pl.create_tensor([B, S, IDX_HEAD_DIM], dtype=pl.FP32)

@@ -16,7 +16,8 @@ v4-pro (AST, frozen) <--semantics--> tracing-v4-pro <--canonical IR--> refactor-
   and the device CI's `run_jit` call) are compared, two-tier — strict
   pre-pass structural equality, then (on DIFFER only) a cleanup prefix
   (InlineFunctions + ConvertToSSA + Simplify + NormalizeStmtStructure +
-  FlattenCallExpr) and re-compare, converging to `EQUAL_CANONICAL`.
+  FlattenCallExpr, plus Var→Var alias-let folding before and after — see
+  the recipe note below) and re-compare, converging to `EQUAL_CANONICAL`.
   Both verdicts are equally green — the tier is diagnostic, not severity:
   boundary refactors are *expected* to land `EQUAL_CANONICAL` (internal
   boundaries are soft by design). Every other module's `__main__` builds
@@ -47,7 +48,19 @@ v4-pro (AST, frozen) <--semantics--> tracing-v4-pro <--canonical IR--> refactor-
     rule starts a fresh let, the in-place chain splits, and ConvertToSSA
     derives a loop carry the cleanup prefix cannot lower
     (`ForKind::Unroll does not support iter_args`; root-caused with
-    `scripts/dsv4-frontend-parity/probe_unroll_carry.py`).
+    `scripts/dsv4-frontend-parity/probe_unroll_carry.py`). A fourth
+    refinement (`compressor_ratio4`, 2026-09-10): **an inline callee's
+    assign-through to a caller parameter does not survive the flip** — the
+    expansion's locals are fresh, so the trailing rebind (`kv = reshape(...)`
+    upgrading the caller's out param) is lost. The working shape: the
+    expansion returns the underlying buffer, and every caller rebinds and
+    reshapes from the call (`kv = pl.reshape(compressor_ratio4(...), [B, S,
+    HEAD_DIM])` — the nested form matches the baseline's post-inline single
+    statement). The return binds through a Var→Var alias-let which survives
+    the prefix's Simplify (and SSA re-materializes it as a loop-exit version
+    copy), so the verifier's cleanup prefix now folds alias-lets both before
+    and after the pipeline — copy folding is a pass concern by the language
+    contract; this is its minimal tier-2 form.
   - Module groupings, single-layer test wrappers, and their `__main__`
     entrances are unconstrained by the gate (the device CI owns them).
   - A programmatic coverage check enforces that the entrance set
