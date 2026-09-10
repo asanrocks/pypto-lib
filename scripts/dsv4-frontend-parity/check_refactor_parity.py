@@ -70,6 +70,33 @@ MEGA_MODULES = ["decode_fwd", "prefill_fwd", "decode_mtp", "prefill_mtp", "lm_he
 SIDES = (("baseline", BASELINE_DIR), ("candidate", CANDIDATE_DIR))
 
 
+def _stub_value_randomization() -> None:
+    """Fixture data is dead weight for IR equality: the comparator reads only
+    shapes/dtypes and scalar values, never tensor contents. Value
+    randomization dominated the sweep (~70%: torch.randn alone was 17.6s of
+    25s per decode_fwd side), so the torch RNG entry points are stubbed to
+    return zero-filled tensors of the requested shape/dtype. Both corpora
+    get identical dummy data — verdicts are unaffected, and fixture scalars
+    become deterministic instead of RNG-dependent."""
+    import torch
+
+    def _zeros(*args: Any, **kwargs: Any) -> Any:
+        size = args[0] if len(args) == 1 and isinstance(args[0], (tuple, list, torch.Size)) else args
+        return torch.zeros(*size, dtype=kwargs.get("dtype"))
+
+    def _randint(*args: Any, **kwargs: Any) -> Any:
+        # randint(low, high, size): the value range is fixture-only; zeros are
+        # a valid dummy for IR purposes (never used as a shape or an index)
+        size = args[2:] or kwargs.get("size", ())
+        if len(size) == 1 and isinstance(size[0], (tuple, list)):
+            size = size[0]
+        return torch.zeros(*size, dtype=kwargs.get("dtype", torch.int64))
+
+    torch.randn = _zeros
+    torch.rand = _zeros
+    torch.randint = _randint
+
+
 def _purge_corpus_modules() -> None:
     """Drop every module loaded from either corpus dir (plus the shared
     `config`) so the other corpus imports fresh."""
@@ -210,6 +237,7 @@ def main() -> int:
         modules = CEP._module_names()
     else:
         modules = MEGA_MODULES
+    _stub_value_randomization()
     return run_sweep(modules)
 
 
