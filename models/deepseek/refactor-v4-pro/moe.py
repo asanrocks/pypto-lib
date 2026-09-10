@@ -42,6 +42,7 @@ from pypto.ir.distributed_compiled_program import DistributedConfig
 
 from packs import HcMix, MoeInputs, MoeWindows, RoutedExperts, SharedExperts
 from config import FLASH as M, EP_WORLD_SIZE, MOE_TOKENS, RECV_MAX
+from rank_dispatch import rank_loop
 from hc_pre import hc_pre
 from hc_post import hc_post
 from gate import gate
@@ -589,16 +590,8 @@ def l3_moe(
     routed_y_buf_buf = pld.alloc_window_buffer([N_ROUTES, D], dtype=pl.BF16)
     combine_arrived_buf = pld.alloc_window_buffer([N_RANKS, 1], dtype=pl.INT32)
 
-    for r in pl.range(pld.world_size()):
-        recv_meta = pld.window(recv_meta_buf, [N_RANKS, N_LOCAL], dtype=pl.INT32)
-        recv_x = pld.window(recv_x_buf, [N_LOCAL * RECV_MAX, D], dtype=pl.INT8)
-        recv_aux = pld.window(recv_aux_buf, [N_LOCAL * RECV_MAX, AUX_PAD], dtype=pl.FP32)
-        recv_route = pld.window(recv_route_buf, [N_LOCAL * RECV_MAX, IDX_PAD], dtype=pl.INT32)
-        arrived = pld.window(arrived_buf, [N_RANKS, 1], dtype=pl.INT32)
-        data_arrived = pld.window(data_arrived_buf, [N_RANKS, 1], dtype=pl.INT32)
-        routed_y_buf = pld.window(routed_y_buf_buf, [N_ROUTES, D], dtype=pl.BF16)
-        combine_arrived = pld.window(combine_arrived_buf, [N_RANKS, 1], dtype=pl.INT32)
-        moe_test(
+    rank_loop(
+        lambda r: moe_test(
             x_hc[r], hc_ffn_fn[r], hc_ffn_scale[r], hc_ffn_base[r],
             norm_w[r], gate_w[r], gate_bias[r], tid2eid[r], input_ids[r],
             routed_w1[r], routed_w1_scale[r], routed_w3[r], routed_w3_scale[r],
@@ -606,11 +599,18 @@ def l3_moe(
             shared_w1[r], shared_w1_scale[r], shared_w3[r], shared_w3_scale[r],
             shared_w2[r], shared_w2_scale[r],
             x_next[r],
-            recv_meta, recv_x, recv_aux, recv_route, arrived, data_arrived,
-            routed_y_buf, combine_arrived,
+            pld.window(recv_meta_buf, [N_RANKS, N_LOCAL], dtype=pl.INT32),
+            pld.window(recv_x_buf, [N_LOCAL * RECV_MAX, D], dtype=pl.INT8),
+            pld.window(recv_aux_buf, [N_LOCAL * RECV_MAX, AUX_PAD], dtype=pl.FP32),
+            pld.window(recv_route_buf, [N_LOCAL * RECV_MAX, IDX_PAD], dtype=pl.INT32),
+            pld.window(arrived_buf, [N_RANKS, 1], dtype=pl.INT32),
+            pld.window(data_arrived_buf, [N_RANKS, 1], dtype=pl.INT32),
+            pld.window(routed_y_buf_buf, [N_ROUTES, D], dtype=pl.BF16),
+            pld.window(combine_arrived_buf, [N_RANKS, 1], dtype=pl.INT32),
             layer_id, num_tokens, r, pl.const(1, pl.INT32),
             device=r,
         )
+    )
 
 
 # === Golden + test ==========================================================
