@@ -88,6 +88,23 @@ allocations stay named bindings before the loop so they are not
 duplicated per rank. Orchestrators supply the per-rank body as a
 lambda over `r` — the remaining `l3_*` bodies are exactly that lambda.
 
+**The layer-step vocabulary (the FWD drivers).** Each FWD driver's five
+composition blocks (unrolled SWA 0/1, the CSA/HCA loop pair, the final
+CSA layer) share one shape: views, then attention and MoE each in its
+own `pl.scope`. The scope+call pairs are one `@pl.expand` per attention
+kind (`swa_step`/`csa_step`/`hca_step`), and a `StepCtx` pack carries
+the cross-step operand groups. Two mechanics the extraction taught:
+
+- Expansions cannot nest, so the step bodies receive their views
+  pre-built (the driver keeps the `layer_view` calls).
+- A jit-inline callee (raw `ir.Function`) is not callable from an
+  expansion body — only the instrumented caller's globals hold the
+  adapted `Marker` bindings. The entrance contract allows callables to
+  cross, so the steps take their `attention`/`moe` callees as leading
+  args. The extraction is tier-1-transparent when done this way: same
+  statements, same binding shapes, same argument expressions — the
+  pre-pass diff vs `tracing-v4-pro` is byte-identical to before.
+
 ## The seam rules (what the IR comparator makes binding)
 
 The comparator (`ir.assert_structural_equal`, auto-mapping on) is
