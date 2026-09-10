@@ -22,6 +22,14 @@ v4-pro (AST, frozen) <--semantics--> tracing-v4-pro <--canonical IR--> refactor-
   - `pl.jit.inline` boundaries are **soft**: tier 2 inlines them into the
     entry on both sides and drops the dead standalones, so the corpus may
     merge, split, or drop them as long as the inlined entry converges.
+    The manual-inline recipe (validated on `qkv_proj_rope`, 2026-09-09):
+    flip the callee to `@pl.expand` (the body emits at each call site;
+    the flat ABI dissolves and packs may cross the edge), make the
+    trailing return **bare** (a discarded return value is emitted as a
+    bare-Var `EvalStmt` that survives the cleanup prefix), and reference
+    group fields directly (`w.wq_a`, `out.q`) instead of unpacking (the
+    instrumented unpack emits one copy-let per field, which nothing in
+    the prefix folds).
   - Module groupings, single-layer test wrappers, and their `__main__`
     entrances are unconstrained by the gate (the device CI owns them).
   - A programmatic coverage check enforces that the entrance set
