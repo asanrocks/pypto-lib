@@ -10,13 +10,24 @@ program, better source"** — every commit must verify green on the IR rung.
 v4-pro (AST, frozen) <--semantics--> tracing-v4-pro <--canonical IR--> refactor-v4-pro
 ```
 
-- **IR rung** (`check_refactor_parity.py`): both corpora's `__main__`
-  programs, compared two-tier — strict pre-pass structural equality, then
-  (on DIFFER only) a cleanup prefix (InlineFunctions + ConvertToSSA +
-  Simplify + NormalizeStmtStructure + FlattenCallExpr) and re-compare,
-  converging to `EQUAL_CANONICAL`. Tier-2 absorbs canonicalization slack
-  (helper extraction, rebinding style, folded scalars) — visible in the
-  TOTAL split, never silently.
+- **IR rung** (`check_refactor_parity.py`): **the compared surface is the
+  exposed ABI, not internal boundaries.** Only the entrance megakernel
+  drivers (decode/prefill fwd, the MTP pair, lm_head — what pypto-serving
+  and the device CI's `run_jit` call) are compared, two-tier — strict
+  pre-pass structural equality, then (on DIFFER only) a cleanup prefix
+  (InlineFunctions + ConvertToSSA + Simplify + NormalizeStmtStructure +
+  FlattenCallExpr) and re-compare, converging to `EQUAL_CANONICAL`.
+  Every other module's `__main__` builds as inventory only. Consequences:
+
+  - `pl.jit.inline` boundaries are **soft**: tier 2 inlines them into the
+    entry on both sides and drops the dead standalones, so the corpus may
+    merge, split, or drop them as long as the inlined entry converges.
+  - Module groupings, single-layer test wrappers, and their `__main__`
+    entrances are unconstrained by the gate (the device CI owns them).
+  - A programmatic coverage check enforces that the entrance set
+    exercises every kernel: each baseline function must be
+    entrance-reachable or an exempt wrapper whose callees are covered
+    (fixpoint; a genuine gap fails the gate by name).
 - **Semantics rung** (`check_entrance_parity.py` + the device goldens):
   `tracing-v4-pro` against the frozen AST corpus, post-pass. This is the
   anchor that makes the middle corpus *maintained*, not frozen.
@@ -139,6 +150,15 @@ source to preserve textual order.
 
 ## What deliberately stays as it is
 
+- The `l3_*` → per-rank-kernel two-level structure: `device=` placement
+  enters *only* through Orchestrator-role call edges (an inline callee
+  rejects `device=` — probed 2026-09-09), so the host wrapper must
+  dispatch one orchestration kernel per rank and the compute calls
+  inherit placement through that edge. Merging the levels needs an
+  upstream mechanism (a device-scoped region, or placement-carrying
+  expansion); the *parameter boilerplate* of the inner flat signatures
+  is the structured-ABI entrance's job (pypto-2 `03-entrance.md` §5.1),
+  not a source-level fix.
 - The `decode_*`/`prefill_*` pairs are genuinely different programs
   (different IR), not dedup targets.
 - `hc_pre`'s fused/syncall vs separate-task variants are two scheduling

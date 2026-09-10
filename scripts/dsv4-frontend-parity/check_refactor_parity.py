@@ -14,40 +14,66 @@ README):
     v4-pro (AST, frozen) --semantics--> tracing-v4-pro --IR equality--> refactor-v4-pro
 
 The semantics rung is owned elsewhere (``check_entrance_parity.py``'s
-two-tier split plus the device goldens). This script is the quick IR rung:
-run each corpus module's ``__main__`` in both corpora, let the lazy jit lane
-assemble the multi-function program (entry plus every callee reached
-in-trace, as detached ``ir.Call``s), and compare the ``pl.program`` programs
-with structural equality. No AST side, no full pass pipeline, no
-compilation.
+two-tier split plus the device goldens). This script is the quick IR rung.
 
-Comparison is two-tier. Tier 1: strict pre-pass structural equality — both
-corpora are built by the same tracing builder, so structurally equal
-pre-pass programs *are* the same program; every downstream validation
-(device goldens and AST daily-CI inheritance alike) follows. Tier 2 (only
-when tier 1 DIFFERs): both programs run through a cleanup prefix (the
-Default pipeline's tensor prefix minus unroll_loops/ctrl_flow_transform,
-so loop and branch structure stay compared facts) and are re-compared;
-convergence reports EQUAL_CANONICAL — the refactor consumed
-canonicalization slack (helper extraction into FunctionType.Inline
-functions, rebinding style, folded scalars), visible in the TOTAL split
-rather than silently absorbed. Determinism survives the prefix: of the two
-known post-pass entropy sites (INVESTIGATION-postpass-nondeterminism.md)
-the InlineFunctions var-suffix permutation is absorbed by the comparer's
-auto-mapping and the scope-outline result-tuple permutation lives in
-passes the prefix never runs. No flake-retry machinery, deterministic,
-single-process.
+**The compared surface is the exposed ABI, not internal boundaries.** The
+only contract is what the outside world (pypto-serving, the device CI's
+``run_jit``) calls: the entrance kernels. Internal structure -- module
+groupings, ``pl.jit.inline`` boundaries, single-layer test wrappers -- is
+implementation detail, verified only through its effect on the entrance
+programs. The sweep therefore:
 
-``--module X`` checks one corpus module; the default sweep checks every
-corpus module (~2 min for the full net).
+- **compares only the entrance cases** (``ENTRANCE_MODULES`` -- the
+  end-to-end megakernel drivers whose ``__main__``s are the serving ABI),
+  two-tier: strict pre-pass structural equality, then (on DIFFER only) a
+  cleanup prefix (InlineFunctions + ConvertToSSA + Simplify +
+  NormalizeStmtStructure + FlattenCallExpr -- the Default tensor prefix
+  minus unroll/ctrl-flow) and re-compare, converging to EQUAL_CANONICAL.
+  Tier 2 is where internal boundaries are soft: the prefix inlines
+  ``FunctionType::Inline`` callees into the entry on both sides and drops
+  the dead standalones, so the corpus is free to merge, split, or drop
+  them as long as the inlined entry converges;
+- **builds every other module's cases as inventory** (INFO rows, never
+  compared -- their ``__main__``s are internal validation harnesses, not
+  ABI); and
+- **checks coverage programmatically**: every function in the baseline
+  universe must be reachable from the entrance set, directly or through
+  gap wrappers whose own callees are covered (a fixpoint -- a genuinely
+  uncovered kernel fails the gate with its name; no naked eyes, no name
+  heuristics). The entrance set must be selected so the tests exercise
+  all kernels: e.g. ``prefill_fwd`` covers the downstream prefill
+  kernels but no decode kernel -- both fwd drivers (plus the MTP pair)
+  are needed.
 
-Calibration contract: on the verbatim initial copy every case must be
-EQUAL. Live-only, no manifest pinning — a refactor whose result needs
+Determinism survives the prefix: of the two known post-pass entropy
+sites (INVESTIGATION-postpass-nondeterminism.md) the InlineFunctions
+var-suffix permutation is absorbed by the comparer's auto-mapping and
+the scope-outline result-tuple permutation lives in passes the prefix
+never runs. No flake-retry machinery, deterministic, single-process.
+
+``--module X`` builds and compares that one module's cases as if it were
+an entrance (iteration mode -- coverage is skipped); the default sweep
+checks the entrance net and the coverage contract.
+
+Fixture execution is **shape-only by default**: the corpus ``__main__``s
+run under torch's meta device, so fixtures carry shapes/dtypes but no
+data and no allocation. Nothing here has a reader for the data -- jit
+entrances trace from annotation facades (the ``ir.Function`` exists
+before any tensor; the lazy lane bridges the annotation itself), the
+comparator consumes ``name``/``shape``/``dtype`` (+ scalar values), and
+``run_jit`` is intercepted before ``create_tensor`` ever runs. Scalar
+reads (``item``/``int``/``tolist``) yield 0 -- exactly the values the
+former zeros-stub produced. ``--real-fixtures`` restores materialized
+CPU fixtures (the pre-meta mode: RNG stubbed to zeros, ~8.6 GB per side,
+~65 min CPU per sweep) for cross-checking the shape-only mode.
+
+Calibration contract: on the verbatim initial copy every entrance case must
+be EQUAL. Live-only, no manifest pinning — a refactor whose result needs
 pinning has failed.
 
 Run (host only — no NPU, no ptoas):
 
-    <pypto-worktree>/.venv/bin/python check_refactor_parity.py [--module moe]
+    <pypto-worktree>/.venv/bin/python check_refactor_parity.py [--module moe] [--real-fixtures]
 """
 
 import argparse
@@ -69,6 +95,12 @@ BASELINE_DIR = LIB_ROOT / "models" / "deepseek" / "tracing-v4-pro"
 CANDIDATE_DIR = LIB_ROOT / "models" / "deepseek" / "refactor-v4-pro"
 
 SIDES = (("baseline", BASELINE_DIR), ("candidate", CANDIDATE_DIR))
+
+# The compared ABI: the end-to-end megakernel drivers the outside world
+# calls. Their downstream closure must cover every kernel (checked by the
+# coverage fixpoint below) — prefill_fwd covers the prefill tree but no
+# decode kernel, hence both fwd drivers plus the MTP pair.
+ENTRANCE_MODULES = ("decode_fwd", "prefill_fwd", "decode_mtp", "prefill_mtp", "lm_head")
 
 
 def _canon(prog: Any) -> Any:
@@ -92,13 +124,11 @@ def _canon(prog: Any) -> Any:
 
 
 def _stub_value_randomization() -> None:
-    """Fixture data is dead weight for IR equality: the comparator reads only
-    shapes/dtypes and scalar values, never tensor contents. Value
-    randomization dominated the sweep (~70%: torch.randn alone was 17.6s of
-    25s per decode_fwd side), so the torch RNG entry points are stubbed to
-    return zero-filled tensors of the requested shape/dtype. Both corpora
-    get identical dummy data — verdicts are unaffected, and fixture scalars
-    become deterministic instead of RNG-dependent."""
+    """The ``--real-fixtures`` mode: materialized CPU tensors with the RNG
+    stubbed to zeros (the pre-shape-only verifier). Kept for cross-checking
+    the default shape-only mode — it costs ~8.6 GB per side and ~65 min of
+    CPU per sweep for data nothing in this verifier reads.
+    """
     import torch
 
     def _zeros(*args: Any, **kwargs: Any) -> Any:
@@ -116,6 +146,139 @@ def _stub_value_randomization() -> None:
     torch.randn = _zeros
     torch.rand = _zeros
     torch.randint = _randint
+
+
+def _install_shape_only_execution() -> None:
+    """The default mode: run every torch factory on the meta device.
+
+    Fixtures carry exact shapes/dtypes and no data — the description layer
+    the jit and the comparator actually consume. Fixture math still runs
+    (shape logic that derives from computed values keeps working), but on
+    shape-only tensors it costs nothing. Scalar reads (``item``, ``int()``,
+    ``float()``, ``bool()``, ``tolist``) yield 0/0.0/False/[0...] — the
+    values the zeros-stub world already produced, so baked ScalarSpec
+    values and value-dependent control flow take the same path as under
+    ``--real-fixtures``.
+
+    Two patches carry the semantics: ``bincount`` has no meta kernel, and
+    the corpus's only use is ``bincount(randint(0, N), minlength=N)`` —
+    bounded by ``minlength``, so the result shape is data-independent. Any
+    fixture op whose *output shape* genuinely depends on data (``nonzero``,
+    unbounded ``bincount``) fails loudly on meta rather than silently
+    mis-shaping. The C-level ``__int__``/``__float__``/``__bool__`` slots
+    bypass a patched ``.item``, so all four are patched. The patches stay
+    for the process — the comparison never needs a real tensor.
+    """
+    import torch
+
+    orig = {n: getattr(torch, n) for n in
+            ("zeros", "ones", "empty", "randn", "rand", "randint", "full",
+             "arange", "linspace", "tensor", "as_tensor", "eye", "bincount")}
+    _empty = orig["empty"]
+
+    def _size_of(args):
+        s = args[0] if len(args) == 1 and isinstance(args[0], (tuple, list, torch.Size)) else args
+        return (s,) if isinstance(s, int) else tuple(s)
+
+    def _meta(size, dtype):
+        return _empty(size, dtype=dtype, device="meta")
+
+    def _z(*a, **k):
+        return _meta(_size_of(a), k.get("dtype"))
+
+    def _randint(*a, **k):
+        size = a[2:] or k.get("size", ())
+        if len(size) == 1 and isinstance(size[0], (tuple, list)):
+            size = size[0]
+        return _meta(size, k.get("dtype", torch.int64))
+
+    def _full(*a, **k):
+        return _meta(_size_of(a[:-1]) if len(a) > 1 else _size_of(a[:1]), k.get("dtype"))
+
+    def _arange(*a, **k):
+        if len(a) == 1:
+            start, stop, step = 0, a[0], 1
+        elif len(a) == 2:
+            start, stop, step = a[0], a[1], 1
+        else:
+            start, stop, step = a[0], a[1], a[2]
+        n = 0 if step == 0 else max(0, -(-(stop - start) // step))
+        return _meta((n,), k.get("dtype"))
+
+    def _linspace(*a, **k):
+        steps = k.get("steps", a[2] if len(a) > 2 else 1)
+        return _meta((int(steps),), k.get("dtype"))
+
+    def _tensor(*a, **k):
+        if a and isinstance(a[0], torch.Tensor):
+            return _meta(a[0].shape, a[0].dtype)
+        import numpy as np
+
+        if a and isinstance(a[0], np.ndarray):
+            return _meta(tuple(a[0].shape), torch.from_numpy(a[0]).dtype)
+
+        def _cnt(x):
+            if isinstance(x, (list, tuple)):
+                if not x or not isinstance(x[0], (list, tuple)):
+                    return (len(x),)
+                return (len(x), *_cnt(x[0]))
+            return ()
+
+        return _meta(_cnt(a[0]) if a else (), k.get("dtype"))
+
+    def _as_tensor(x, *a, **k):
+        return _meta(x.shape, x.dtype) if isinstance(x, torch.Tensor) else _tensor(x, *a, **k)
+
+    def _eye(*a, **k):
+        return _meta((a[0], a[0]), k.get("dtype"))
+
+    def _bincount(t, minlength=0, **k):
+        if t.is_meta:
+            return _meta((int(minlength),), torch.int64)
+        return orig["bincount"](t, minlength=minlength, **k)
+
+    torch.zeros = _z
+    torch.ones = _z
+    torch.empty = _z
+    torch.randn = _z
+    torch.rand = _z
+    torch.randint = _randint
+    torch.full = _full
+    torch.arange = _arange
+    torch.linspace = _linspace
+    torch.tensor = _tensor
+    torch.as_tensor = _as_tensor
+    torch.eye = _eye
+    torch.bincount = _bincount
+
+    _item, _int = torch.Tensor.item, torch.Tensor.__int__
+    _float, _bool, _tolist = torch.Tensor.__float__, torch.Tensor.__bool__, torch.Tensor.tolist
+
+    def item(self):
+        return 0 if self.is_meta else _item(self)
+
+    def to_int(self):
+        return 0 if self.is_meta else _int(self)
+
+    def to_float(self):
+        return 0.0 if self.is_meta else _float(self)
+
+    def to_bool(self):
+        return False if self.is_meta else _bool(self)
+
+    def tolist(self, *a, **k):
+        if not self.is_meta:
+            return _tolist(self, *a, **k)
+        n = 1
+        for s in self.shape:
+            n *= s
+        return [0] * n
+
+    torch.Tensor.item = item
+    torch.Tensor.__int__ = to_int
+    torch.Tensor.__float__ = to_float
+    torch.Tensor.__bool__ = to_bool
+    torch.Tensor.tolist = tolist
 
 
 def _purge_corpus_modules() -> None:
@@ -164,10 +327,47 @@ def _build_side(module: str, corpus_dir: pathlib.Path) -> list[dict[str, Any]]:
     return out
 
 
-def run_sweep(modules: list[str]) -> int:
+_NON_CALL_WORDS = {"if", "while", "for", "return", "lambda", "not", "and", "or", "print", "range"}
+
+
+def _called_names(fn: Any) -> set[str]:
+    """The bare-name call targets of one function's printed body (kernel
+    calls; dotted ``pl.*`` intrinsics, the ``def`` line, and local temps are
+    excluded)."""
+    import re
+
+    body = "\n".join(
+        ln for ln in fn.as_python().splitlines() if not ln.lstrip().startswith(("def ", "@"))
+    )
+    return {n for n in re.findall(r"(?<![\w.])([a-zA-Z_]\w*)\(", body) if n not in _NON_CALL_WORDS}
+
+
+def _coverage_fixpoint(universe_fns: dict[str, Any], covered: set[str]) -> tuple[set[str], set[str]]:
+    """Close the gap between the baseline universe and the entrance-reachable
+    set. A gap function is an exempt wrapper iff every corpus function it
+    calls is covered (or exempt) — l3 wrappers and single-layer test drivers
+    dissolve this way. What survives is genuinely uncovered: kernels no
+    entrance reaches."""
+    gap = set(universe_fns) - covered
+    exempt: set[str] = set()
+    changed = True
+    while changed:
+        changed = False
+        for name in sorted(gap):
+            callees = _called_names(universe_fns[name]) & set(universe_fns)
+            if callees <= (covered | exempt):
+                exempt.add(name)
+                gap.discard(name)
+                changed = True
+    return exempt, gap
+
+
+def run_sweep(modules: list[str], compare_all: bool = False) -> int:
     print(f"{'module':<32} {'case':<5} {'tier':<6} {'verdict':<16} detail")
     print("-" * 114, flush=True)
     summary: dict[str, int] = {}
+    universe_fns: dict[str, Any] = {}
+    covered: set[str] = set()
 
     def row(module: str, rec: dict[str, Any]) -> None:
         print(
@@ -178,6 +378,7 @@ def run_sweep(modules: list[str]) -> int:
         summary[rec["verdict"]] = summary.get(rec["verdict"], 0) + 1
 
     for m in modules:
+        is_entrance = compare_all or m in ENTRANCE_MODULES
         sides: dict[str, list[dict[str, Any]] | None] = {}
         errors: list[str] = []
         for label, corpus_dir in SIDES:
@@ -187,21 +388,33 @@ def run_sweep(modules: list[str]) -> int:
                 sides[label] = None
                 errors.append(f"{label} main exited: {e}")
         if any(v is None for v in sides.values()):
-            row(m, {"case": 0, "tier": "?", "verdict": "RUN_ERROR", "detail": "; ".join(errors)})
+            row(m, {"case": 0, "tier": "?", "verdict": "RUN_ERROR" if is_entrance else "INFO",
+                    "detail": "; ".join(errors)})
             continue
         base, cand = sides["baseline"], sides["candidate"]
+        # inventory for the coverage contract (baseline side, every module)
+        for rec in base:
+            if rec.get("prog") is not None:
+                universe_fns.update(CEP._fn_map(rec["prog"]))
+                if is_entrance:
+                    covered |= set(CEP._fn_map(rec["prog"]))
         if len(base) != len(cand):
             row(
                 m,
                 {
                     "case": 0,
                     "tier": "?",
-                    "verdict": "RUN_ERROR",
+                    "verdict": "RUN_ERROR" if is_entrance else "INFO",
                     "detail": f"case-count mismatch: baseline={len(base)} candidate={len(cand)}",
                 },
             )
             continue
         for b, c in zip(base, cand):
+            if not is_entrance:
+                # inventory only: never compared, never fails the gate
+                row(m, {"case": c["case"], "tier": c.get("tier", "?"), "verdict": "INFO",
+                        "detail": f"inventory only (baseline {b['verdict']}, candidate {c['verdict']})"})
+                continue
             if b["verdict"] != c["verdict"]:
                 # a verdict flip between corpora is itself a refactor signal
                 c.update(
@@ -233,20 +446,41 @@ def run_sweep(modules: list[str]) -> int:
             row(m, c)
 
     print("-" * 114)
+    ok = summary and all(k in ("EQUAL", "EQUAL_CANONICAL", "SKIP_SHAPE", "INFO") for k in summary)
+    if not compare_all and modules:
+        exempt, gap = _coverage_fixpoint(universe_fns, covered)
+        print(
+            f"coverage: {len(covered)}/{len(universe_fns)} functions entrance-reachable; "
+            f"{len(exempt)} exempt wrappers"
+            + (f" ({', '.join(sorted(exempt))})" if exempt else "")
+        )
+        if gap:
+            ok = False
+            print(f"UNCOVERED (no entrance exercises these kernels): {', '.join(sorted(gap))}")
     print(
         f"TOTAL: {sum(summary.values())} cases: " + ", ".join(f"{k}={v}" for k, v in sorted(summary.items()))
     )
-    return 0 if summary and all(k in ("EQUAL", "EQUAL_CANONICAL", "SKIP_SHAPE") for k in summary) else 1
+    return 0 if ok else 1
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--module", type=str, default=None, help="single corpus module (e.g. moe)")
+    parser.add_argument(
+        "--real-fixtures",
+        action="store_true",
+        help="materialized CPU fixtures with the RNG stubbed to zeros (the pre-shape-only mode; "
+        "~9 GB RSS / ~65 min CPU per full sweep) — for cross-checking the default",
+    )
     args = parser.parse_args()
 
     modules = [args.module] if args.module else CEP._module_names()
-    _stub_value_randomization()
-    return run_sweep(modules)
+    compare_all = args.module is not None
+    if args.real_fixtures:
+        _stub_value_randomization()
+    else:
+        _install_shape_only_execution()
+    return run_sweep(modules, compare_all=compare_all)
 
 
 if __name__ == "__main__":
