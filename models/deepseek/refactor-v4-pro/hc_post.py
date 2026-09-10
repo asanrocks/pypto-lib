@@ -34,49 +34,54 @@ assert (DECODE_BATCH * DECODE_SEQ) % T_TILE == 0
 assert (PREFILL_BATCH * PREFILL_SEQ) % T_TILE == 0
 
 
-@pl.jit.inline
-def hc_post(
-    x: pl.Tensor[[T_DYN, D], pl.BF16],
-    residual: pl.Tensor[[T_DYN, HC_MULT, D], pl.FP32],
-    post: pl.Tensor[[T_DYN, HC_MULT], pl.FP32],
-    comb: pl.Tensor[[T_DYN, HC_MULT * HC_MULT], pl.FP32],
-    y: pl.Out[pl.Tensor[[T_DYN, HC_MULT, D], pl.FP32]],
-):
+@pl.expand
+def hc_post(x, residual, post, comb, y, d=D, hc_mult=HC_MULT, t_tile=T_TILE):
+    """Combine a sublayer output with its hc-residual (post-mix), decode form.
+
+    Contract: ``x`` is ``[T, d]`` BF16; ``residual``/``y`` are ``[T, hc_mult, d]``
+    FP32; ``post`` is ``[T, hc_mult]``; ``comb`` is ``[T, hc_mult * hc_mult]``
+    (row-major ``in_h * hc_mult + out_h``). ``T % t_tile == 0``. Geometry and
+    tiling are host knobs lifted at the operand boundary; ``hc_dim`` is
+    derived (``hc_mult * d``), never captured.
+    """
+    hc_dim = hc_mult * d
     t_dim = pl.tensor.dim(x, 0)
 
-    residual_flat = pl.reshape(residual, [t_dim, HC_DIM])
-    y_flat = pl.reshape(y, [t_dim, HC_DIM])
+    residual_flat = pl.reshape(residual, [t_dim, hc_dim])
+    y_flat = pl.reshape(y, [t_dim, hc_dim])
 
-    for block in pl.spmd((t_dim // T_TILE) * HC_MULT, name_hint="hc_post"):
-        token_block = block // HC_MULT
-        out_h = block % HC_MULT
-        t0 = token_block * T_TILE
-        for t in pl.pipeline(t0, t0 + T_TILE, stage=2):
+    for block in pl.spmd((t_dim // t_tile) * hc_mult, name_hint="hc_post"):
+        token_block = block // hc_mult
+        out_h = block % hc_mult
+        t0 = token_block * t_tile
+        for t in pl.pipeline(t0, t0 + t_tile, stage=2):
             post_w = pl.read(post, [t, out_h])
-            x_row = pl.cast(x[t : t + 1, 0:D], target_type=pl.FP32)
+            x_row = pl.cast(x[t : t + 1, 0:d], target_type=pl.FP32)
             y_row = pl.mul(x_row, post_w)
-            for in_h in pl.pipeline(HC_MULT, stage=4):
-                comb_w = pl.read(comb, [t, in_h * HC_MULT + out_h])
-                res_d = in_h * D
+            for in_h in pl.pipeline(hc_mult, stage=4):
+                comb_w = pl.read(comb, [t, in_h * hc_mult + out_h])
+                res_d = in_h * d
                 # residual is already FP32 (hc stream is FP32 end-to-end): no cast, read straight.
-                res_row = residual_flat[t : t + 1, res_d : res_d + D]
+                res_row = residual_flat[t : t + 1, res_d : res_d + d]
                 weighted = pl.mul(res_row, comb_w)
                 y_row = pl.add(y_row, weighted)
             # y is FP32 (feeds the next layer's hc_pre directly): no BF16 output cast.
-            y_flat[t : t + 1, out_h * D : out_h * D + D] = y_row
+            y_flat[t : t + 1, out_h * d : out_h * d + d] = y_row
     return y
 
 
-@pl.jit.inline
+@pl.expand
 def hc_post_prefill(
-    x: pl.Tensor[[T_DYN, D], pl.BF16],
-    residual: pl.Tensor[[T_DYN, HC_MULT, D], pl.FP32],
-    post: pl.Tensor[[T_DYN, HC_MULT], pl.FP32],
-    comb: pl.Tensor[[T_DYN, HC_MULT * HC_MULT], pl.FP32],
-    y: pl.Out[pl.Tensor[[T_DYN, HC_MULT, D], pl.FP32]],
-    num_tokens: pl.Scalar[pl.INT32],
+    x, residual, post, comb, y, num_tokens,
+    d=D, hc_mult=HC_MULT, t_tile=T_TILE,
+    fill_t_tile=INACTIVE_FILL_T_TILE, fill_d_tile=INACTIVE_FILL_D_TILE,
 ):
-    """Compute prefill active rows and deterministically pad the static tail."""
+    """Prefill post-mix: compute the active prefix, zero-fill the static tail.
+
+    Same contract as ``hc_post`` plus ``num_tokens`` (staged INT32) and the
+    inactive-tail fill tiling (``fill_d_tile`` must divide ``d``).
+    """
+    hc_dim = hc_mult * d
     t_dim = pl.tensor.dim(x, 0)
     active_tokens = pl.cast(num_tokens, pl.INDEX)
     if active_tokens < 0:
@@ -84,41 +89,41 @@ def hc_post_prefill(
     if active_tokens > t_dim:
         active_tokens = t_dim
 
-    residual_flat = pl.reshape(residual, [t_dim, HC_DIM])
-    y_flat = pl.reshape(y, [t_dim, HC_DIM])
-    active_tiles = (active_tokens + T_TILE - 1) // T_TILE
+    residual_flat = pl.reshape(residual, [t_dim, hc_dim])
+    y_flat = pl.reshape(y, [t_dim, hc_dim])
+    active_tiles = (active_tokens + t_tile - 1) // t_tile
 
     if active_tokens > 0:
-        for block in pl.spmd(active_tiles * HC_MULT, name_hint="hc_post_prefill"):
-            token_block = block // HC_MULT
-            out_h = block % HC_MULT
-            t0 = token_block * T_TILE
-            for t in pl.pipeline(t0, t0 + T_TILE, stage=2):
+        for block in pl.spmd(active_tiles * hc_mult, name_hint="hc_post_prefill"):
+            token_block = block // hc_mult
+            out_h = block % hc_mult
+            t0 = token_block * t_tile
+            for t in pl.pipeline(t0, t0 + t_tile, stage=2):
                 if t < active_tokens:
                     post_w = pl.read(post, [t, out_h])
-                    x_row = pl.cast(x[t : t + 1, 0:D], target_type=pl.FP32)
+                    x_row = pl.cast(x[t : t + 1, 0:d], target_type=pl.FP32)
                     y_row = pl.mul(x_row, post_w)
-                    for in_h in pl.pipeline(HC_MULT, stage=4):
-                        comb_w = pl.read(comb, [t, in_h * HC_MULT + out_h])
-                        res_d = in_h * D
-                        res_row = residual_flat[t : t + 1, res_d : res_d + D]
+                    for in_h in pl.pipeline(hc_mult, stage=4):
+                        comb_w = pl.read(comb, [t, in_h * hc_mult + out_h])
+                        res_d = in_h * d
+                        res_row = residual_flat[t : t + 1, res_d : res_d + d]
                         y_row = pl.add(y_row, pl.mul(res_row, comb_w))
-                    y_flat[t : t + 1, out_h * D : out_h * D + D] = y_row
+                    y_flat[t : t + 1, out_h * d : out_h * d + d] = y_row
 
     inactive_tokens = t_dim - active_tokens
     if inactive_tokens > 0:
-        inactive_tiles = (inactive_tokens + INACTIVE_FILL_T_TILE - 1) // INACTIVE_FILL_T_TILE
-        for fill_block in pl.spmd(inactive_tiles * HC_MULT, name_hint="hc_post_inactive_pad"):
-            fill_tile = fill_block // HC_MULT
-            out_h = fill_block % HC_MULT
-            fill_t0 = active_tokens + fill_tile * INACTIVE_FILL_T_TILE
-            zero = pl.full([1, INACTIVE_FILL_D_TILE], dtype=pl.FP32, value=0.0)
-            for fill_dt in pl.range(INACTIVE_FILL_T_TILE):
+        inactive_tiles = (inactive_tokens + fill_t_tile - 1) // fill_t_tile
+        for fill_block in pl.spmd(inactive_tiles * hc_mult, name_hint="hc_post_inactive_pad"):
+            fill_tile = fill_block // hc_mult
+            out_h = fill_block % hc_mult
+            fill_t0 = active_tokens + fill_tile * fill_t_tile
+            zero = pl.full([1, fill_d_tile], dtype=pl.FP32, value=0.0)
+            for fill_dt in pl.range(fill_t_tile):
                 fill_t = fill_t0 + fill_dt
                 if fill_t < t_dim:
-                    for fill_d0 in pl.range(0, D, INACTIVE_FILL_D_TILE):
-                        out_d0 = out_h * D + fill_d0
-                        y_flat[fill_t : fill_t + 1, out_d0 : out_d0 + INACTIVE_FILL_D_TILE] = zero
+                    for fill_d0 in pl.range(0, d, fill_d_tile):
+                        out_d0 = out_h * d + fill_d0
+                        y_flat[fill_t : fill_t + 1, out_d0 : out_d0 + fill_d_tile] = zero
     return y
 
 
