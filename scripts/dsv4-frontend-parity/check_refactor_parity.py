@@ -30,12 +30,9 @@ appear pre-pass. Dropping the pipeline also removes the flake-retry
 machinery entirely (it existed only to absorb that nondeterminism), so the
 verdict is deterministic and single-process.
 
-The default sweep is the mega-kernel set (decode/prefill fwd, decode/prefill
-mtp, lm_head): each stacks all 43 layers with separate HCA/CSA/SWA weight
-groups, so one run instantiates every attention variant, both compressor
-ratios, the indexer, and MoE. ``--module X`` checks one corpus module;
-``--all`` checks every corpus module (still pre-pass, still fast). A
-coverage report names corpus entrances the sweep did not exercise.
+    ``--module X`` checks one corpus module; the default sweep checks
+every corpus module (still pre-pass, still deterministic, ~2 min for the
+full net).
 
 Calibration contract: on the verbatim initial copy every case must be
 EQUAL. Live-only, no manifest pinning — a refactor whose result needs
@@ -63,9 +60,6 @@ import check_entrance_parity as CEP  # noqa: E402
 LIB_ROOT = SCRIPT_DIR.parents[1]
 BASELINE_DIR = LIB_ROOT / "models" / "deepseek" / "tracing-v4-pro"
 CANDIDATE_DIR = LIB_ROOT / "models" / "deepseek" / "refactor-v4-pro"
-
-# Mega kernels: each drives the full downstream tree through the lazy lane.
-MEGA_MODULES = ["decode_fwd", "prefill_fwd", "decode_mtp", "prefill_mtp", "lm_head"]
 
 SIDES = (("baseline", BASELINE_DIR), ("candidate", CANDIDATE_DIR))
 
@@ -147,7 +141,6 @@ def run_sweep(modules: list[str]) -> int:
     print(f"{'module':<32} {'case':<5} {'tier':<6} {'verdict':<12} detail")
     print("-" * 110, flush=True)
     summary: dict[str, int] = {}
-    reached: set[str] = set()
 
     def row(module: str, rec: dict[str, Any]) -> None:
         print(
@@ -192,7 +185,6 @@ def run_sweep(modules: list[str]) -> int:
                     )[:200],
                 )
             elif b["verdict"] == "BUILT":
-                reached |= set(CEP._fn_map(b["prog"]))
                 c.update(CEP._compare_programs(b["prog"], c["prog"]))
             row(m, c)
 
@@ -200,43 +192,15 @@ def run_sweep(modules: list[str]) -> int:
     print(
         f"TOTAL: {sum(summary.values())} cases: " + ", ".join(f"{k}={v}" for k, v in sorted(summary.items()))
     )
-    # Coverage net (name heuristic): a corpus entrance is exercised if its
-    # module stem (minus the decode_/prefill_ phase prefix) names a function
-    # in some built program, ignoring underscores (rmsnorm -> rms_norm).
-    # Informational — a gap means the mega kernels never reached that
-    # entrance, not a failure.
-    corpus_modules = CEP._module_names()
-
-    def _hit(stem: str) -> bool:
-        for prefix in ("decode_", "prefill_"):
-            if stem.startswith(prefix):
-                stem = stem[len(prefix) :]
-        key = stem.replace("_", "")
-        return any(key in fn.replace("_", "") for fn in reached)
-
-    uncovered = [m for m in corpus_modules if m not in modules and not _hit(m)]
-    print(
-        f"coverage: {len(corpus_modules) - len(uncovered)}/{len(corpus_modules)} corpus modules exercised"
-        f" (name heuristic); not exercised: {', '.join(uncovered) if uncovered else 'none'}",
-        flush=True,
-    )
     return 0 if summary and all(k in ("EQUAL", "SKIP_SHAPE") for k in summary) else 1
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--module", type=str, default=None, help="single corpus module (e.g. moe)")
-    parser.add_argument(
-        "--all", action="store_true", help="sweep every corpus module instead of the mega-kernel set"
-    )
     args = parser.parse_args()
 
-    if args.module:
-        modules = [args.module]
-    elif args.all:
-        modules = CEP._module_names()
-    else:
-        modules = MEGA_MODULES
+    modules = [args.module] if args.module else CEP._module_names()
     _stub_value_randomization()
     return run_sweep(modules)
 
