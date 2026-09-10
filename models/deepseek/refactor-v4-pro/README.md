@@ -230,8 +230,40 @@ the touched module's entrance-parity record (see the ladder above).
 
 ## Parked units (attempted, reverted, root-caused)
 
-(None currently parked. The historical record below is kept for the
-root-cause knowledge.)
+## Parked units (attempted, reverted, root-caused)
+
+**`sparse_attn_swa` shape inference (parked 2026-09-10).** The landed flip
+(commit 1 of the unit) keeps `t` as an explicit host knob. Promoting the knob
+to `t_dim = pl.tensor.dim(q, 0)` inference was attempted three ways and each
+hit a wall, all root-caused:
+
+1. **Verifier-strengthening (refactor-only).** Folding dim reads on
+   const-extent operands to ConstInt (plus const arithmetic, const-predicate
+   ifs, and single-def const propagation through expressions *and* type
+   extents) makes the module converge — but type-extent substitution needs a
+   function-body rebuild the Python bindings cannot express (`Function.body`
+   is readonly; the constructor drops `param_directions`), so the cleanup
+   crashes at the entrances. Parked until the bindings (or a C++ Simplify
+   dim-fold) can express it.
+2. **Full mirror (both corpora).** Tier-1 EQUAL on the module is easy (identical
+   source), but the mirrored program fails the *Default* pipeline: tile ops in
+   tiled scopes demand compile-time-constant shapes
+   (`tile.create`/`tile.full ... must be a compile-time constant`), and this
+   kernel's tiled scopes bake `[T, ...]` shapes — the `rope_cs` block builds
+   whole `[T, rope_dim]` tables in one CORE_GROUP task. Scalar pads can be
+   re-expressed as host knobs (`pad_rows`, the GEMM M-padding), but `[T, ...]`-
+   shaped tiled blocks cannot without restructuring the task decomposition.
+3. **Restructuring the tiled blocks t_tile-granular** (staged degrees, const
+   tile shapes — the `rmsnorm` pattern) is the real fix, but it changes the
+   traced scope structure vs the frozen AST corpus — a divergence outside the
+   known semantics-neutral classes, so it is a device-golden-owed structure
+   unit, not a mirror.
+
+Recipe knowledge banked en route (recorded above): the scratch-typing rule
+(const-typed scratch next to a staged-typed rebind splits the in-place chain
+and derives an Unroll carry), and the pad-knob pattern (host facts for
+zero-fill extents in tiled scopes).
+
 
 **`mtp_projection` (parked 2026-09-10; landed same day).** The first
 attempt probed three wrapper shapes (bare-return impl, value-crossing
