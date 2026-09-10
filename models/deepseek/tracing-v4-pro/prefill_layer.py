@@ -60,6 +60,7 @@ from moe import (
     moe,
 )
 from config import FLASH as MODEL_CONFIG
+from rank_dispatch import rank_loop
 from prefill_attention_swa import (
     BLOCK_NUM as SWA_ORI_BLOCK_NUM,
     BLOCK_SIZE as SWA_BLOCK_SIZE,
@@ -504,16 +505,8 @@ def l3_prefill_layer(
     routed_y_buf_buf = pld.alloc_window_buffer([N_ROUTES, D], dtype=pl.BF16)
     combine_arrived_buf = pld.alloc_window_buffer([N_RANKS, 1], dtype=pl.INT32)
 
-    for rank in pl.range(pld.world_size()):
-        recv_meta = pld.window(recv_meta_buf, [N_RANKS, N_LOCAL], dtype=pl.INT32)
-        recv_x = pld.window(recv_x_buf, [N_LOCAL * RECV_MAX, D], dtype=pl.INT8)
-        recv_aux = pld.window(recv_aux_buf, [N_LOCAL * RECV_MAX, AUX_PAD], dtype=pl.FP32)
-        recv_route = pld.window(recv_route_buf, [N_LOCAL * RECV_MAX, IDX_PAD], dtype=pl.INT32)
-        arrived = pld.window(arrived_buf, [N_RANKS, 1], dtype=pl.INT32)
-        data_arrived = pld.window(data_arrived_buf, [N_RANKS, 1], dtype=pl.INT32)
-        routed_y_buf = pld.window(routed_y_buf_buf, [N_ROUTES, D], dtype=pl.BF16)
-        combine_arrived = pld.window(combine_arrived_buf, [N_RANKS, 1], dtype=pl.INT32)
-        prefill_layer_core(
+    rank_loop(
+        lambda rank: prefill_layer_core(
             x_hc[rank],
             seq_lens[rank], chunk_lens[rank], chunk_offsets[rank], chunk_tile_offsets[rank],
             hc_attn_fn[rank], hc_attn_scale[rank], hc_attn_base[rank],
@@ -543,11 +536,19 @@ def l3_prefill_layer(
             shared_w1[rank], shared_w1_scale[rank], shared_w3[rank], shared_w3_scale[rank],
             shared_w2[rank], shared_w2_scale[rank],
             x_next[rank],
-            recv_meta, recv_x, recv_aux, recv_route, arrived, data_arrived,
-            routed_y_buf, combine_arrived,
+            pld.window(recv_meta_buf, [N_RANKS, N_LOCAL], dtype=pl.INT32),
+            pld.window(recv_x_buf, [N_LOCAL * RECV_MAX, D], dtype=pl.INT8),
+            pld.window(recv_aux_buf, [N_LOCAL * RECV_MAX, AUX_PAD], dtype=pl.FP32),
+            pld.window(recv_route_buf, [N_LOCAL * RECV_MAX, IDX_PAD], dtype=pl.INT32),
+            pld.window(arrived_buf, [N_RANKS, 1], dtype=pl.INT32),
+            pld.window(data_arrived_buf, [N_RANKS, 1], dtype=pl.INT32),
+            pld.window(routed_y_buf_buf, [N_ROUTES, D], dtype=pl.BF16),
+            pld.window(combine_arrived_buf, [N_RANKS, 1], dtype=pl.INT32),
             layer_id, rank,
             device=rank,
         )
+    )
+
 
 
 HOST_TENSOR_ORDER = (
