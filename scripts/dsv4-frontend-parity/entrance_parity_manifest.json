@@ -89,14 +89,6 @@
  },
  {
   "case": 0,
-  "detail": "function-set mismatch: tracing-only=[] ast-only=['shared_routed']",
-  "module": "prefill_fwd",
-  "pinned": "2026-09-08T09:19:28",
-  "tier": "eager",
-  "verdict": "DIFFER"
- },
- {
-  "case": 0,
   "detail": "3 functions",
   "module": "rmsnorm",
   "pinned": "2026-09-08T17:17:30",
@@ -300,6 +292,14 @@
   "detail": "combine_wait: Structural equality assertion failed at: params[0]; combine_wait_0: Structural equality assertion failed at: params[0]; combine_wait_1: Structural equality assertion failed at: params[0]; combine_wait_2: Structural equality assertion failed at: params[0]",
   "module": "decode_fwd",
   "pinned": "2026-09-09T21:21:28",
+  "tier": "eager",
+  "verdict": "DIFFER"
+ },
+ {
+  "case": 0,
+  "detail": "combine_wait: Structural equality assertion failed at: params[0]; combine_wait_0: Structural equality assertion failed at: params[0]; combine_wait_1: Structural equality assertion failed at: params[0]; combine_wait_2: Structural equality assertion failed at: params[0]",
+  "module": "prefill_fwd",
+  "pinned": "2026-09-09T21:31:17",
   "tier": "eager",
   "verdict": "DIFFER"
  }

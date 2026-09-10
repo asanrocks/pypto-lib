@@ -60,6 +60,7 @@ from moe import (
     moe,
 )
 from config import FLASH as MODEL_CONFIG
+from rank_dispatch import rank_loop
 from prefill_attention_swa import (
     build_tensor_specs as build_swa_attention_tensor_specs,
     prefill_attention_swa,
@@ -669,16 +670,8 @@ def l3_prefill_fwd(
         shared_w1, shared_w1_scale, shared_w3, shared_w3_scale, shared_w2, shared_w2_scale,
     )
 
-    for r in pl.range(pld.world_size()):
-        recv_meta: pld.DistributedTensor[[N_RANKS, N_LOCAL], pl.INT32] = pld.window(recv_meta_buf, [N_RANKS, N_LOCAL], dtype=pl.INT32)
-        recv_x: pld.DistributedTensor[[N_LOCAL * RECV_MAX, D], pl.INT8] = pld.window(recv_x_buf, [N_LOCAL * RECV_MAX, D], dtype=pl.INT8)
-        recv_aux: pld.DistributedTensor[[N_LOCAL * RECV_MAX, AUX_PAD], pl.FP32] = pld.window(recv_aux_buf, [N_LOCAL * RECV_MAX, AUX_PAD], dtype=pl.FP32)
-        recv_route: pld.DistributedTensor[[N_LOCAL * RECV_MAX, IDX_PAD], pl.INT32] = pld.window(recv_route_buf, [N_LOCAL * RECV_MAX, IDX_PAD], dtype=pl.INT32)
-        arrived: pld.DistributedTensor[[N_RANKS, 1], pl.INT32] = pld.window(arrived_buf, [N_RANKS, 1], dtype=pl.INT32)
-        data_arrived: pld.DistributedTensor[[N_RANKS, 1], pl.INT32] = pld.window(data_arrived_buf, [N_RANKS, 1], dtype=pl.INT32)
-        routed_y_buf: pld.DistributedTensor[[N_ROUTES, D], pl.BF16] = pld.window(routed_y_buf_buf, [N_ROUTES, D], dtype=pl.BF16)
-        combine_arrived: pld.DistributedTensor[[N_RANKS, 1], pl.INT32] = pld.window(combine_arrived_buf, [N_RANKS, 1], dtype=pl.INT32)
-        prefill_fwd(
+    rank_loop(
+        lambda r: prefill_fwd(
             x_hc[r],
             *attn_stacks[r],
             cmp_kv[r],
@@ -726,19 +719,21 @@ def l3_prefill_fwd(
             final_norm_w[r],
             pre_hc_hidden_out[r],
             hidden_out[r],
-            recv_meta,
-            recv_x,
-            recv_aux,
-            recv_route,
-            arrived,
-            data_arrived,
-            routed_y_buf,
-            combine_arrived,
+            pld.window(recv_meta_buf, [N_RANKS, N_LOCAL], dtype=pl.INT32),
+            pld.window(recv_x_buf, [N_LOCAL * RECV_MAX, D], dtype=pl.INT8),
+            pld.window(recv_aux_buf, [N_LOCAL * RECV_MAX, AUX_PAD], dtype=pl.FP32),
+            pld.window(recv_route_buf, [N_LOCAL * RECV_MAX, IDX_PAD], dtype=pl.INT32),
+            pld.window(arrived_buf, [N_RANKS, 1], dtype=pl.INT32),
+            pld.window(data_arrived_buf, [N_RANKS, 1], dtype=pl.INT32),
+            pld.window(routed_y_buf_buf, [N_ROUTES, D], dtype=pl.BF16),
+            pld.window(combine_arrived_buf, [N_RANKS, 1], dtype=pl.INT32),
             *moe_stacks[r],
             r,
             num_tokens,
             device=r,
         )
+    )
+
 
 
 # ---------------------------------------------------------------------------
