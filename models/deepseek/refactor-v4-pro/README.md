@@ -39,7 +39,15 @@ v4-pro (AST, frozen) <--semantics--> tracing-v4-pro <--canonical IR--> refactor-
     — dropping it leaves a one-statement delta at the entrances), and
     **make single-kernel test wrappers void** (the jit-inline
     baseline's wrapper return types are `[]` after inlining —
-    returning the Out param pins a typed contract and diverges).
+    returning the Out param pins a typed contract and diverges). A
+    third refinement (`sparse_attn_swa`, 2026-09-10): **type scratch
+    buffers with the extent the rebind produces** — a const-typed
+    `create_tensor` feeding a rebind whose result type went staged (via
+    a shape-inferred operand) is a type change, so the relaxed-reassignment
+    rule starts a fresh let, the in-place chain splits, and ConvertToSSA
+    derives a loop carry the cleanup prefix cannot lower
+    (`ForKind::Unroll does not support iter_args`; root-caused with
+    `scripts/dsv4-frontend-parity/probe_unroll_carry.py`).
   - Module groupings, single-layer test wrappers, and their `__main__`
     entrances are unconstrained by the gate (the device CI owns them).
   - A programmatic coverage check enforces that the entrance set

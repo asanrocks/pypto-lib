@@ -161,7 +161,7 @@ def attention_swa(
     sparse_attn_swa(
         q, kv_cache_flat, swa_indices, sparse_bias,
         attn_sink, rope_cos_t, rope_sin_t,
-        wo_a, wo_b, wo_b_scale, attn_out,
+        OProj(wo_a, wo_b, wo_b_scale), attn_out,
     )
 
     hc_post(attn_out, x_hc, post_t, comb_t, x_out)
