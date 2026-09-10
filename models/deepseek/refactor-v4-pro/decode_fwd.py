@@ -13,6 +13,7 @@
 
 import argparse
 import dataclasses
+from typing import Any
 
 import pypto.language as pl
 import pypto.language.distributed as pld
@@ -102,17 +103,16 @@ assert HCA_CMP_MAX_BLOCKS == CSA_CMP_MAX_BLOCKS, "unified host shares cmp_block_
 from layering import AttnStacks, MoeStacks, attn_head, attn_out, layer_moe
 from packs import (
     CmpState,
-    CmpWeights,
     CsaSlots,
     HcaSlots,
     IdxKv,
-    IdxWeights,
     KvPools,
     MoeWindows,
     Pack,
     SeqMeta,
     SwaKv,
 )
+from tensor_pack import layer_view
 
 MODEL_NUM_LAYERS = MODEL_CONFIG.num_hidden_layers
 FWD_NUM_LAYERS = 43
@@ -183,90 +183,101 @@ RESIDENT_CACHE_OUTPUT_NAMES = CACHE_POOL_NAMES
 class CsaStacks(Pack):
     """The per-CSA-layer-stacked compressor/indexer weights (decode_fwd's params)."""
 
-    csa_cmp_wkv: pl.Tensor
-    csa_cmp_wgate: pl.Tensor
-    csa_cmp_ape: pl.Tensor
-    csa_cmp_norm_w: pl.Tensor
-    csa_compress_state: pl.Tensor
-    csa_idx_wq_b: pl.Tensor
-    csa_idx_wq_b_scale: pl.Tensor
-    csa_weights_proj: pl.Tensor
-    csa_hadamard_idx: pl.Tensor
-    csa_inner_wkv: pl.Tensor
-    csa_inner_wgate: pl.Tensor
-    csa_inner_ape: pl.Tensor
-    csa_inner_norm_w: pl.Tensor
-    csa_inner_compress_state: pl.Tensor
+    csa_cmp_wkv: pl.Tensor[[Any, D], pl.BF16]
+    csa_cmp_wgate: pl.Tensor[[Any, D], pl.BF16]
+    csa_cmp_ape: pl.Tensor[[Any, CSA_MAIN_OUT_DIM], pl.FP32]
+    csa_cmp_norm_w: pl.Tensor[[Any], pl.BF16]
+    csa_compress_state: pl.Tensor[[Any, CSA_MAIN_STATE_BLOCK_SIZE, CSA_MAIN_STATE_DIM], pl.FP32]
+    csa_idx_wq_b: pl.Tensor[[Any, CSA_IDX_N_HEADS * CSA_IDX_HEAD_DIM], pl.INT8]
+    csa_idx_wq_b_scale: pl.Tensor[[Any], pl.FP32]
+    csa_weights_proj: pl.Tensor[[Any, CSA_IDX_N_HEADS], pl.BF16]
+    csa_hadamard_idx: pl.Tensor[[Any, CSA_IDX_HEAD_DIM], pl.BF16]
+    csa_inner_wkv: pl.Tensor[[Any, D], pl.BF16]
+    csa_inner_wgate: pl.Tensor[[Any, D], pl.BF16]
+    csa_inner_ape: pl.Tensor[[Any, CSA_INNER_OUT_DIM], pl.FP32]
+    csa_inner_norm_w: pl.Tensor[[Any], pl.BF16]
+    csa_inner_compress_state: pl.Tensor[[Any, CSA_INNER_STATE_BLOCK_SIZE, CSA_INNER_STATE_DIM], pl.FP32]
+
+
+@dataclasses.dataclass(frozen=True)
+class CsaMainCmp(Pack):
+    """One CSA kind-layer's main compressor weights (concrete decode geometry)."""
+
+    wkv: pl.Tensor[[CSA_MAIN_OUT_DIM, D], pl.BF16]
+    wgate: pl.Tensor[[CSA_MAIN_OUT_DIM, D], pl.BF16]
+    ape: pl.Tensor[[CSA_COMPRESS_RATIO, CSA_MAIN_OUT_DIM], pl.FP32]
+    norm_w: pl.Tensor[[HEAD_DIM], pl.BF16]
+
+
+@dataclasses.dataclass(frozen=True)
+class CsaIdxW(Pack):
+    """One CSA kind-layer's indexer weights (concrete decode geometry)."""
+
+    wq_b: pl.Tensor[[Q_LORA, CSA_IDX_N_HEADS * CSA_IDX_HEAD_DIM], pl.INT8]
+    wq_b_scale: pl.Tensor[[CSA_IDX_N_HEADS * CSA_IDX_HEAD_DIM], pl.FP32]
+    weights_proj: pl.Tensor[[D, CSA_IDX_N_HEADS], pl.BF16]
+    hadamard_idx: pl.Tensor[[CSA_IDX_HEAD_DIM, CSA_IDX_HEAD_DIM], pl.BF16]
+
+
+@dataclasses.dataclass(frozen=True)
+class CsaInnerCmp(Pack):
+    """One CSA kind-layer's inner compressor weights (concrete decode geometry)."""
+
+    wkv: pl.Tensor[[CSA_INNER_OUT_DIM, D], pl.BF16]
+    wgate: pl.Tensor[[CSA_INNER_OUT_DIM, D], pl.BF16]
+    ape: pl.Tensor[[CSA_COMPRESS_RATIO, CSA_INNER_OUT_DIM], pl.FP32]
+    norm_w: pl.Tensor[[CSA_IDX_HEAD_DIM], pl.BF16]
 
 
 @dataclasses.dataclass(frozen=True)
 class CsaKindView(Pack):
     """One CSA kind-layer's operand groups (block tables joined at the call)."""
 
-    main_w: CmpWeights
-    main_state: pl.Tensor
-    idx_w: IdxWeights
-    inner_w: CmpWeights
-    inner_state: pl.Tensor
+    main_w: CsaMainCmp
+    main_state: pl.Tensor[[CSA_MAIN_STATE_BLOCK_NUM, CSA_MAIN_STATE_BLOCK_SIZE, CSA_MAIN_STATE_DIM], pl.FP32]
+    idx_w: CsaIdxW
+    inner_w: CsaInnerCmp
+    inner_state: pl.Tensor[[CSA_INNER_STATE_BLOCK_NUM, CSA_INNER_STATE_BLOCK_SIZE, CSA_INNER_STATE_DIM], pl.FP32]
 
 
 @dataclasses.dataclass(frozen=True)
 class HcaStacks(Pack):
     """The per-HCA-layer-stacked compressor weights (decode_fwd's params)."""
 
-    hca_cmp_wkv: pl.Tensor
-    hca_cmp_wgate: pl.Tensor
-    hca_cmp_ape: pl.Tensor
-    hca_cmp_norm_w: pl.Tensor
-    hca_compress_state: pl.Tensor
+    hca_cmp_wkv: pl.Tensor[[Any, D], pl.BF16]
+    hca_cmp_wgate: pl.Tensor[[Any, D], pl.BF16]
+    hca_cmp_ape: pl.Tensor[[Any, HCA_MAIN_OUT_DIM], pl.FP32]
+    hca_cmp_norm_w: pl.Tensor[[Any], pl.BF16]
+    hca_compress_state: pl.Tensor[[Any, HCA_COMPRESS_STATE_BLOCK_SIZE, HCA_COMPRESS_STATE_DIM], pl.FP32]
+
+
+@dataclasses.dataclass(frozen=True)
+class HcaMainCmp(Pack):
+    """One HCA kind-layer's compressor weights (concrete decode geometry)."""
+
+    wkv: pl.Tensor[[HCA_MAIN_OUT_DIM, D], pl.BF16]
+    wgate: pl.Tensor[[HCA_MAIN_OUT_DIM, D], pl.BF16]
+    ape: pl.Tensor[[HCA_COMPRESS_RATIO, HCA_MAIN_OUT_DIM], pl.FP32]
+    norm_w: pl.Tensor[[HEAD_DIM], pl.BF16]
 
 
 @dataclasses.dataclass(frozen=True)
 class HcaKindView(Pack):
     """One HCA kind-layer's operand groups (block table joined at the call)."""
 
-    main_w: CmpWeights
-    main_state: pl.Tensor
+    main_w: HcaMainCmp
+    main_state: pl.Tensor[[HCA_COMPRESS_STATE_BLOCK_NUM, HCA_COMPRESS_STATE_BLOCK_SIZE, HCA_COMPRESS_STATE_DIM], pl.FP32]
 
 
-@pl.expand
-def csa_kind(s: CsaStacks, i) -> CsaKindView:
-    """Slice one CSA kind-layer's compressor/indexer groups (i = kind-layer index)."""
-    csa_cmp_wkv = pl.slice(s.csa_cmp_wkv, [CSA_MAIN_OUT_DIM, D], [i * CSA_MAIN_OUT_DIM, 0])
-    csa_cmp_wgate = pl.slice(s.csa_cmp_wgate, [CSA_MAIN_OUT_DIM, D], [i * CSA_MAIN_OUT_DIM, 0])
-    csa_cmp_ape = pl.slice(s.csa_cmp_ape, [CSA_COMPRESS_RATIO, CSA_MAIN_OUT_DIM], [i * CSA_COMPRESS_RATIO, 0])
-    csa_cmp_norm_w = pl.slice(s.csa_cmp_norm_w, [HEAD_DIM], [i * HEAD_DIM])
-    csa_compress_state = pl.slice(s.csa_compress_state, [CSA_MAIN_STATE_BLOCK_NUM, CSA_MAIN_STATE_BLOCK_SIZE, CSA_MAIN_STATE_DIM], [i * CSA_MAIN_STATE_BLOCK_NUM, 0, 0])
-    csa_idx_wq_b = pl.slice(s.csa_idx_wq_b, [Q_LORA, CSA_IDX_N_HEADS * CSA_IDX_HEAD_DIM], [i * Q_LORA, 0])
-    csa_idx_wq_b_scale = pl.slice(s.csa_idx_wq_b_scale, [CSA_IDX_N_HEADS * CSA_IDX_HEAD_DIM], [i * CSA_IDX_N_HEADS * CSA_IDX_HEAD_DIM])
-    csa_weights_proj = pl.slice(s.csa_weights_proj, [D, CSA_IDX_N_HEADS], [i * D, 0])
-    csa_hadamard_idx = pl.slice(s.csa_hadamard_idx, [CSA_IDX_HEAD_DIM, CSA_IDX_HEAD_DIM], [i * CSA_IDX_HEAD_DIM, 0])
-    csa_inner_wkv = pl.slice(s.csa_inner_wkv, [CSA_INNER_OUT_DIM, D], [i * CSA_INNER_OUT_DIM, 0])
-    csa_inner_wgate = pl.slice(s.csa_inner_wgate, [CSA_INNER_OUT_DIM, D], [i * CSA_INNER_OUT_DIM, 0])
-    csa_inner_ape = pl.slice(s.csa_inner_ape, [CSA_COMPRESS_RATIO, CSA_INNER_OUT_DIM], [i * CSA_COMPRESS_RATIO, 0])
-    csa_inner_norm_w = pl.slice(s.csa_inner_norm_w, [CSA_IDX_HEAD_DIM], [i * CSA_IDX_HEAD_DIM])
-    csa_inner_compress_state = pl.slice(s.csa_inner_compress_state, [CSA_INNER_STATE_BLOCK_NUM, CSA_INNER_STATE_BLOCK_SIZE, CSA_INNER_STATE_DIM], [i * CSA_INNER_STATE_BLOCK_NUM, 0, 0])
-    return CsaKindView(
-        main_w=CmpWeights(csa_cmp_wkv, csa_cmp_wgate, csa_cmp_ape, csa_cmp_norm_w),
-        main_state=csa_compress_state,
-        idx_w=IdxWeights(csa_idx_wq_b, csa_idx_wq_b_scale, csa_weights_proj, csa_hadamard_idx),
-        inner_w=CmpWeights(csa_inner_wkv, csa_inner_wgate, csa_inner_ape, csa_inner_norm_w),
-        inner_state=csa_inner_compress_state,
-    )
+csa_kind = layer_view(
+    "csa_kind", CsaStacks, CsaKindView, env=globals(),
+    doc="Slice one CSA kind-layer's compressor/indexer groups (i = kind-layer index).",
+)
 
-
-@pl.expand
-def hca_kind(s: HcaStacks, i) -> HcaKindView:
-    """Slice one HCA kind-layer's compressor groups (i = kind-layer index)."""
-    hca_cmp_wkv = pl.slice(s.hca_cmp_wkv, [HCA_MAIN_OUT_DIM, D], [i * HCA_MAIN_OUT_DIM, 0])
-    hca_cmp_wgate = pl.slice(s.hca_cmp_wgate, [HCA_MAIN_OUT_DIM, D], [i * HCA_MAIN_OUT_DIM, 0])
-    hca_cmp_ape = pl.slice(s.hca_cmp_ape, [HCA_COMPRESS_RATIO, HCA_MAIN_OUT_DIM], [i * HCA_COMPRESS_RATIO, 0])
-    hca_cmp_norm_w = pl.slice(s.hca_cmp_norm_w, [HEAD_DIM], [i * HEAD_DIM])
-    hca_compress_state = pl.slice(s.hca_compress_state, [HCA_COMPRESS_STATE_BLOCK_NUM, HCA_COMPRESS_STATE_BLOCK_SIZE, HCA_COMPRESS_STATE_DIM], [i * HCA_COMPRESS_STATE_BLOCK_NUM, 0, 0])
-    return HcaKindView(
-        main_w=CmpWeights(hca_cmp_wkv, hca_cmp_wgate, hca_cmp_ape, hca_cmp_norm_w),
-        main_state=hca_compress_state,
-    )
+hca_kind = layer_view(
+    "hca_kind", HcaStacks, HcaKindView, env=globals(),
+    doc="Slice one HCA kind-layer's compressor groups (i = kind-layer index).",
+)
 
 
 @pl.jit(auto_scope=False)
