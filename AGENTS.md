@@ -81,5 +81,8 @@ Every executable kernel or model script generally accepts
 `refactor-v4-pro` (the active refactor; see its `README.md` for the pack
 vocabulary, layering views, and the IR seam rules). The oracle is
 `scripts/dsv4-frontend-parity/check_refactor_parity.py` — every
-refactor-v4-pro commit must verify pre-pass EQUAL ("same program, better
-source"); `scripts/dsv4-frontend-parity/README.md` covers the full ladder.
+refactor-v4-pro commit must verify green: `EQUAL` (pre-pass already
+matches) or `EQUAL_CANONICAL` (matches through the canonical form — the
+expected landing for internal-boundary refactors; the tier is
+diagnostic, not severity); `scripts/dsv4-frontend-parity/README.md`
+covers the full ladder.
