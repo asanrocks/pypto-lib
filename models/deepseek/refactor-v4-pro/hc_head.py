@@ -66,38 +66,61 @@ assert (DECODE_BATCH * DECODE_SEQ) % TRANSPOSE_T_TILE == 0 and (PREFILL_BATCH * 
 assert DECODE_BATCH * DECODE_SEQ <= LINEAR_T_TILE
 assert T_MAX % LINEAR_T_TILE == 0
 
-@pl.jit.inline
-def hc_head(
-    x_hc: pl.Tensor[[T_DYN, HC_MULT, D], pl.FP32],
-    hc_head_fn: pl.Tensor[[HC_MULT, HC_DIM], pl.FP32],
-    hc_head_scale: pl.Tensor[[1], pl.FP32],
-    hc_head_base: pl.Tensor[[HC_MULT], pl.FP32],
-    y: pl.Tensor[[T_DYN, D], pl.BF16],
-):
+@pl.expand
+def hc_head(x_hc, hc_head_fn, hc_head_scale, hc_head_base, y, d=D, hc_mult=HC_MULT, eps=EPS, hc_eps=HC_EPS, t_max=T_MAX):
+    """The hyper-connections head: rms-norm the hc stack, project it through
+    ``hc_head_fn``, and reduce the per-head gates onto the model stream.
+
+    Contract: ``x_hc`` is ``[T, hc_mult, d]`` FP32; ``hc_head_fn`` is
+    ``[hc_mult, hc_mult * d]``; ``hc_head_scale`` is ``[1]``;
+    ``hc_head_base`` is ``[hc_mult]``; ``y`` is ``[T, d]`` BF16. The 4-way
+    reduce is hardcoded for ``hc_mult == 4``; the fixed-size token tiles
+    must divide ``T`` and ``T <= t_max`` (the staging-buffer bound). The
+    tiling policy below is the block's own scheduling decision.
+    """
+    hc_dim = hc_mult * d
+    hc_dim_inv = 1.0 / hc_dim
+    # tiling
+    hc_pad = 16
+    t_tile = 8
+    linear_t_tile = 16
+    transpose_t_tile = 8
+    rms_k_chunk = 512
+    linear_k_chunk = 256  # cube K-fragment per matmul call; keeps Mat at 352KB (< 512KB L1)
+    d_chunk = 512
+    linear_ok = 8
+    rms_k_blocks = hc_dim // rms_k_chunk
+    d_blocks = d // d_chunk
+    linear_k_per_split = hc_dim // linear_ok
+    linear_chunks_per_split = linear_k_per_split // linear_k_chunk
+    assert hc_mult == 4, f"hc_head reduce is hardcoded for hc_mult == 4, got {hc_mult}"
+    assert hc_dim % linear_ok == 0 and linear_k_per_split % linear_k_chunk == 0
+    assert t_max % linear_t_tile == 0
+
     t_dim = pl.tensor.dim(x_hc, 0)
-    t_linear = pl.max(t_dim, LINEAR_T_TILE)
-    x_flat = pl.reshape(x_hc, [t_dim, HC_DIM])
-    y_flat = pl.reshape(y, [t_dim, D])
-    inv_rms = pl.create_tensor([T_MAX, 1], dtype=pl.FP32)
+    t_linear = pl.max(t_dim, linear_t_tile)
+    x_flat = pl.reshape(x_hc, [t_dim, hc_dim])
+    y_flat = pl.reshape(y, [t_dim, d])
+    inv_rms = pl.create_tensor([t_max, 1], dtype=pl.FP32)
     # x arrives as FP32 (hc residual stream is FP32 end-to-end), so there is no
     # x_fp32 staging buffer: the head-projection matmul (pure-AIC) and the inv_rms
     # reduce below read x_flat directly.
-    mixes_raw = pl.create_tensor([T_MAX, HC_PAD], dtype=pl.FP32)
-    pre_t = pl.create_tensor([HC_PAD, T_MAX], dtype=pl.FP32)
+    mixes_raw = pl.create_tensor([t_max, hc_pad], dtype=pl.FP32)
+    pre_t = pl.create_tensor([hc_pad, t_max], dtype=pl.FP32)
 
     # inv_rms scope: read the FP32 activations back and reduce sum-of-squares -> rsqrt.
-    for t in pl.spmd(t_dim // T_TILE, name_hint="hc_head_rms", allow_early_resolve=True):
-        t0 = t * T_TILE
-        sq_sum = pl.full([1, T_TILE], dtype=pl.FP32, value=0.0)
-        for kb in pl.pipeline(RMS_K_BLOCKS, stage=4):
-            k0 = kb * RMS_K_CHUNK
-            x_chunk = x_flat[t0 : t0 + T_TILE, k0 : k0 + RMS_K_CHUNK]
+    for t in pl.spmd(t_dim // t_tile, name_hint="hc_head_rms", allow_early_resolve=True):
+        t0 = t * t_tile
+        sq_sum = pl.full([1, t_tile], dtype=pl.FP32, value=0.0)
+        for kb in pl.pipeline(rms_k_blocks, stage=4):
+            k0 = kb * rms_k_chunk
+            x_chunk = x_flat[t0 : t0 + t_tile, k0 : k0 + rms_k_chunk]
             sq_sum = pl.add(
                 sq_sum,
-                pl.reshape(pl.row_sum(pl.mul(x_chunk, x_chunk)), [1, T_TILE]),
+                pl.reshape(pl.row_sum(pl.mul(x_chunk, x_chunk)), [1, t_tile]),
             )
-        head_var = pl.add(pl.mul(sq_sum, HC_DIM_INV), EPS)
-        inv = pl.reshape(pl.rsqrt(head_var, high_precision=True), [T_TILE, 1])
+        head_var = pl.add(pl.mul(sq_sum, hc_dim_inv), eps)
+        inv = pl.reshape(pl.rsqrt(head_var, high_precision=True), [t_tile, 1])
         inv_rms = pl.assemble(inv_rms, inv, [t0, 0])
 
     # Split-K head projection: zero-seed mixes_raw, then dispatch
@@ -105,24 +128,24 @@ def hc_head(
     # K-slice, reduces it, and atomic-adds its [T_TILE, HC_PAD] FP32 partial.
     # Token tiles touch disjoint rows, so only the LINEAR_OK tasks per row block
     # contend; the seed write -> atomic RMW WAW dependency orders seed first.
-    for tc in pl.spmd(t_linear // T_TILE, name_hint="hc_head_seed", allow_early_resolve=True):
-        ts0 = tc * T_TILE
-        mixes_raw[ts0 : ts0 + T_TILE, 0:HC_PAD] = pl.full(
-            [T_TILE, HC_PAD], dtype=pl.FP32, value=0.0
+    for tc in pl.spmd(t_linear // t_tile, name_hint="hc_head_seed", allow_early_resolve=True):
+        ts0 = tc * t_tile
+        mixes_raw[ts0 : ts0 + t_tile, 0:hc_pad] = pl.full(
+            [t_tile, hc_pad], dtype=pl.FP32, value=0.0
         )
 
-    for task in pl.spmd((t_linear // LINEAR_T_TILE) * LINEAR_OK, name_hint="hc_head_linear", allow_early_resolve=True):
-        t0 = (task // LINEAR_OK) * LINEAR_T_TILE
-        k_base = (task % LINEAR_OK) * LINEAR_K_PER_SPLIT
-        acc = pl.create_tensor([LINEAR_T_TILE, HC_PAD], dtype=pl.FP32)
-        for kb in pl.pipeline(0, LINEAR_CHUNKS_PER_SPLIT, stage=2):
-            k0 = k_base + kb * LINEAR_K_CHUNK
-            x_linear_chunk = x_flat[t0 : t0 + LINEAR_T_TILE, k0 : k0 + LINEAR_K_CHUNK]  # FP32 input -> pure-AIC matmul
+    for task in pl.spmd((t_linear // linear_t_tile) * linear_ok, name_hint="hc_head_linear", allow_early_resolve=True):
+        t0 = (task // linear_ok) * linear_t_tile
+        k_base = (task % linear_ok) * linear_k_per_split
+        acc = pl.create_tensor([linear_t_tile, hc_pad], dtype=pl.FP32)
+        for kb in pl.pipeline(0, linear_chunks_per_split, stage=2):
+            k0 = k_base + kb * linear_k_chunk
+            x_linear_chunk = x_flat[t0 : t0 + linear_t_tile, k0 : k0 + linear_k_chunk]  # FP32 input -> pure-AIC matmul
             w_chunk = pl.slice(
                 hc_head_fn,
-                [HC_PAD, LINEAR_K_CHUNK],
+                [hc_pad, linear_k_chunk],
                 [0, k0],
-                valid_shape=[HC_MULT, LINEAR_K_CHUNK],
+                valid_shape=[hc_mult, linear_k_chunk],
             )
             if kb == 0:
                 acc = pl.matmul(x_linear_chunk, w_chunk, b_trans=True, out_dtype=pl.FP32)
@@ -136,40 +159,40 @@ def hc_head(
     # straight into pre_t[:, tile]. The mixes and pre intermediates never touch GM.
     with pl.at(level=pl.Level.CORE_GROUP, name_hint="hc_head_pre_fused", allow_early_resolve=True):
         scale = pl.read(hc_head_scale, [0])
-        base = pl.reshape(pl.slice(hc_head_base, [HC_PAD], [0], valid_shape=[HC_MULT]), [1, HC_PAD])
-        for t0 in pl.pipeline(0, t_dim, TRANSPOSE_T_TILE, stage=2):
+        base = pl.reshape(pl.slice(hc_head_base, [hc_pad], [0], valid_shape=[hc_mult]), [1, hc_pad])
+        for t0 in pl.pipeline(0, t_dim, transpose_t_tile, stage=2):
             scaled = pl.row_expand_mul(
-                mixes_raw[t0 : t0 + TRANSPOSE_T_TILE, 0:HC_PAD],
-                inv_rms[t0 : t0 + TRANSPOSE_T_TILE, 0:1],
+                mixes_raw[t0 : t0 + transpose_t_tile, 0:hc_pad],
+                inv_rms[t0 : t0 + transpose_t_tile, 0:1],
             )
             logits = pl.add(
                 pl.mul(scaled, scale),
                 pl.col_expand(scaled, base),
             )
-            pre_val = pl.add(pl.recip(pl.add(pl.exp(pl.neg(logits)), 1.0)), HC_EPS)
-            pre_t[:, t0 : t0 + TRANSPOSE_T_TILE] = pl.transpose(pre_val, axis1=0, axis2=1)
+            pre_val = pl.add(pl.recip(pl.add(pl.exp(pl.neg(logits)), 1.0)), hc_eps)
+            pre_t[:, t0 : t0 + transpose_t_tile] = pl.transpose(pre_val, axis1=0, axis2=1)
 
-    for t0 in pl.parallel(0, t_dim, T_TILE):
+    for t0 in pl.parallel(0, t_dim, t_tile):
         with pl.at(level=pl.Level.CORE_GROUP, name_hint="hc_head_reduce", allow_early_resolve=True):
             # Per head h, pre_t[h] is a contiguous row of per-token scales; slice it
             # and reshape [1, T_TILE] -> [T_TILE, 1] for the row-broadcast multiply.
-            pre0 = pl.reshape(pre_t[0:1, t0 : t0 + T_TILE], [T_TILE, 1])
-            pre1 = pl.reshape(pre_t[1:2, t0 : t0 + T_TILE], [T_TILE, 1])
-            pre2 = pl.reshape(pre_t[2:3, t0 : t0 + T_TILE], [T_TILE, 1])
-            pre3 = pl.reshape(pre_t[3:4, t0 : t0 + T_TILE], [T_TILE, 1])
-            for db in pl.pipeline(D_BLOCKS, stage=2):
-                d0 = db * D_CHUNK
-                x_h0 = x_flat[t0 : t0 + T_TILE, 0 * D + d0 : 0 * D + d0 + D_CHUNK]
-                x_h1 = x_flat[t0 : t0 + T_TILE, 1 * D + d0 : 1 * D + d0 + D_CHUNK]
-                x_h2 = x_flat[t0 : t0 + T_TILE, 2 * D + d0 : 2 * D + d0 + D_CHUNK]
-                x_h3 = x_flat[t0 : t0 + T_TILE, 3 * D + d0 : 3 * D + d0 + D_CHUNK]
+            pre0 = pl.reshape(pre_t[0:1, t0 : t0 + t_tile], [t_tile, 1])
+            pre1 = pl.reshape(pre_t[1:2, t0 : t0 + t_tile], [t_tile, 1])
+            pre2 = pl.reshape(pre_t[2:3, t0 : t0 + t_tile], [t_tile, 1])
+            pre3 = pl.reshape(pre_t[3:4, t0 : t0 + t_tile], [t_tile, 1])
+            for db in pl.pipeline(d_blocks, stage=2):
+                d0 = db * d_chunk
+                x_h0 = x_flat[t0 : t0 + t_tile, 0 * d + d0 : 0 * d + d0 + d_chunk]
+                x_h1 = x_flat[t0 : t0 + t_tile, 1 * d + d0 : 1 * d + d0 + d_chunk]
+                x_h2 = x_flat[t0 : t0 + t_tile, 2 * d + d0 : 2 * d + d0 + d_chunk]
+                x_h3 = x_flat[t0 : t0 + t_tile, 3 * d + d0 : 3 * d + d0 + d_chunk]
                 y_tile = pl.add(
                     pl.add(pl.row_expand_mul(x_h0, pre0), pl.row_expand_mul(x_h1, pre1)),
                     pl.add(pl.row_expand_mul(x_h2, pre2), pl.row_expand_mul(x_h3, pre3)),
                 )
-                y_flat[t0 : t0 + T_TILE, d0 : d0 + D_CHUNK] = pl.cast(y_tile, target_type=pl.BF16, mode="rint")
+                y_flat[t0 : t0 + t_tile, d0 : d0 + d_chunk] = pl.cast(y_tile, target_type=pl.BF16, mode="rint")
 
-    y = pl.reshape(y_flat, [t_dim, D])
+    y = pl.reshape(y_flat, [t_dim, d])
     return y
 
 
