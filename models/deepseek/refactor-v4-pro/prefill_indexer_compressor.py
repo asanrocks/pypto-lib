@@ -461,6 +461,55 @@ def prefill_indexer_compressor(
     return idx_kv_cache_flat, idx_kv_scale_flat, compress_state_flat
 
 
+@pl.jit.inline
+def _compressor_shim(
+    x: pl.Tensor[[T, D], pl.BF16],
+    compress_state: pl.Tensor[[INNER_STATE_BLOCK_NUM, INNER_STATE_BLOCK_SIZE, COMPRESS_STATE_DIM], pl.FP32],
+    inner_compress_state_block_table: pl.Tensor[[INNER_STATE_MAX_BLOCKS], pl.INT32],
+    wkv: pl.Tensor[[OUT_DIM, D], pl.BF16],
+    wgate: pl.Tensor[[OUT_DIM, D], pl.BF16],
+    ape: pl.Tensor[[COMPRESS_RATIO, OUT_DIM], pl.FP32],
+    norm_w: pl.Tensor[[HEAD_DIM], pl.BF16],
+    freqs_cos: pl.Tensor[[MAX_SEQ_LEN, ROPE_HEAD_DIM], pl.BF16],
+    freqs_sin: pl.Tensor[[MAX_SEQ_LEN, ROPE_HEAD_DIM], pl.BF16],
+    hadamard: pl.Tensor[[HEAD_DIM, HEAD_DIM], pl.BF16],
+    idx_kv_cache: pl.Out[pl.Tensor[[PREFILL_IDX_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], pl.INT8]],
+    idx_kv_scale: pl.Out[pl.Tensor[[PREFILL_IDX_BLOCK_NUM, BLOCK_SIZE, 1, 1], pl.FP32]],
+    idx_block_table: pl.Tensor[[IDX_CACHE_MAX_BLOCKS], pl.INT32],
+    position_ids: pl.Tensor[[T], pl.INT32],
+    num_tokens: pl.Scalar[pl.INT32],
+    idx_slot_mapping: pl.Tensor[[T], pl.INT64],
+    inner_state_slot_mapping: pl.Tensor[[T], pl.INT64],
+):
+    """The jit-inline ABI hop over the ``prefill_indexer_compressor``
+    expansion.
+
+    A flipped indexer's expansion body cannot call another expansion (one
+    expansion at a time per trace), but it CAN call a jit-inline callee
+    passed as an argument — and that callee's own sub-kernel trace gets a
+    fresh expansion context. The tier-2 cleanup prefix inlines this hop
+    away, so the net inlined program is the expansion body inside the
+    caller. The flat parameters are the historical jit-inline ABI
+    verbatim (the state and weight groups are reconstructed inside —
+    packs cannot cross a jit-call boundary).
+    """
+    return prefill_indexer_compressor(
+        x,
+        CmpState(compress_state, inner_compress_state_block_table),
+        CmpWeights(wkv, wgate, ape, norm_w),
+        freqs_cos,
+        freqs_sin,
+        hadamard,
+        idx_kv_cache,
+        idx_kv_scale,
+        idx_block_table,
+        position_ids,
+        num_tokens,
+        idx_slot_mapping,
+        inner_state_slot_mapping,
+    )
+
+
 @pl.jit
 def prefill_indexer_compressor_test(
     x: pl.Tensor[[T, D], pl.BF16],

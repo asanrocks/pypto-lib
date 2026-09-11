@@ -75,7 +75,7 @@ from prefill_attention_hca import (
 from hc_post import hc_post_prefill_shim
 from hc_pre import hc_pre
 from prefill_compressor_ratio4 import prefill_compressor_ratio4_shim
-from prefill_indexer import prefill_indexer
+from prefill_indexer import prefill_indexer_shim
 from prefill_sparse_attn import prefill_sparse_attn_shim
 from qkv_proj_rope import materialize_rope_rows_shim, qkv_proj_rope_shim
 from rmsnorm import rms_norm_shim
@@ -507,7 +507,7 @@ def prefill_fwd(
         hidden_mid: pl.Tensor[[T, HC_MULT, D], pl.FP32] = pl.create_tensor([T, HC_MULT, D], dtype=pl.FP32)
         with pl.scope():
             prefill_attention_csa(
-                hc_pre, rms_norm_shim, materialize_rope_rows_shim, qkv_proj_rope_shim, prefill_compressor_ratio4_shim, prefill_indexer, prefill_sparse_attn_shim, hc_post_prefill_shim,
+                hc_pre, rms_norm_shim, materialize_rope_rows_shim, qkv_proj_rope_shim, prefill_compressor_ratio4_shim, prefill_indexer_shim, prefill_sparse_attn_shim, hc_post_prefill_shim,
                 hidden,
                 hc_attn_fn_csa, hc_attn_scale_csa, hc_attn_base_csa, attn_norm_w_csa,
                 wq_a_csa, wq_b_csa, wq_b_scale_csa, wkv_csa, gamma_cq_csa, gamma_ckv_csa,
@@ -669,7 +669,7 @@ def prefill_fwd(
     x_attn_last: pl.Tensor[[T, HC_MULT, D], pl.FP32] = pl.create_tensor([T, HC_MULT, D], dtype=pl.FP32)
     with pl.scope():
         prefill_attention_csa(
-            hc_pre, rms_norm_shim, materialize_rope_rows_shim, qkv_proj_rope_shim, prefill_compressor_ratio4_shim, prefill_indexer, prefill_sparse_attn_shim, hc_post_prefill_shim,
+            hc_pre, rms_norm_shim, materialize_rope_rows_shim, qkv_proj_rope_shim, prefill_compressor_ratio4_shim, prefill_indexer_shim, prefill_sparse_attn_shim, hc_post_prefill_shim,
             hidden,
             hc_attn_fn_last, hc_attn_scale_last, hc_attn_base_last, attn_norm_w_last,
             wq_a_last, wq_b_last, wq_b_scale_last, wkv_last, gamma_cq_last, gamma_ckv_last,

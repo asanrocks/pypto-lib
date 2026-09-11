@@ -153,6 +153,19 @@ with the golden paid where a record flips EQUAL→DIFFER on the known class:
   pre-existing gather_kv divergence in the shared sparse tree — no new
   debt). Remaining: the `prefill_indexer` flip (its park's mirror
   prerequisite is now satisfied) and `sparse_attn_swa` shape inference.
+- **Stage 4 (landed 2026-09-10): the prefill_indexer un-park.** With the
+  tree byte-identical (stage 3), the indexer flip mirrors trivially:
+  `_compressor_shim` hosted in `prefill_indexer_compressor` (the hop over
+  its expansion), `prefill_indexer` flipped to an expansion entrance
+  (leading `compressor_fn` hop, geometry knobs, the Out-param view rebinds
+  KEPT in the body — frame-fresh on both sides, a compared fact by
+  identity), `prefill_indexer_shim` for the callers, and the csa tree's
+  callers pass the shim (both corpora). Module verdicts: prefill_indexer
+  tier-1 EQUAL (2 functions), prefill_attention_csa tier-1 EQUAL (10
+  functions — the hop adds one), full sweep green. Refreshed records
+  byte-identical (pre-existing params-class sites) — no new golden debt.
+  The remaining park: `sparse_attn_swa` shape inference (the
+  device-golden-owed structure unit).
 - **Stage 1 (landed 2026-09-10): the shared leaves.** `rms_norm_shim` /
   `hc_post_shim` / `hc_post_prefill_shim` mirrored verbatim (pure
   additions, dead standalones — zero IR change); `packs.py` copied in
@@ -341,23 +354,19 @@ entrance contract allows callables to cross as arguments, and the
 tier-2 prefix inlines the shim away, converging the net program
 EQUAL_CANONICAL on the first attempt. Packs cannot cross the jit ABI,
 so a shim's flat annotated parameters reconstruct them inside.
-`prefill_indexer` is parked one step further (2026-09-10, root-caused):
-the tracing compressor's trailing view rebinds land MID-BODY on the
-OUTERMOST caller's params through two inline levels, and an expansion
-boundary cannot reproduce a cross-frame assign-through mid-body —
-moving the rebinds to the callers is a pure statement reorder (dead
-lets between def and the return's read) that the tier-2 prefix does
-not absorb, so the unit needs a MIRROR (the same compressor+indexer
-flip applied to the tracing corpus) plus its entrance-parity refresh.
-En route, two probes: the candidate-side prerequisites are identified
-(the score section must read the unpacked flats; the rebinds go
-after the topk section), and a tier-2 **reshape-chain fold**
-(reshape(reshape(x, s1), s2) → reshape(x, s2), sound because reshape
-preserves layout) was implemented and then REVERTED: it fires
-asymmetrically on SSA loop-exit `__rv` version chains and breaks the
-auto-mapper's variable-consistency check at the entrances — a
-fold that rewrites which vars appear as reshape args needs
-mapper-awareness (or a loop-free restriction) before it can land. The
+`prefill_indexer` was parked one step further (2026-09-10) on the same
+cross-frame-assign-through wall and UN-PARKED the same day via mirror
+stage 4 (below): with the corpora byte-identical on the whole csa tree,
+the indexer flip mirrors trivially — the rebinds stay in the expansion
+body (frame-fresh on both sides), tier-1 EQUAL on the module, the
+refreshed records byte-identical to their pre-mirror pins. En route, a
+tier-2 **reshape-chain fold** (reshape(reshape(x, s1), s2) →
+reshape(x, s2), sound because reshape preserves layout) was implemented
+and then REVERTED: it fires asymmetrically on SSA loop-exit `__rv`
+version chains and breaks the auto-mapper's variable-consistency check
+at the entrances — a fold that rewrites which vars appear as reshape
+args needs mapper-awareness (or a loop-free restriction) before it can
+land. The
 remaining attention driver pair (`prefill_attention_hca`/`_csa`) follows
 the landed shapes; `hc_pre` needs no new hop (it already IS a jit-inline
 hop over its variants).
