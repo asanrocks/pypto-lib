@@ -78,7 +78,7 @@ from decode_attention_csa import (
     MAIN_STATE_BLOCK_SIZE as CSA_MAIN_STATE_BLOCK_SIZE,
     MAIN_STATE_DIM as CSA_MAIN_STATE_DIM,
     MAIN_STATE_MAX_BLOCKS as CSA_MAIN_STATE_MAX_BLOCKS,
-    attention_csa,
+    attention_csa_shim,
     build_tensor_specs as build_csa_tensor_specs,
 )
 from config import DECODE_START_POS, FLASH as MODEL_CONFIG
@@ -535,7 +535,7 @@ def decode_fwd(
         idx_kv_cache_csa: pl.Tensor[[CSA_IDX_CACHE_BLOCK_NUM, BLOCK_SIZE, 1, CSA_IDX_HEAD_DIM], pl.INT8] = pl.slice(idx_kv_cache, [CSA_IDX_CACHE_BLOCK_NUM, BLOCK_SIZE, 1, CSA_IDX_HEAD_DIM], [loop_i * CSA_IDX_CACHE_BLOCK_NUM, 0, 0, 0])
         idx_kv_scale_csa: pl.Tensor[[CSA_IDX_CACHE_BLOCK_NUM, BLOCK_SIZE, 1, 1], pl.FP32] = pl.slice(idx_kv_scale, [CSA_IDX_CACHE_BLOCK_NUM, BLOCK_SIZE, 1, 1], [loop_i * CSA_IDX_CACHE_BLOCK_NUM, 0, 0, 0])
         m_csa = layer_moe(moe_stacks, csa_layer)
-        csa_step(attention_csa, moe, ctx, h_csa, kv_cache_csa, o_csa, c_csa, cmp_kv_csa, idx_kv_cache_csa, idx_kv_scale_csa,
+        csa_step(attention_csa_shim, moe, ctx, h_csa, kv_cache_csa, o_csa, c_csa, cmp_kv_csa, idx_kv_cache_csa, idx_kv_scale_csa,
                  m_csa, hidden, x_attn_csa, hidden_mid, csa_layer, csa_moe_epoch)
         h_hca = attn_head(attn_stacks, hca_layer)
         kv_cache_hca: pl.Tensor[[ORI_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], pl.BF16] = pl.slice(
@@ -563,7 +563,7 @@ def decode_fwd(
     idx_kv_cache_last: pl.Tensor[[CSA_IDX_CACHE_BLOCK_NUM, BLOCK_SIZE, 1, CSA_IDX_HEAD_DIM], pl.INT8] = pl.slice(idx_kv_cache, [CSA_IDX_CACHE_BLOCK_NUM, BLOCK_SIZE, 1, CSA_IDX_HEAD_DIM], [(CSA_NUM_LAYERS - 1) * CSA_IDX_CACHE_BLOCK_NUM, 0, 0, 0])
     idx_kv_scale_last: pl.Tensor[[CSA_IDX_CACHE_BLOCK_NUM, BLOCK_SIZE, 1, 1], pl.FP32] = pl.slice(idx_kv_scale, [CSA_IDX_CACHE_BLOCK_NUM, BLOCK_SIZE, 1, 1], [(CSA_NUM_LAYERS - 1) * CSA_IDX_CACHE_BLOCK_NUM, 0, 0, 0])
     m_last = layer_moe(moe_stacks, csa_layer_last)
-    csa_step(attention_csa, moe, ctx, h_last, kv_cache_last, o_last, c_last, cmp_kv_last, idx_kv_cache_last, idx_kv_scale_last,
+    csa_step(attention_csa_shim, moe, ctx, h_last, kv_cache_last, o_last, c_last, cmp_kv_last, idx_kv_cache_last, idx_kv_scale_last,
              m_last, hidden, x_attn_last, pre_hc_hidden_out, csa_layer_last, last_moe_epoch)
     x_head: pl.Tensor[[T, D], pl.BF16] = pl.create_tensor([T, D], dtype=pl.BF16)
     with pl.scope():

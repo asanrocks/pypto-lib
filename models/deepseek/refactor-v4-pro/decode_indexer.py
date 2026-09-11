@@ -439,6 +439,61 @@ def indexer(
     return
 
 
+@pl.jit.inline
+def indexer_shim(
+    x: pl.Tensor[[B, S, D], pl.BF16],
+    qr: pl.Tensor[[T, Q_LORA], pl.INT8],
+    qr_scale: pl.Tensor[[T, 1], pl.FP32],
+    wq_b: pl.Tensor[[Q_LORA, IDX_N_HEADS * IDX_HEAD_DIM], pl.INT8],
+    wq_b_scale: pl.Tensor[[IDX_N_HEADS * IDX_HEAD_DIM], pl.FP32],
+    weights_proj: pl.Tensor[[D, IDX_N_HEADS], pl.BF16],
+    cos: pl.Tensor[[B, ROPE_HEAD_DIM // 2], pl.FP32],
+    sin: pl.Tensor[[B, ROPE_HEAD_DIM // 2], pl.FP32],
+    hadamard: pl.Tensor[[IDX_HEAD_DIM, IDX_HEAD_DIM], pl.BF16],
+    inner_kv: pl.Tensor[[B, S, INNER_HEAD_DIM], pl.FP32],
+    inner_compress_state: pl.Tensor[[INNER_STATE_BLOCK_NUM, INNER_STATE_BLOCK_SIZE, INNER_STATE_DIM], pl.FP32],
+    inner_compress_state_block_table: pl.Tensor[[B, INNER_STATE_MAX_BLOCKS], pl.INT32],
+    inner_wkv: pl.Tensor[[INNER_OUT_DIM, D], pl.BF16],
+    inner_wgate: pl.Tensor[[INNER_OUT_DIM, D], pl.BF16],
+    inner_ape: pl.Tensor[[COMPRESS_RATIO, INNER_OUT_DIM], pl.FP32],
+    inner_norm_w: pl.Tensor[[INNER_HEAD_DIM], pl.BF16],
+    idx_kv_cache: pl.InOut[pl.Tensor[[IDX_CACHE_BLOCK_NUM, BLOCK_SIZE, 1, IDX_HEAD_DIM], pl.INT8]],
+    idx_kv_scale: pl.InOut[pl.Tensor[[IDX_CACHE_BLOCK_NUM, BLOCK_SIZE, 1, 1], pl.FP32]],
+    idx_block_table: pl.Tensor[[B, IDX_CACHE_MAX_BLOCKS], pl.INT32],
+    score: pl.Tensor[[B, S, SCORE_LEN], pl.FP32],
+    topk_idxs: pl.Tensor[[B, S, SCORE_LEN], pl.INT32],
+    position_ids: pl.Tensor[[B, S], pl.INT32],
+    idx_slot_mapping: pl.Tensor[[B, S], pl.INT64],
+    inner_state_slot_mapping: pl.Tensor[[B, S], pl.INT64],
+    kv_seq_lens: pl.Tensor[[B], pl.INT32],
+    offset: pl.Scalar[pl.INT32],
+    late_dep: pl.Scalar[pl.TASK_ID],
+):
+    """The jit-inline ABI hop over the ``indexer`` expansion.
+
+    A flipped driver's expansion body cannot call another expansion (one
+    expansion at a time per trace), but it CAN call a jit-inline callee
+    passed as an argument — and that callee's own sub-kernel trace gets a
+    fresh expansion context (which is where the indexer's own
+    ``_compressor_shim`` leading arg resolves). The tier-2 cleanup
+    prefix inlines this hop away, so the net inlined program is the
+    indexer body inside the caller. The flat parameters are the
+    historical jit-inline ABI verbatim (the pre-shim-hop signature,
+    without the leading callable arg).
+    """
+    indexer(
+        _compressor_shim,
+        x, qr, qr_scale, wq_b, wq_b_scale,
+        weights_proj, cos, sin, hadamard,
+        inner_kv, inner_compress_state, inner_compress_state_block_table,
+        inner_wkv, inner_wgate, inner_ape, inner_norm_w,
+        idx_kv_cache, idx_kv_scale, idx_block_table,
+        score, topk_idxs,
+        position_ids, idx_slot_mapping, inner_state_slot_mapping,
+        kv_seq_lens, offset, late_dep,
+    )
+
+
 @pl.jit
 def indexer_test(
     x: pl.Tensor[[B, S, D], pl.BF16],

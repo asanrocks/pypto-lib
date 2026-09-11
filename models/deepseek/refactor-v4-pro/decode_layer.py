@@ -82,7 +82,10 @@ from decode_attention_csa import (
     MAIN_STATE_MAX_BLOCKS as CSA_MAIN_STATE_MAX_BLOCKS,
     attention_csa,
     build_tensor_specs as build_csa_tensor_specs,
+    compressor_ratio4_shim,
     golden_attention_csa,
+    indexer_shim,
+    sparse_attn_shim,
 )
 from config import DECODE_START_POS, FLASH as MODEL_CONFIG
 from rank_dispatch import rank_loop
@@ -254,6 +257,7 @@ def decode_layer(
         )
     else:
         attention_csa(
+            hc_pre, rms_norm_shim, qkv_proj_rope_shim, compressor_ratio4_shim, indexer_shim, sparse_attn_shim, hc_post_shim,
             x_hc, *hc, *qkv,
             *CmpWeights(csa_cmp_wkv, csa_cmp_wgate, csa_cmp_ape, csa_cmp_norm_w),
             *CmpState(csa_compress_state, csa_compress_state_block_table),

@@ -57,13 +57,13 @@ from config import (
     INT8_SCALE_MAX,
     INT8_AMAX_EPS,
 )
-from decode_compressor_ratio4 import compressor_ratio4
-from hc_post import hc_post
+from decode_compressor_ratio4 import compressor_ratio4_shim
+from hc_post import hc_post_shim
 from hc_pre import hc_pre
-from decode_indexer import _compressor_shim, indexer
-from qkv_proj_rope import QkvOut, QkvWeights, qkv_proj_rope
-from rmsnorm import rms_norm
-from decode_sparse_attn import sparse_attn
+from decode_indexer import indexer_shim
+from qkv_proj_rope import qkv_proj_rope_shim
+from rmsnorm import rms_norm_shim
+from decode_sparse_attn import sparse_attn_shim
 
 # model config
 B = DECODE_BATCH
@@ -115,8 +115,225 @@ CMP_BLOCK_NUM = DECODE_CMP_BLOCK_NUM
 # tiling
 CSA_WB_TOKEN_TILE = 8
 
-@pl.jit.inline
+@pl.expand
 def attention_csa(
+    hc_pre_fn,
+    rms_fn,
+    qkv_fn,
+    compressor_fn,
+    indexer_fn,
+    sparse_attn_fn,
+    hc_post_fn,
+    x_hc,
+    hc_attn_fn,
+    hc_attn_scale,
+    hc_attn_base,
+    attn_norm_w,
+    wq_a,
+    wq_b,
+    wq_b_scale,
+    wkv,
+    gamma_cq,
+    gamma_ckv,
+    freqs_cos,
+    freqs_sin,
+    cmp_wkv,
+    cmp_wgate,
+    cmp_ape,
+    cmp_norm_w,
+    compress_state,
+    compress_state_block_table,
+    idx_wq_b,
+    idx_wq_b_scale,
+    weights_proj,
+    hadamard_idx,
+    inner_wkv,
+    inner_wgate,
+    inner_ape,
+    inner_norm_w,
+    inner_compress_state,
+    inner_compress_state_block_table,
+    kv_cache,
+    cmp_kv,
+    cmp_block_table,
+    idx_kv_cache,
+    idx_kv_scale,
+    idx_block_table,
+    ori_slot_mapping,
+    window_swa_indices,
+    window_swa_lens,
+    cmp_slot_mapping,
+    idx_slot_mapping,
+    state_slot_mapping,
+    inner_state_slot_mapping,
+    position_ids,
+    kv_seq_lens,
+    attn_sink,
+    wo_a,
+    wo_b,
+    wo_b_scale,
+    x_out,
+    tokens=T,
+    batch=B,
+    seq=S,
+    d=D,
+    h=H,
+    head_dim=HEAD_DIM,
+    rope_dim=ROPE_HEAD_DIM,
+    q_lora=Q_LORA,
+    hc_mult=HC_MULT,
+    idx_head_dim=IDX_HEAD_DIM,
+    score_len=INDEXER_SCORE_LEN,
+    compress_ratio=COMPRESS_RATIO,
+    block_num=ORI_BLOCK_NUM,
+    cmp_block_num=CMP_BLOCK_NUM,
+    block_size=BLOCK_SIZE,
+):
+    """The CSA (ratio-4) decode attention block, as an expansion entrance
+    (the jit-shim hop over nested expansion callees).
+
+    An expansion body cannot call another expansion (one expansion at a
+    time per trace), so the seven leaf blocks arrive as LEADING CALLABLE
+    ARGS — jit-inline hops whose own sub-kernel traces get fresh expansion
+    contexts (the ``decode_indexer`` pattern; the indexer hop threads its
+    own ``_compressor_shim`` internally, so the two-level shim chain
+    resolves inside the hop). The tier-2 cleanup prefix inlines every hop
+    away, so the net inlined program is the fully flattened block. The
+    value parameters keep the historical flat ABI order (the pack
+    unpacking at call sites binds unchanged); geometry is host knobs
+    lifted at the operand boundary.
+
+    Contract: ``x_hc``/``x_out`` are ``[tokens, hc_mult, d]`` FP32; the
+    weight/cache/slot groups follow the ``HcMix``/``QkvRope``/
+    ``CmpWeights``/``CmpState``/``IdxWeights``/``IdxKv``/``KvPools``/
+    ``CsaSlots``/``SeqMeta``/``OProj`` vocabularies. Staged contract:
+    ``tokens == batch * seq``, ``tokens % 8 == 0``.
+    """
+    half_rope = rope_dim // 2
+    x_mixed = pl.create_tensor([tokens, d], dtype=pl.BF16)
+    post_t = pl.create_tensor([tokens, hc_mult], dtype=pl.FP32)
+    comb_t = pl.create_tensor([tokens, hc_mult * hc_mult], dtype=pl.FP32)
+    hc_pre_fn(x_hc, hc_attn_fn, hc_attn_scale, hc_attn_base, x_mixed, post_t, comb_t)
+
+    rope_cos_t = pl.create_tensor([tokens, rope_dim], dtype=pl.BF16)
+    rope_sin_t = pl.create_tensor([tokens, rope_dim], dtype=pl.BF16)
+    step_cos = pl.create_tensor([batch, half_rope], dtype=pl.FP32)
+    step_sin = pl.create_tensor([batch, half_rope], dtype=pl.FP32)
+    with pl.at(level=pl.Level.CORE_GROUP, name_hint="csa_rope_step"):
+        for b in pl.range(batch):
+            first_t = b * seq
+            first_pos_b = pl.read(position_ids, [first_t])
+            step_pos_b = pl.cast(first_pos_b, pl.INDEX)
+            for s in pl.range(seq):
+                t = b * seq + s
+                pos_b = pl.cast(pl.read(position_ids, [t]), pl.INDEX)
+                cos_row = pl.cast(freqs_cos[pos_b : pos_b + 1, 0 : rope_dim], target_type=pl.FP32)
+                sin_row = pl.cast(freqs_sin[pos_b : pos_b + 1, 0 : rope_dim], target_type=pl.FP32)
+                rope_cos_t[t : t + 1, 0 : rope_dim] = pl.cast(cos_row, target_type=pl.BF16)
+                rope_sin_t[t : t + 1, 0 : rope_dim] = pl.cast(sin_row, target_type=pl.BF16)
+            step_cos[b : b + 1, 0 : half_rope] = pl.cast(freqs_cos[step_pos_b : step_pos_b + 1, 0 : half_rope], target_type=pl.FP32)
+            step_sin[b : b + 1, 0 : half_rope] = pl.cast(freqs_sin[step_pos_b : step_pos_b + 1, 0 : half_rope], target_type=pl.FP32)
+
+    cmp_cos = pl.create_tensor([batch, half_rope], dtype=pl.FP32)
+    cmp_sin = pl.create_tensor([batch, half_rope], dtype=pl.FP32)
+    with pl.at(level=pl.Level.CORE_GROUP, name_hint="csa_cmp_rope"):
+        for b in pl.range(batch):
+            first_t = b * seq
+            first_pos_b = pl.read(position_ids, [first_t])
+            cmp_offset_b = compress_ratio - (first_pos_b % compress_ratio)
+            cmp_pos_b = pl.cast(first_pos_b + cmp_offset_b - compress_ratio, pl.INDEX)
+            cmp_cos[b : b + 1, 0 : half_rope] = pl.cast(freqs_cos[cmp_pos_b : cmp_pos_b + 1, 0 : half_rope], target_type=pl.FP32)
+            cmp_sin[b : b + 1, 0 : half_rope] = pl.cast(freqs_sin[cmp_pos_b : cmp_pos_b + 1, 0 : half_rope], target_type=pl.FP32)
+
+    x_normed_t = pl.create_tensor([tokens, d], dtype=pl.BF16)
+    rms_tid = rms_fn(x_mixed, attn_norm_w, x_normed_t)
+    # rms_norm fans out to qr_proj_matmul (critical path), kv_proj_matmul, kv_score_proj
+    # and weights_proj. The latter three take this barrier instead of racing the first:
+    # the dummy resolves one hop after rms_norm, so qr_proj_matmul is dispatched first.
+    late_dep = pl.system.task_dummy(deps=[rms_tid])
+    q = pl.create_tensor([tokens, h, head_dim], dtype=pl.BF16)
+    kv = pl.create_tensor([tokens, head_dim], dtype=pl.BF16)
+    qr = pl.create_tensor([tokens, q_lora], dtype=pl.INT8)
+    qr_scale = pl.create_tensor([tokens, 1], dtype=pl.FP32)
+    qkv_fn(
+        x_normed_t, wq_a, wq_b, wq_b_scale, wkv,
+        rope_cos_t, rope_sin_t,
+        gamma_cq, gamma_ckv,
+        q, kv, qr, qr_scale,
+        late_dep,
+    )
+
+    kv_cache_flat = pl.reshape(kv_cache, [block_num * block_size, head_dim])
+    for wb_blk in pl.spmd(tokens // CSA_WB_TOKEN_TILE, name_hint="csa_cache_writeback"):
+        wb_t0 = wb_blk * CSA_WB_TOKEN_TILE
+        for write_dt in pl.range(CSA_WB_TOKEN_TILE):
+            write_t = wb_t0 + write_dt
+            write_row_i64 = pl.read(ori_slot_mapping, [write_t])
+            if write_row_i64 >= 0:
+                write_row = pl.cast(write_row_i64, pl.INDEX)
+                kv_cache_flat[write_row : write_row + 1, 0 : head_dim] = kv[write_t : write_t + 1, 0 : head_dim]
+
+    x_normed = pl.reshape(x_normed_t, [batch, seq, d])
+    cmp_out = pl.create_tensor([batch, seq, head_dim], dtype=pl.FP32)
+    position_ids_bsd = pl.reshape(position_ids, [batch, seq])
+    cmp_slot_mapping_bsd = pl.reshape(cmp_slot_mapping, [batch, seq])
+    idx_slot_mapping_bsd = pl.reshape(idx_slot_mapping, [batch, seq])
+    state_slot_mapping_bsd = pl.reshape(state_slot_mapping, [batch, seq])
+    inner_state_slot_mapping_bsd = pl.reshape(inner_state_slot_mapping, [batch, seq])
+    # Bind the hop's call before the reshape: InlineFunctions only splices a
+    # call that is the direct RHS of a binding — a call nested inside
+    # ``pl.reshape(...)`` survives as a standalone function.
+    cmp_out_flat = compressor_fn(
+        x_normed, cmp_out,
+        compress_state, compress_state_block_table,
+        cmp_wkv, cmp_wgate, cmp_ape, cmp_norm_w,
+        cmp_cos, cmp_sin, cmp_kv,
+        position_ids_bsd, cmp_slot_mapping_bsd, state_slot_mapping_bsd,
+        late_dep,
+    )
+    cmp_out = pl.reshape(cmp_out_flat, [batch, seq, head_dim])
+
+    idx_kv_unused = pl.create_tensor([batch, seq, idx_head_dim], dtype=pl.FP32)
+    idx_score_unused = pl.create_tensor([batch, seq, score_len], dtype=pl.FP32)
+    idx_topk_full = pl.create_tensor([batch, seq, score_len], dtype=pl.INT32)
+    indexer_fn(
+        x_normed, qr, qr_scale, idx_wq_b, idx_wq_b_scale,
+        weights_proj, step_cos, step_sin, hadamard_idx,
+        idx_kv_unused, inner_compress_state, inner_compress_state_block_table,
+        inner_wkv, inner_wgate, inner_ape, inner_norm_w,
+        idx_kv_cache, idx_kv_scale, idx_block_table,
+        idx_score_unused, idx_topk_full,
+        position_ids_bsd, idx_slot_mapping_bsd, inner_state_slot_mapping_bsd,
+        kv_seq_lens, pl.cast(0, pl.INT32), late_dep,
+    )
+
+    # sparse_attn now folds the compressed-slot masking + valid-block flags in from
+    # the raw indexer topk + position, so pass those directly.
+    idx_topk_flat = pl.reshape(idx_topk_full, [tokens, score_len])
+    position_ids_t1 = pl.reshape(position_ids, [tokens, 1])
+
+    attn_out = pl.create_tensor([tokens, d], dtype=pl.BF16)
+    # Flatten the paged caches to rows: the sparse-attn block contracts over flat
+    # KV rows; pool capacity stays here with the cache owner.
+    kv_cache_flat = pl.reshape(kv_cache, [block_num * block_size, head_dim])
+    cmp_kv_flat = pl.reshape(cmp_kv, [cmp_block_num * block_size, head_dim])
+    sparse_attn_fn(
+        q, kv_cache_flat, window_swa_indices,
+        cmp_kv_flat, cmp_block_table, idx_topk_flat, position_ids_t1,
+        attn_sink, rope_cos_t, rope_sin_t,
+        wo_a, wo_b, wo_b_scale, attn_out,
+    )
+
+    hc_post_fn(attn_out, x_hc, post_t, comb_t, x_out)
+    # The trailing value return is a compared fact: at a discarded call site
+    # it materializes as the bare-Var EvalStmt the inlined jit-inline
+    # baseline leaves behind (the manual-inline recipe), so it must NOT be
+    # dropped to a bare return.
+    return x_out
+
+
+@pl.jit.inline
+def attention_csa_shim(
     x_hc: pl.Tensor[[T, HC_MULT, D], pl.FP32],
     hc_attn_fn: pl.Tensor[[MIX_HC, HC_DIM], pl.FP32],
     hc_attn_scale: pl.Tensor[[3], pl.FP32],
@@ -167,121 +384,34 @@ def attention_csa(
     wo_b_scale: pl.Tensor[[D], pl.FP32],
     x_out: pl.Tensor[[T, HC_MULT, D], pl.FP32],
 ):
-    x_mixed = pl.create_tensor([T, D], dtype=pl.BF16)
-    post_t = pl.create_tensor([T, HC_MULT], dtype=pl.FP32)
-    comb_t = pl.create_tensor([T, HC_MULT * HC_MULT], dtype=pl.FP32)
-    hc_pre(x_hc, hc_attn_fn, hc_attn_scale, hc_attn_base, x_mixed, post_t, comb_t)
+    """The jit-inline ABI hop over the ``attention_csa`` expansion.
 
-    rope_cos_t = pl.create_tensor([T, ROPE_HEAD_DIM], dtype=pl.BF16)
-    rope_sin_t = pl.create_tensor([T, ROPE_HEAD_DIM], dtype=pl.BF16)
-    step_cos = pl.create_tensor([B, HALF_ROPE], dtype=pl.FP32)
-    step_sin = pl.create_tensor([B, HALF_ROPE], dtype=pl.FP32)
-    with pl.at(level=pl.Level.CORE_GROUP, name_hint="csa_rope_step"):
-        for b in pl.range(B):
-            first_t = b * S
-            first_pos_b = pl.read(position_ids, [first_t])
-            step_pos_b = pl.cast(first_pos_b, pl.INDEX)
-            for s in pl.range(S):
-                t = b * S + s
-                pos_b = pl.cast(pl.read(position_ids, [t]), pl.INDEX)
-                cos_row = pl.cast(freqs_cos[pos_b : pos_b + 1, 0 : ROPE_HEAD_DIM], target_type=pl.FP32)
-                sin_row = pl.cast(freqs_sin[pos_b : pos_b + 1, 0 : ROPE_HEAD_DIM], target_type=pl.FP32)
-                rope_cos_t[t : t + 1, 0 : ROPE_HEAD_DIM] = pl.cast(cos_row, target_type=pl.BF16)
-                rope_sin_t[t : t + 1, 0 : ROPE_HEAD_DIM] = pl.cast(sin_row, target_type=pl.BF16)
-            step_cos[b : b + 1, 0 : HALF_ROPE] = pl.cast(freqs_cos[step_pos_b : step_pos_b + 1, 0 : HALF_ROPE], target_type=pl.FP32)
-            step_sin[b : b + 1, 0 : HALF_ROPE] = pl.cast(freqs_sin[step_pos_b : step_pos_b + 1, 0 : HALF_ROPE], target_type=pl.FP32)
-
-    cmp_cos = pl.create_tensor([B, HALF_ROPE], dtype=pl.FP32)
-    cmp_sin = pl.create_tensor([B, HALF_ROPE], dtype=pl.FP32)
-    with pl.at(level=pl.Level.CORE_GROUP, name_hint="csa_cmp_rope"):
-        for b in pl.range(B):
-            first_t = b * S
-            first_pos_b = pl.read(position_ids, [first_t])
-            cmp_offset_b = COMPRESS_RATIO - (first_pos_b % COMPRESS_RATIO)
-            cmp_pos_b = pl.cast(first_pos_b + cmp_offset_b - COMPRESS_RATIO, pl.INDEX)
-            cmp_cos[b : b + 1, 0 : HALF_ROPE] = pl.cast(freqs_cos[cmp_pos_b : cmp_pos_b + 1, 0 : HALF_ROPE], target_type=pl.FP32)
-            cmp_sin[b : b + 1, 0 : HALF_ROPE] = pl.cast(freqs_sin[cmp_pos_b : cmp_pos_b + 1, 0 : HALF_ROPE], target_type=pl.FP32)
-
-    x_normed_t = pl.create_tensor([T, D], dtype=pl.BF16)
-    rms_tid = rms_norm(x_mixed, attn_norm_w, x_normed_t)
-    # rms_norm fans out to qr_proj_matmul (critical path), kv_proj_matmul, kv_score_proj
-    # and weights_proj. The latter three take this barrier instead of racing the first:
-    # the dummy resolves one hop after rms_norm, so qr_proj_matmul is dispatched first.
-    late_dep = pl.system.task_dummy(deps=[rms_tid])
-    q = pl.create_tensor([T, H, HEAD_DIM], dtype=pl.BF16)
-    kv = pl.create_tensor([T, HEAD_DIM], dtype=pl.BF16)
-    qr = pl.create_tensor([T, Q_LORA], dtype=pl.INT8)
-    qr_scale = pl.create_tensor([T, 1], dtype=pl.FP32)
-    qkv_proj_rope(
-        x_normed_t,
-        QkvWeights(wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv),
-        rope_cos_t, rope_sin_t,
-        QkvOut(q, kv, qr, qr_scale),
-        late_dep,
-    )
-
-    kv_cache_flat = pl.reshape(kv_cache, [ORI_BLOCK_NUM * BLOCK_SIZE, HEAD_DIM])
-    for wb_blk in pl.spmd(T // CSA_WB_TOKEN_TILE, name_hint="csa_cache_writeback"):
-        wb_t0 = wb_blk * CSA_WB_TOKEN_TILE
-        for write_dt in pl.range(CSA_WB_TOKEN_TILE):
-            write_t = wb_t0 + write_dt
-            write_row_i64 = pl.read(ori_slot_mapping, [write_t])
-            if write_row_i64 >= 0:
-                write_row = pl.cast(write_row_i64, pl.INDEX)
-                kv_cache_flat[write_row : write_row + 1, 0 : HEAD_DIM] = kv[write_t : write_t + 1, 0 : HEAD_DIM]
-
-    x_normed = pl.reshape(x_normed_t, [B, S, D])
-    cmp_out = pl.create_tensor([B, S, HEAD_DIM], dtype=pl.FP32)
-    position_ids_bsd = pl.reshape(position_ids, [B, S])
-    cmp_slot_mapping_bsd = pl.reshape(cmp_slot_mapping, [B, S])
-    idx_slot_mapping_bsd = pl.reshape(idx_slot_mapping, [B, S])
-    state_slot_mapping_bsd = pl.reshape(state_slot_mapping, [B, S])
-    inner_state_slot_mapping_bsd = pl.reshape(inner_state_slot_mapping, [B, S])
-    cmp_out = pl.reshape(
-        compressor_ratio4(
-            x_normed, cmp_out,
-            CmpState(compress_state, compress_state_block_table),
-            CmpWeights(cmp_wkv, cmp_wgate, cmp_ape, cmp_norm_w),
-            cmp_cos, cmp_sin, cmp_kv,
-            position_ids_bsd, cmp_slot_mapping_bsd, state_slot_mapping_bsd,
-            late_dep,
-        ),
-        [B, S, HEAD_DIM],
-    )
-
-    idx_kv_unused = pl.create_tensor([B, S, IDX_HEAD_DIM], dtype=pl.FP32)
-    idx_score_unused = pl.create_tensor([B, S, INDEXER_SCORE_LEN], dtype=pl.FP32)
-    idx_topk_full = pl.create_tensor([B, S, INDEXER_SCORE_LEN], dtype=pl.INT32)
-    indexer(
-        _compressor_shim,
-        x_normed, qr, qr_scale, idx_wq_b, idx_wq_b_scale,
-        weights_proj, step_cos, step_sin, hadamard_idx,
-        idx_kv_unused, inner_compress_state, inner_compress_state_block_table,
+    For traced bodies that must call the block through a callable
+    argument (the FWD driver's step expansions) — an expansion body
+    cannot call another expansion, but it can call this jit-inline hop,
+    whose own sub-kernel trace gets a fresh expansion context. The
+    tier-2 cleanup prefix inlines the hop away. The flat parameters are
+    the historical jit-inline ABI verbatim.
+    """
+    attention_csa(
+        hc_pre, rms_norm_shim, qkv_proj_rope_shim, compressor_ratio4_shim, indexer_shim, sparse_attn_shim, hc_post_shim,
+        x_hc,
+        hc_attn_fn, hc_attn_scale, hc_attn_base,
+        attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv, freqs_cos, freqs_sin,
+        cmp_wkv, cmp_wgate, cmp_ape, cmp_norm_w,
+        compress_state, compress_state_block_table,
+        idx_wq_b, idx_wq_b_scale, weights_proj, hadamard_idx,
         inner_wkv, inner_wgate, inner_ape, inner_norm_w,
+        inner_compress_state, inner_compress_state_block_table,
+        kv_cache, cmp_kv, cmp_block_table,
         idx_kv_cache, idx_kv_scale, idx_block_table,
-        idx_score_unused, idx_topk_full,
-        position_ids_bsd, idx_slot_mapping_bsd, inner_state_slot_mapping_bsd,
-        kv_seq_lens, pl.cast(0, pl.INT32), late_dep,
+        ori_slot_mapping, window_swa_indices, window_swa_lens,
+        cmp_slot_mapping, idx_slot_mapping, state_slot_mapping, inner_state_slot_mapping,
+        position_ids, kv_seq_lens,
+        attn_sink,
+        wo_a, wo_b, wo_b_scale,
+        x_out,
     )
-
-    # sparse_attn now folds the compressed-slot masking + valid-block flags in from
-    # the raw indexer topk + position, so pass those directly.
-    idx_topk_flat = pl.reshape(idx_topk_full, [T, INDEXER_SCORE_LEN])
-    position_ids_t1 = pl.reshape(position_ids, [T, 1])
-
-    attn_out = pl.create_tensor([T, D], dtype=pl.BF16)
-    # Flatten the paged caches to rows: the sparse-attn block contracts over flat
-    # KV rows; pool capacity stays here with the cache owner.
-    kv_cache_flat = pl.reshape(kv_cache, [ORI_BLOCK_NUM * BLOCK_SIZE, HEAD_DIM])
-    cmp_kv_flat = pl.reshape(cmp_kv, [CMP_BLOCK_NUM * BLOCK_SIZE, HEAD_DIM])
-    sparse_attn(
-        q, kv_cache_flat, window_swa_indices,
-        cmp_kv_flat, cmp_block_table, idx_topk_flat, position_ids_t1,
-        attn_sink, rope_cos_t, rope_sin_t,
-        OProj(wo_a, wo_b, wo_b_scale), attn_out,
-    )
-
-    hc_post(attn_out, x_hc, post_t, comb_t, x_out)
     return x_out
 
 
@@ -338,6 +468,7 @@ def attention_csa_test(
     x_out: pl.Out[pl.Tensor[[T, HC_MULT, D], pl.FP32]],
 ):
     attention_csa(
+        hc_pre, rms_norm_shim, qkv_proj_rope_shim, compressor_ratio4_shim, indexer_shim, sparse_attn_shim, hc_post_shim,
         x_hc,
         *HcMix(hc_attn_fn, hc_attn_scale, hc_attn_base),
         *QkvRope(attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv, freqs_cos, freqs_sin),

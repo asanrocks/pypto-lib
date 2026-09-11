@@ -636,6 +636,52 @@ def sparse_attn(
 
     return
 
+
+@pl.jit.inline
+def sparse_attn_shim(
+    q: pl.Tensor[[T, H, HEAD_DIM], pl.BF16],
+    ori_kv_flat: pl.Tensor[[ORI_BLOCK_NUM * BLOCK_SIZE, HEAD_DIM], pl.BF16],
+    window_swa_indices: pl.Tensor[[T, WIN], pl.INT32],
+    cmp_kv_flat: pl.Tensor[[CMP_BLOCK_NUM * BLOCK_SIZE, HEAD_DIM], pl.BF16],
+    cmp_block_table: pl.Tensor[[B, CMP_MAX_BLOCKS], pl.INT32],
+    idx_topk: pl.Tensor[[T, CMP_TOPK], pl.INT32],
+    position_ids: pl.Tensor[[T, 1], pl.INT32],
+    attn_sink: pl.Tensor[[H], pl.FP32],
+    freqs_cos: pl.Tensor[[T, ROPE_DIM], pl.BF16],
+    freqs_sin: pl.Tensor[[T, ROPE_DIM], pl.BF16],
+    wo_a: pl.Tensor[[O_GROUPS, O_LORA, O_GROUP_IN], pl.BF16],
+    wo_b: pl.Tensor[[D, O_GROUPS * O_LORA], pl.INT8],
+    wo_b_scale: pl.Tensor[[D], pl.FP32],
+    attn_out: pl.Tensor[[T, D], pl.BF16],
+):
+    """The jit-inline ABI hop over the ``sparse_attn`` expansion.
+
+    A flipped driver's expansion body cannot call another expansion (one
+    expansion at a time per trace), but it CAN call a jit-inline callee
+    passed as an argument — and that callee's own sub-kernel trace gets a
+    fresh expansion context. The tier-2 cleanup prefix inlines this hop
+    away, so the net inlined program is the expansion body inside the
+    caller. The flat parameters follow the expansion's flat-KV contract
+    (flattened cache rows, not the paged views of the pre-flip jit ABI);
+    the o_proj group is reconstructed inside (packs cannot cross a
+    jit-call boundary).
+    """
+    sparse_attn(
+        q,
+        ori_kv_flat,
+        window_swa_indices,
+        cmp_kv_flat,
+        cmp_block_table,
+        idx_topk,
+        position_ids,
+        attn_sink,
+        freqs_cos,
+        freqs_sin,
+        OProj(wo_a, wo_b, wo_b_scale),
+        attn_out,
+    )
+
+
 @pl.jit
 def sparse_attn_test(
     q: pl.Tensor[[T, H, HEAD_DIM], pl.BF16],

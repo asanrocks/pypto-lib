@@ -292,9 +292,25 @@ asymmetrically on SSA loop-exit `__rv` version chains and breaks the
 auto-mapper's variable-consistency check at the entrances — a
 fold that rewrites which vars appear as reshape args needs
 mapper-awareness (or a loop-free restriction) before it can land. The
-remaining four attention drivers follow the landed `decode_attention_swa`
-shape; `hc_pre` needs no new hop (it already IS a jit-inline hop over its
-variants).
+remaining attention driver trio (the prefill pair) follows the landed
+`decode_attention_swa` shape; `hc_pre` needs no new hop (it already IS
+a jit-inline hop over its variants).
+
+**`decode_attention_csa` (landed 2026-09-10, the two-level shim chain).**
+The swa/hca recipe carried over with two additions. The two-level chain
+works: the `indexer_shim` hop threads its own `_compressor_shim`
+internally (the indexer expansion's leading callable arg resolves inside
+the hop's sub-kernel trace), so the flipped driver sees a flat leaf
+per block no matter how deep the callee tree nests. New recipe fact —
+**a hop's call must be the direct RHS of a binding or a bare
+statement**: `InlineFunctions` only splices calls `GetCallFromStmt` can
+see; a hop call nested inside another call expression (here
+``pl.reshape(compressor_fn(...), ...)``) is never inlined and survives
+as a standalone function, silently dropping its whole body from the
+compared entrance (first probe: a 73-statement section missing,
+DIFFER 410 vs 337). Fix: bind the hop's call first, then reshape — the
+extra alias-let folds in the cleanup prefix. IR rung: module
+EQUAL_CANONICAL, full sweep green.
 
 **`decode_attention_hca` (landed 2026-09-10, second mid-level driver).**
 The swa recipe carried over unchanged — six leaf hops as leading

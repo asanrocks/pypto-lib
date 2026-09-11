@@ -295,6 +295,51 @@ def compressor_ratio4(
     return kv_flat
 
 
+@pl.jit.inline
+def compressor_ratio4_shim(
+    x: pl.Tensor[[B, S, D], pl.BF16],
+    kv: pl.Tensor[[B, S, HEAD_DIM], pl.FP32],
+    compress_state: pl.Tensor[[COMPRESS_STATE_BLOCK_NUM, COMPRESS_STATE_BLOCK_SIZE, COMPRESS_STATE_DIM], pl.FP32],
+    compress_state_block_table: pl.Tensor[[B, COMPRESS_STATE_MAX_BLOCKS], pl.INT32],
+    wkv: pl.Tensor[[OUT_DIM, D], pl.BF16],
+    wgate: pl.Tensor[[OUT_DIM, D], pl.BF16],
+    ape: pl.Tensor[[COMPRESS_RATIO, OUT_DIM], pl.FP32],
+    norm_w: pl.Tensor[[HEAD_DIM], pl.BF16],
+    cos: pl.Tensor[[B, ROPE_HEAD_DIM // 2], pl.FP32],
+    sin: pl.Tensor[[B, ROPE_HEAD_DIM // 2], pl.FP32],
+    cmp_kv_cache: pl.Tensor[[CMP_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], pl.BF16],
+    position_ids: pl.Tensor[[B, S], pl.INT32],
+    cmp_slot_mapping: pl.Tensor[[B, S], pl.INT64],
+    state_slot_mapping: pl.Tensor[[B, S], pl.INT64],
+    late_dep: pl.Scalar[pl.TASK_ID],
+):
+    """The jit-inline ABI hop over the ``compressor_ratio4`` expansion.
+
+    A flipped driver's expansion body cannot call another expansion (one
+    expansion at a time per trace), but it CAN call a jit-inline callee
+    passed as an argument — and that callee's own sub-kernel trace gets a
+    fresh expansion context. The tier-2 cleanup prefix inlines this hop
+    away, so the net inlined program is the expansion body inside the
+    caller. The flat parameters are the historical jit-inline ABI with
+    concrete decode extents (the state and weight groups are
+    reconstructed inside — packs cannot cross a jit-call boundary); the
+    return keeps the expansion's raw-flats contract — the caller owns the
+    ``[b, s, head_dim]`` view rebind.
+    """
+    kv_flat = compressor_ratio4(
+        x,
+        kv,
+        CmpState(compress_state, compress_state_block_table),
+        CmpWeights(wkv, wgate, ape, norm_w),
+        cos,
+        sin,
+        cmp_kv_cache,
+        position_ids,
+        cmp_slot_mapping,
+        state_slot_mapping,
+        late_dep,
+    )
+    return kv_flat
 
 
 @pl.jit
