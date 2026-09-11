@@ -60,10 +60,10 @@ enforced or checkable by tooling in `scripts/model-verify/`:
   per-axis `pl.tensor.static_dim(x, i)` on a static axis of a mixed tensor
   (never `pl.tensor.dim`, which builds a staged IR extent and defeats the
   unroller). Only what no operand carries stays a trailing defaulted host
-  knob: staging capacities (`t_max`, pool extents in the dynamic world),
-  factorizations the caller owns (`tokens = batch * seq`), selection
-  widths whose buffers the body creates (`idx_topk`, `cmp_topk`), and
-  algorithm scalars. Two world rules decide inferability:
+  knob: staging capacities, factorizations the caller owns (`tokens =
+  batch * seq`), selection widths whose buffers the body creates
+  (`idx_topk`, `cmp_topk`), and algorithm scalars. Two world rules decide
+  inferability:
 
   - the **decode world is static-extent** — every operand dim is
     inferable;
@@ -72,6 +72,24 @@ enforced or checkable by tooling in `scripts/model-verify/`:
     arrive with dynamic extents) — there, capacities stay parameters but
     *weight-derived* dims stay inferable (weights are static in both
     worlds; `x_hc`'s trailing dims too).
+
+  **Staging capacities are live-token bounds, never cross-regime maxes.**
+  A capacity knob states the caller's live-token upper bound — per-world
+  policy, not `max(decode T, prefill T)`: `hc_head` derives it from the
+  operand's static token extent (no knob at all); `qkv_proj_rope`'s lane
+  shims bind their world's constant (`DECODE_TOKENS` /
+  `PREFILL_TOKENS`) because a jit-inline shim is eagerly traced against
+  its own `T_DYN` annotations — a shim lane cannot rely on
+  operand-derived statics; `lm_head`'s `l3` entrance sizes its TP windows
+  at its own `T`. The block itself rounds the bound up to its cube token
+  tile in-body (`hc_head`, `lm_head`'s matmul staging) and asserts it
+  against its token-tiling contract — callers never state padded
+  capacities. One hard-won edge: a capacity shrink can expose a hidden
+  padding assumption (an internal scratch sized by the same knob but
+  written `t0 + matmul_t_tile` rows) — RAW lockstep cannot see
+  out-of-bounds scratch writes; the device golden is the check that
+  catches them (`lm_head`'s `logits_pad` overflow, caught and fixed this
+  way).
 
   One sharp edge: a body-top host binding must not share a name with a
   loop-local rebinding in the same body — the staged-rebinding guardrail
