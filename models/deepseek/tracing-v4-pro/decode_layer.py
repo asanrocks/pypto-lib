@@ -44,6 +44,7 @@ from decode_attention_swa import (
 )
 from decode_attention_swa import sparse_attn_swa_shim
 from decode_attention_hca import compressor_ratio128_shim, sparse_attn_hca_shim
+from decode_attention_csa import compressor_ratio4_shim, indexer_shim, sparse_attn_shim
 from hc_pre import hc_pre
 from hc_post import hc_post_shim
 from qkv_proj_rope import qkv_proj_rope_shim
@@ -51,8 +52,11 @@ from rmsnorm import rms_norm_shim
 from packs import (
     CmpState,
     CmpWeights,
+    CsaSlots,
     HcMix,
     HcaSlots,
+    IdxKv,
+    IdxWeights,
     KvPools,
     OProj,
     QkvRope,
@@ -243,22 +247,24 @@ def decode_layer(
         )
     else:
         attention_csa(
+            hc_pre, rms_norm_shim, qkv_proj_rope_shim, compressor_ratio4_shim, indexer_shim, sparse_attn_shim, hc_post_shim,
             x_hc,
-            hc_attn_fn, hc_attn_scale, hc_attn_base,
-            attn_norm_w, wq_a, wq_b, wq_b_scale,
-            wkv, gamma_cq, gamma_ckv, freqs_cos, freqs_sin,
-            csa_cmp_wkv, csa_cmp_wgate, csa_cmp_ape, csa_cmp_norm_w,
-            csa_compress_state, csa_compress_state_block_table,
-            csa_idx_wq_b, csa_idx_wq_b_scale, csa_weights_proj, csa_hadamard_idx,
-            csa_inner_wkv, csa_inner_wgate, csa_inner_ape, csa_inner_norm_w,
-            csa_inner_compress_state, csa_inner_compress_state_block_table,
-            kv_cache, cmp_kv, cmp_block_table,
-            idx_kv_cache, idx_kv_scale, idx_block_table,
-            ori_slot_mapping, window_swa_indices, window_swa_lens,
-            csa_cmp_slot_mapping, csa_idx_slot_mapping,
-            csa_state_slot_mapping, csa_inner_state_slot_mapping,
-            position_ids, kv_seq_lens,
-            attn_sink, wo_a, wo_b, wo_b_scale,
+            HcMix(hc_attn_fn, hc_attn_scale, hc_attn_base),
+            QkvRope(attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv, freqs_cos, freqs_sin),
+            CmpWeights(csa_cmp_wkv, csa_cmp_wgate, csa_cmp_ape, csa_cmp_norm_w),
+            CmpState(csa_compress_state, csa_compress_state_block_table),
+            IdxWeights(csa_idx_wq_b, csa_idx_wq_b_scale, csa_weights_proj, csa_hadamard_idx),
+            CmpWeights(csa_inner_wkv, csa_inner_wgate, csa_inner_ape, csa_inner_norm_w),
+            CmpState(csa_inner_compress_state, csa_inner_compress_state_block_table),
+            KvPools(kv_cache, cmp_kv, cmp_block_table),
+            IdxKv(idx_kv_cache, idx_kv_scale, idx_block_table),
+            CsaSlots(
+                ori_slot_mapping, window_swa_indices, window_swa_lens,
+                csa_cmp_slot_mapping, csa_idx_slot_mapping,
+                csa_state_slot_mapping, csa_inner_state_slot_mapping,
+            ),
+            SeqMeta(position_ids, kv_seq_lens),
+            attn_sink, OProj(wo_a, wo_b, wo_b_scale),
             x_attn,
         )
 
