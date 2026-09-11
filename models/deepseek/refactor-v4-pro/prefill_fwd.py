@@ -103,7 +103,7 @@ from prefill_attention_csa import (
     SPARSE_ORI_MAX_BLOCKS,
     START_POS,
     build_tensor_specs as build_csa_attention_tensor_specs,
-    prefill_attention_csa,
+    prefill_attention_csa_shim,
 )
 from hc_head import hc_head
 from rmsnorm import rms_norm
@@ -570,7 +570,7 @@ def prefill_fwd(
         m_csa = layer_moe(moe_stacks, csa_layer)
         x_attn_csa: pl.Tensor[[T, HC_MULT, D], pl.FP32] = pl.create_tensor([T, HC_MULT, D], dtype=pl.FP32)
         hidden_mid: pl.Tensor[[T, HC_MULT, D], pl.FP32] = pl.create_tensor([T, HC_MULT, D], dtype=pl.FP32)
-        csa_step(prefill_attention_csa, moe, ctx, h_csa, kv_cache_csa, o_csa, c_csa, cmp_kv_csa,
+        csa_step(prefill_attention_csa_shim, moe, ctx, h_csa, kv_cache_csa, o_csa, c_csa, cmp_kv_csa,
                  idx_kv_cache_csa, idx_kv_scale_csa, m_csa,
                  hidden, x_attn_csa, hidden_mid, csa_layer, csa_moe_epoch)
         h_hca = attn_head(attn_stacks, hca_layer)
@@ -596,7 +596,7 @@ def prefill_fwd(
     o_last = attn_out(attn_stacks, csa_layer_last)
     m_last = layer_moe(moe_stacks, csa_layer_last)
     x_attn_last: pl.Tensor[[T, HC_MULT, D], pl.FP32] = pl.create_tensor([T, HC_MULT, D], dtype=pl.FP32)
-    csa_step(prefill_attention_csa, moe, ctx, h_last, kv_cache_last, o_last, c_last, cmp_kv_last,
+    csa_step(prefill_attention_csa_shim, moe, ctx, h_last, kv_cache_last, o_last, c_last, cmp_kv_last,
              idx_kv_cache_last, idx_kv_scale_last, m_last,
              hidden, x_attn_last, pre_hc_hidden_out, csa_layer_last, last_moe_epoch)
     x_head: pl.Tensor[[T, D], pl.BF16] = pl.create_tensor([T, D], dtype=pl.BF16)

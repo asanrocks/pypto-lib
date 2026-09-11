@@ -68,6 +68,13 @@ from prefill_attention_swa import (
     golden_prefill_attention_swa,
     prefill_attention_swa,
 )
+from hc_post import hc_post_prefill_shim
+from hc_pre import hc_pre
+from prefill_compressor_ratio4 import prefill_compressor_ratio4_shim
+from prefill_indexer import prefill_indexer
+from prefill_sparse_attn import prefill_sparse_attn_shim
+from qkv_proj_rope import materialize_rope_rows_shim, qkv_proj_rope_shim
+from rmsnorm import rms_norm_shim
 from prefill_attention_hca import (
     COMPRESS_RATIO as HCA_COMPRESS_RATIO,
     HCA_CMP_BLOCK_NUM,
@@ -367,6 +374,7 @@ def prefill_layer_core(
                 )
             else:
                 prefill_attention_csa(
+                    hc_pre, rms_norm_shim, materialize_rope_rows_shim, qkv_proj_rope_shim, prefill_compressor_ratio4_shim, prefill_indexer, prefill_sparse_attn_shim, hc_post_prefill_shim,
                     x_hc_tile, hc_attn_fn, hc_attn_scale, hc_attn_base,
                     attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv,
                     freqs_cos, freqs_sin,

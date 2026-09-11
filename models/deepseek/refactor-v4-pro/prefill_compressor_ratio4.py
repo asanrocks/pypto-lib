@@ -514,6 +514,51 @@ def golden_prefill_compressor_ratio4(tensors):
     tensors["cmp_kv"][:] = cmp_kv
 
 
+@pl.jit.inline
+def prefill_compressor_ratio4_shim(
+    x: pl.Tensor[[T, D], pl.BF16],
+    compress_state: pl.Tensor[[CSA_STATE_BLOCK_NUM, CSA_STATE_BLOCK_SIZE, COMPRESS_STATE_DIM], pl.FP32],
+    compress_state_block_table: pl.Tensor[[CSA_STATE_MAX_BLOCKS], pl.INT32],
+    wkv: pl.Tensor[[OUT_DIM, D], pl.BF16],
+    wgate: pl.Tensor[[OUT_DIM, D], pl.BF16],
+    ape: pl.Tensor[[COMPRESS_RATIO, OUT_DIM], pl.FP32],
+    norm_w: pl.Tensor[[HEAD_DIM], pl.BF16],
+    freqs_cos: pl.Tensor[[MAX_SEQ_LEN, ROPE_HEAD_DIM], pl.BF16],
+    freqs_sin: pl.Tensor[[MAX_SEQ_LEN, ROPE_HEAD_DIM], pl.BF16],
+    cmp_kv: pl.Tensor[[PREFILL_CMP_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], pl.BF16],
+    position_ids: pl.Tensor[[T], pl.INT32],
+    num_tokens: pl.Scalar[pl.INT32],
+    cmp_slot_mapping: pl.Tensor[[T], pl.INT64],
+    state_slot_mapping: pl.Tensor[[T], pl.INT64],
+):
+    """The jit-inline ABI hop over the ``prefill_compressor_ratio4``
+    expansion.
+
+    A flipped driver's expansion body cannot call another expansion (one
+    expansion at a time per trace), but it CAN call a jit-inline callee
+    passed as an argument — and that callee's own sub-kernel trace gets a
+    fresh expansion context. The tier-2 cleanup prefix inlines this hop
+    away, so the net inlined program is the expansion body inside the
+    caller. The flat parameters are the historical jit-inline ABI
+    verbatim (the state and weight groups are reconstructed inside —
+    packs cannot cross a jit-call boundary); the return keeps the
+    expansion's raw-flats contract — the caller owns the paged-view
+    rebinds.
+    """
+    return prefill_compressor_ratio4(
+        x,
+        CmpState(compress_state, compress_state_block_table),
+        CmpWeights(wkv, wgate, ape, norm_w),
+        freqs_cos,
+        freqs_sin,
+        cmp_kv,
+        position_ids,
+        num_tokens,
+        cmp_slot_mapping,
+        state_slot_mapping,
+    )
+
+
 @pl.jit
 def prefill_compressor_ratio4_test(
     x: pl.Tensor[[T, D], pl.BF16],

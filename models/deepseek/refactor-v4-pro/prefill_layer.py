@@ -130,6 +130,8 @@ from prefill_attention_csa import (
     golden_prefill_attention_csa,
     prefill_attention_csa,
 )
+from prefill_compressor_ratio4 import prefill_compressor_ratio4_shim
+from prefill_indexer import prefill_indexer
 assert SWA_BLOCK_SIZE == BLOCK_SIZE, "SWA/HCA/CSA must share the PyPTO block size"
 assert SWA_ORI_BLOCK_NUM == HCA_ORI_BLOCK_NUM == CSA_ORI_BLOCK_NUM
 assert HCA_CMP_BLOCK_NUM == CSA_CMP_BLOCK_NUM
@@ -390,6 +392,7 @@ def prefill_layer_core(
                 )
             else:
                 prefill_attention_csa(
+                    hc_pre, rms_norm_shim, materialize_rope_rows_shim, qkv_proj_rope_shim, prefill_compressor_ratio4_shim, prefill_indexer, prefill_sparse_attn_shim, hc_post_prefill_shim,
                     x_hc_tile, *hc, *qkv,
                     *CmpWeights(csa_cmp_wkv, csa_cmp_wgate, csa_cmp_ape, csa_cmp_norm_w),
                     *CmpState(csa_compress_state_req, csa_state_table_req),

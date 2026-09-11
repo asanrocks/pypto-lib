@@ -135,6 +135,24 @@ lockstep on their callee trees. The mirror proceeds stage by stage — each
 stage is a green sweep plus the touched modules' entrance-parity refresh,
 with the golden paid where a record flips EQUAL→DIFFER on the known class:
 
+- **Stage 3 (landed 2026-09-10): the csa un-park.** `prefill_indexer` +
+  `prefill_indexer_compressor` mirrored (the compressor call-site change:
+  packs + raw-flats return + caller rebinds; the indexer itself stays
+  jit-inline — its FLIP is the remaining park, but the tree is now
+  byte-identical between corpora, which is what that mirror needs);
+  `prefill_compressor_ratio4_shim` added (both corpora);
+  `prefill_attention_csa` flipped to an expansion entrance in BOTH
+  corpora (identical source: eight leading callable args — seven hops
+  plus the still-jit-inline indexer — bare trailing return per the
+  prefill artifact rule), with a driver-level
+  `prefill_attention_csa_shim` for the FWD step expansions (refactor
+  side) and direct expansion calls from the tracing FWD's scoped sites
+  (jit body top level). **Module tier-1 EQUAL (9 functions) — the
+  corpora are in lockstep on the whole csa tree.** The refreshed
+  entrance-parity record kept a byte-identical diff detail (the
+  pre-existing gather_kv divergence in the shared sparse tree — no new
+  debt). Remaining: the `prefill_indexer` flip (its park's mirror
+  prerequisite is now satisfied) and `sparse_attn_swa` shape inference.
 - **Stage 1 (landed 2026-09-10): the shared leaves.** `rms_norm_shim` /
   `hc_post_shim` / `hc_post_prefill_shim` mirrored verbatim (pure
   additions, dead standalones — zero IR change); `packs.py` copied in
@@ -284,50 +302,29 @@ the touched module's entrance-parity record (see the ladder above).
 
 ## Parked units (attempted, reverted, root-caused)
 
-**`prefill_attention_csa` (parked 2026-09-10; the same wall as
-`prefill_indexer`, now precisely characterized).** The flip reached a
-fully kind-identical canon (327 vs 327 statements, every scope aligned)
-and failed only in the auto-mapper: ``Variable mapping inconsistent``
-at the wrapper's return. The root cause: the driver's OWN param rebinds
-— ``cmp_kv = pl.reshape(cmp_kv_flat, [paged])`` (same for
-``compress_state``, plus the indexer's InOut writes to
-``idx_kv_cache``/``idx_kv_scale``) — are cross-frame assign-throughs on
-the jit-inline baseline: the inlined callee's rebinds land ON THE
-CALLER's param vars mid-body, so the wrapper's return reads
-``cmp_kv__ssa_v1`` while the expansion boundary rebinds into its own
-fresh lexical frame (two distinct vars where the baseline has one var
-with two SSA versions; the wrapper's return reads the un-rebound v0).
-The auto-mapper cannot partition one baseline var's uses across two
-candidate vars. This generalizes the `prefill_indexer` park: the wall is
-not the compressor's trailing rebinds specifically — ANY live param
-rebind inside a jit-inline driver (the view round-trip of an Out param
-is the corpus's idiom for exactly this) is a mirror-required compared
-fact. The mirror unit: flip `prefill_attention_csa` (plus
-`prefill_indexer` and `prefill_compressor_ratio4`) in BOTH corpora —
-tier-1 EQUAL follows from identical source — with the entrance-parity
-refresh in the same unit and the device golden owed where the refreshed
-records pin DIFFER on the extent-fold class. En-route validation: the
-still-jit-inline `prefill_indexer` crosses as a leading callable arg
-with NO hop (the hop is only needed for expansion callees), and the
-debugging recipe — dump_fn_diff.py's kind-sequence walk survives the
-printer crash that breaks inspect_module_diff.py on unrolled loops.
+**`prefill_attention_csa` (parked 2026-09-10; UN-PARKED same day via the
+mirror — see the mirror stages).** The flip reached a fully kind-identical
+canon (327 vs 327 statements) and failed only in the auto-mapper:
+``Variable mapping inconsistent`` at the wrapper's return. The root cause:
+the driver's OWN param rebinds — ``cmp_kv = pl.reshape(cmp_kv_flat,
+[paged])`` (same for ``compress_state``, plus the indexer's InOut writes
+to ``idx_kv_cache``/``idx_kv_scale``) — are cross-frame assign-throughs on
+the jit-inline baseline: the inlined callee's rebinds land ON THE CALLER's
+param vars mid-body, so the wrapper's return reads ``cmp_kv__ssa_v1``
+while the expansion boundary rebinds into its own fresh lexical frame
+(two distinct vars where the baseline has one var with two SSA versions;
+the wrapper's return reads the un-rebound v0). The auto-mapper cannot
+partition one baseline var's uses across two candidate vars. This
+generalizes the `prefill_indexer` park: the wall is not the compressor's
+trailing rebinds specifically — ANY live param rebind inside a jit-inline
+driver (the view round-trip of an Out param is the corpus's idiom for
+exactly this) is a mirror-required compared fact. The mirror landed as
+stage 3 (below): tier-1 EQUAL on the module, full sweep green, the
+refreshed record byte-identical to its pre-mirror pin (the divergence vs
+AST lives in the shared sparse tree, not the driver). En-route
+validation: the still-jit-inline `prefill_indexer` crosses as a leading
+callable arg with NO hop (the hop is only needed for expansion callees).
 
-A second probe (same day) re-tested the verifier-side escape: an
-**identity-restricted reshape round-trip fold** in the tier-2 folder
-(``v2 = reshape(v1)``, ``v1 = reshape(w)`` with ``v2``'s shape equal to
-``w``'s declared shape → ``v2`` aliases ``w``; provably the same buffer).
-It collapses the csa rebind wall itself (both sides reduce to the
-un-rebound var), but it still fires ASYMMETRICALLY at the entrances —
-first probe: prefill_fwd's ``idx_kv_scale`` chain folds on the tracing
-side (the jit-inline indexer's InOut writes keep the flat single-def
-across the double inline) but not on the refactor side (the expansion
-boundary splits the def), landing one extra statement and flipping
-prefill_fwd DIFFER. Restricting to the identity case does not fix the
-asymmetry — it is def-structural, not shape-structural. Confirms the
-earlier conclusion: this fold needs mapper-awareness (a fold whose
-firing depends on def counts cannot be a symmetric normalizer across
-corpora with different boundary structures); the mirror is the
-source-level fix.
 
 **The attention drivers (parked 2026-09-10; `decode_attention_swa` landed
 same day — see below).** A module whose body calls an expansion
