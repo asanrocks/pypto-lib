@@ -109,6 +109,7 @@ class AttnStacks(Pack):
     wo_a: pl.Tensor[[Any, O_LORA, O_GROUP_IN], pl.BF16]
     wo_b: pl.Tensor[[Any, O_GROUPS * O_LORA], pl.INT8]
     wo_b_scale: pl.Tensor[[Any], pl.FP32]
+    cmp_kv: pl.Tensor[[Any, BLOCK_SIZE, Any, HEAD_DIM], pl.BF16]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -177,13 +178,6 @@ attn_out = layer_view(
 )
 
 @dataclasses.dataclass(frozen=True)
-class CmpKvPool(Pack):
-    """The per-FWD-layer-stacked compressed KV pool (the traced driver's param)."""
-
-    cmp_kv: pl.Tensor[[Any, BLOCK_SIZE, Any, HEAD_DIM], pl.BF16]
-
-
-@dataclasses.dataclass(frozen=True)
 class CmpKv(Pack):
     """One FWD layer's compressed KV pool view."""
 
@@ -201,10 +195,11 @@ attn_kv = layer_view(
 
 attn_cmp_kv = layer_view(
     "attn_cmp_kv",
-    CmpKvPool,
+    AttnStacks,
     CmpKv,
     env=globals(),
-    doc="Slice one FWD layer's compressed KV pool out of the pool stack (1 statement).",
+    first="cmp_kv",
+    doc="Slice one FWD layer's compressed KV pool out of the stacks (1 statement).",
 )
 
 

@@ -116,7 +116,7 @@ from rmsnorm import rms_norm
 #   layer 42 (FWD_LAST_LAYER)      -> csa   (final layer)
 # CSA total = 20 (loop) + 1 (last) = 21 ; HCA total = 20.
 # ---------------------------------------------------------------------------
-from layering import AttnStacks, CmpKvPool, MoeStacks, attn_cmp_kv, attn_head, attn_kv, attn_out, layer_moe
+from layering import AttnStacks, MoeStacks, attn_cmp_kv, attn_head, attn_kv, attn_out, layer_moe
 from packs import Pack
 from packs import CmpState, IdxKv, MoeWindows
 from tensor_pack import layer_view
@@ -529,6 +529,7 @@ def prefill_fwd(
     attn_stacks = AttnStacks(
         hc_attn_fn, hc_attn_scale, hc_attn_base, attn_norm_w, wq_a, wq_b, wq_b_scale,
         wkv, gamma_cq, gamma_ckv, kv_cache, attn_sink, wo_a, wo_b, wo_b_scale,
+        cmp_kv,
     )
     moe_stacks = MoeStacks(
         hc_ffn_fn, hc_ffn_scale, hc_ffn_base, norm_w, gate_w, gate_bias, tid2eid,
@@ -555,7 +556,6 @@ def prefill_fwd(
 
     # Layers 0/1 (SWA, ratio-0) unrolled: const layer ids keep the stack
     # offsets const-folded, unlike the loop's staged layer indices below.
-    cmp_pool = CmpKvPool(cmp_kv)
     h0 = attn_head(attn_stacks, 0)
     kv_l0 = attn_kv(attn_stacks, 0)
     o0 = attn_out(attn_stacks, 0)
@@ -580,7 +580,7 @@ def prefill_fwd(
         h_csa = attn_head(attn_stacks, csa_layer)
         c_csa = csa_kind(csa_stacks, loop_i)
         kv_csa = attn_kv(attn_stacks, csa_layer)
-        cmp_csa = attn_cmp_kv(cmp_pool, csa_layer)
+        cmp_csa = attn_cmp_kv(attn_stacks, csa_layer)
         idx_csa = csa_idx_pools(csa_stacks, loop_i)
         o_csa = attn_out(attn_stacks, csa_layer)
         m_csa = layer_moe(moe_stacks, csa_layer)
@@ -592,7 +592,7 @@ def prefill_fwd(
         h_hca = attn_head(attn_stacks, hca_layer)
         c_hca = hca_kind(hca_stacks, loop_i)
         kv_hca = attn_kv(attn_stacks, hca_layer)
-        cmp_hca = attn_cmp_kv(cmp_pool, hca_layer)
+        cmp_hca = attn_cmp_kv(attn_stacks, hca_layer)
         o_hca = attn_out(attn_stacks, hca_layer)
         m_hca = layer_moe(moe_stacks, hca_layer)
         x_attn_hca: pl.Tensor[[T, HC_MULT, D], pl.FP32] = pl.create_tensor([T, HC_MULT, D], dtype=pl.FP32)
@@ -606,7 +606,7 @@ def prefill_fwd(
     h_last = attn_head(attn_stacks, csa_layer_last)
     c_last = csa_kind(csa_stacks, csa_order_last)
     kv_last = attn_kv(attn_stacks, csa_layer_last)
-    cmp_last = attn_cmp_kv(cmp_pool, csa_layer_last)
+    cmp_last = attn_cmp_kv(attn_stacks, csa_layer_last)
     idx_last = csa_idx_pools(csa_stacks, csa_order_last)
     o_last = attn_out(attn_stacks, csa_layer_last)
     m_last = layer_moe(moe_stacks, csa_layer_last)
@@ -717,6 +717,7 @@ def l3_prefill_fwd(
     attn_stacks = AttnStacks(
         hc_attn_fn, hc_attn_scale, hc_attn_base, attn_norm_w, wq_a, wq_b, wq_b_scale,
         wkv, gamma_cq, gamma_ckv, kv_cache, attn_sink, wo_a, wo_b, wo_b_scale,
+        cmp_kv,
     )
     moe_stacks = MoeStacks(
         hc_ffn_fn, hc_ffn_scale, hc_ffn_base, norm_w, gate_w, gate_bias, tid2eid,
@@ -728,7 +729,6 @@ def l3_prefill_fwd(
         lambda r: prefill_fwd(
             x_hc[r],
             *attn_stacks[r],
-            cmp_kv[r],
             hca_cmp_wkv[r],
             hca_cmp_wgate[r],
             hca_cmp_ape[r],

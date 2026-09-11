@@ -101,7 +101,7 @@ from moe import (
 assert HCA_CMP_BLOCK_NUM == CSA_CMP_BLOCK_NUM, "unified host shares cmp_kv between HCA and CSA"
 assert HCA_CMP_MAX_BLOCKS == CSA_CMP_MAX_BLOCKS, "unified host shares cmp_block_table between HCA and CSA"
 
-from layering import AttnStacks, CmpKvPool, MoeStacks, attn_cmp_kv, attn_head, attn_kv, attn_out, layer_moe
+from layering import AttnStacks, MoeStacks, attn_cmp_kv, attn_head, attn_kv, attn_out, layer_moe
 from packs import (
     CmpState,
     CsaSlots,
@@ -401,6 +401,7 @@ def decode_fwd(
     wo_a: pl.Tensor[[FWD_NUM_LAYERS * O_GROUPS, O_LORA, O_GROUP_IN], pl.BF16],
     wo_b: pl.Tensor[[FWD_NUM_LAYERS * D, O_GROUPS * O_LORA], pl.INT8],
     wo_b_scale: pl.Tensor[[FWD_NUM_LAYERS * D], pl.FP32],
+    cmp_kv: pl.InOut[pl.Tensor[[FWD_NUM_LAYERS * CSA_CMP_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], pl.BF16]],
     hca_cmp_wkv: pl.Tensor[[HCA_NUM_LAYERS * HCA_MAIN_OUT_DIM, D], pl.BF16],
     hca_cmp_wgate: pl.Tensor[[HCA_NUM_LAYERS * HCA_MAIN_OUT_DIM, D], pl.BF16],
     hca_cmp_ape: pl.Tensor[[HCA_NUM_LAYERS * HCA_COMPRESS_RATIO, HCA_MAIN_OUT_DIM], pl.FP32],
@@ -420,7 +421,6 @@ def decode_fwd(
     csa_inner_ape: pl.Tensor[[CSA_NUM_LAYERS * CSA_COMPRESS_RATIO, CSA_INNER_OUT_DIM], pl.FP32],
     csa_inner_norm_w: pl.Tensor[[CSA_NUM_LAYERS * CSA_IDX_HEAD_DIM], pl.BF16],
     csa_inner_compress_state: pl.InOut[pl.Tensor[[CSA_NUM_LAYERS * CSA_INNER_STATE_BLOCK_NUM, CSA_INNER_STATE_BLOCK_SIZE, CSA_INNER_STATE_DIM], pl.FP32]],
-    cmp_kv: pl.InOut[pl.Tensor[[FWD_NUM_LAYERS * CSA_CMP_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], pl.BF16]],
     idx_kv_cache: pl.InOut[pl.Tensor[[CSA_NUM_LAYERS * CSA_IDX_CACHE_BLOCK_NUM, BLOCK_SIZE, 1, CSA_IDX_HEAD_DIM], pl.INT8]],
     idx_kv_scale: pl.InOut[pl.Tensor[[CSA_NUM_LAYERS * CSA_IDX_CACHE_BLOCK_NUM, BLOCK_SIZE, 1, 1], pl.FP32]],
     hc_ffn_fn: pl.Tensor[[FWD_NUM_LAYERS * MIX_HC, HC_DIM], pl.FP32],
@@ -486,6 +486,7 @@ def decode_fwd(
     attn_stacks = AttnStacks(
         hc_attn_fn, hc_attn_scale, hc_attn_base, attn_norm_w, wq_a, wq_b, wq_b_scale,
         wkv, gamma_cq, gamma_ckv, kv_cache, attn_sink, wo_a, wo_b, wo_b_scale,
+        cmp_kv,
     )
     moe_stacks = MoeStacks(
         hc_ffn_fn, hc_ffn_scale, hc_ffn_base, norm_w, gate_w, gate_bias, tid2eid,
@@ -518,7 +519,6 @@ def decode_fwd(
 
     # Layers 0/1 (SWA, ratio-0) unrolled: their const layer ids keep the stack
     # offsets const-folded, unlike the loop's staged layer indices below.
-    cmp_pool = CmpKvPool(cmp_kv)
     h0 = attn_head(attn_stacks, 0)
     kv_l0 = attn_kv(attn_stacks, 0)
     o0 = attn_out(attn_stacks, 0)
@@ -546,7 +546,7 @@ def decode_fwd(
         kv_csa = attn_kv(attn_stacks, csa_layer)
         o_csa = attn_out(attn_stacks, csa_layer)
         c_csa = csa_kind(csa_stacks, loop_i)
-        cmp_csa = attn_cmp_kv(cmp_pool, csa_layer)
+        cmp_csa = attn_cmp_kv(attn_stacks, csa_layer)
         idx_csa = csa_idx_pools(csa_stacks, loop_i)
         m_csa = layer_moe(moe_stacks, csa_layer)
         csa_step(attention_csa_shim, moe, ctx, h_csa, kv_csa.kv_cache, o_csa, c_csa, cmp_csa.cmp_kv, idx_csa.idx_kv_cache, idx_csa.idx_kv_scale,
@@ -555,7 +555,7 @@ def decode_fwd(
         kv_hca = attn_kv(attn_stacks, hca_layer)
         o_hca = attn_out(attn_stacks, hca_layer)
         c_hca = hca_kind(hca_stacks, loop_i)
-        cmp_hca = attn_cmp_kv(cmp_pool, hca_layer)
+        cmp_hca = attn_cmp_kv(attn_stacks, hca_layer)
         m_hca = layer_moe(moe_stacks, hca_layer)
         hca_step(attention_hca_shim, moe, ctx, h_hca, kv_hca.kv_cache, o_hca, c_hca, cmp_hca.cmp_kv,
                  m_hca, hidden_mid, x_attn_hca, hidden, hca_layer, hca_moe_epoch)
@@ -569,7 +569,7 @@ def decode_fwd(
     kv_last = attn_kv(attn_stacks, csa_layer_last)
     o_last = attn_out(attn_stacks, csa_layer_last)
     c_last = csa_kind(csa_stacks, CSA_NUM_LAYERS - 1)
-    cmp_last = attn_cmp_kv(cmp_pool, csa_layer_last)
+    cmp_last = attn_cmp_kv(attn_stacks, csa_layer_last)
     idx_last = csa_idx_pools(csa_stacks, CSA_NUM_LAYERS - 1)
     m_last = layer_moe(moe_stacks, csa_layer_last)
     csa_step(attention_csa_shim, moe, ctx, h_last, kv_last.kv_cache, o_last, c_last, cmp_last.cmp_kv, idx_last.idx_kv_cache, idx_last.idx_kv_scale,
@@ -684,6 +684,7 @@ def l3_decode_fwd(
     attn_stacks = AttnStacks(
         hc_attn_fn, hc_attn_scale, hc_attn_base, attn_norm_w, wq_a, wq_b, wq_b_scale,
         wkv, gamma_cq, gamma_ckv, kv_cache, attn_sink, wo_a, wo_b, wo_b_scale,
+        cmp_kv,
     )
     moe_stacks = MoeStacks(
         hc_ffn_fn, hc_ffn_scale, hc_ffn_base, norm_w, gate_w, gate_bias, tid2eid,
@@ -714,7 +715,6 @@ def l3_decode_fwd(
             csa_inner_ape[r],
             csa_inner_norm_w[r],
             csa_inner_compress_state[r],
-            cmp_kv[r],
             idx_kv_cache[r],
             idx_kv_scale[r],
             *moe_stacks[r],
