@@ -245,6 +245,16 @@ class CsaStacks(Pack):
     csa_inner_ape: pl.Tensor[[Any, INNER_OUT_DIM], pl.FP32]
     csa_inner_norm_w: pl.Tensor[[Any], pl.BF16]
     csa_inner_compress_state: pl.Tensor[[Any, INNER_STATE_BLOCK_SIZE, CSA_INNER_COMPRESS_STATE_DIM], pl.FP32]
+    idx_kv_cache: pl.Tensor[[Any, BLOCK_SIZE, Any, IDX_HEAD_DIM], pl.INT8]
+    idx_kv_scale: pl.Tensor[[Any, BLOCK_SIZE, Any, Any], pl.FP32]
+
+
+@dataclasses.dataclass(frozen=True)
+class CsaIdxPools(Pack):
+    """One CSA kind-layer's indexer cache pools (concrete prefill geometry)."""
+
+    idx_kv_cache: pl.Tensor[[PREFILL_IDX_BLOCK_NUM, BLOCK_SIZE, 1, IDX_HEAD_DIM], pl.INT8]
+    idx_kv_scale: pl.Tensor[[PREFILL_IDX_BLOCK_NUM, BLOCK_SIZE, 1, 1], pl.FP32]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -313,6 +323,11 @@ class HcaKindView(Pack):
 csa_kind = layer_view(
     "csa_kind", CsaStacks, CsaKindView, env=globals(),
     doc="Slice one CSA kind-layer's compressor/indexer groups (i = kind-layer index).",
+)
+
+csa_idx_pools = layer_view(
+    "csa_idx_pools", CsaStacks, CsaIdxPools, env=globals(), first="idx_kv_cache",
+    doc="Slice one CSA kind-layer's indexer cache pools (i = kind-layer index).",
 )
 
 hca_kind = layer_view(
@@ -524,6 +539,7 @@ def prefill_fwd(
         csa_cmp_wkv, csa_cmp_wgate, csa_cmp_ape, csa_cmp_norm_w, csa_compress_state,
         csa_hadamard_idx, csa_idx_wq_b, csa_idx_wq_b_scale, csa_weights_proj,
         csa_inner_wkv, csa_inner_wgate, csa_inner_ape, csa_inner_norm_w, csa_inner_compress_state,
+        idx_kv_cache, idx_kv_scale,
     )
     hca_stacks = HcaStacks(hca_cmp_wkv, hca_cmp_wgate, hca_cmp_ape, hca_cmp_norm_w, hca_compress_state)
     moe_windows = MoeWindows(recv_meta, recv_x, recv_aux, recv_route, arrived, data_arrived,
@@ -565,14 +581,13 @@ def prefill_fwd(
         c_csa = csa_kind(csa_stacks, loop_i)
         kv_csa = attn_kv(attn_stacks, csa_layer)
         cmp_csa = attn_cmp_kv(cmp_pool, csa_layer)
-        idx_kv_cache_csa: pl.Tensor[[PREFILL_IDX_BLOCK_NUM, BLOCK_SIZE, 1, IDX_HEAD_DIM], pl.INT8] = pl.slice(idx_kv_cache, [PREFILL_IDX_BLOCK_NUM, BLOCK_SIZE, 1, IDX_HEAD_DIM], [loop_i * PREFILL_IDX_BLOCK_NUM, 0, 0, 0])
-        idx_kv_scale_csa: pl.Tensor[[PREFILL_IDX_BLOCK_NUM, BLOCK_SIZE, 1, 1], pl.FP32] = pl.slice(idx_kv_scale, [PREFILL_IDX_BLOCK_NUM, BLOCK_SIZE, 1, 1], [loop_i * PREFILL_IDX_BLOCK_NUM, 0, 0, 0])
+        idx_csa = csa_idx_pools(csa_stacks, loop_i)
         o_csa = attn_out(attn_stacks, csa_layer)
         m_csa = layer_moe(moe_stacks, csa_layer)
         x_attn_csa: pl.Tensor[[T, HC_MULT, D], pl.FP32] = pl.create_tensor([T, HC_MULT, D], dtype=pl.FP32)
         hidden_mid: pl.Tensor[[T, HC_MULT, D], pl.FP32] = pl.create_tensor([T, HC_MULT, D], dtype=pl.FP32)
         csa_step(prefill_attention_csa_shim, moe, ctx, h_csa, kv_csa.kv_cache, o_csa, c_csa, cmp_csa.cmp_kv,
-                 idx_kv_cache_csa, idx_kv_scale_csa, m_csa,
+                 idx_csa.idx_kv_cache, idx_csa.idx_kv_scale, m_csa,
                  hidden, x_attn_csa, hidden_mid, csa_layer, csa_moe_epoch)
         h_hca = attn_head(attn_stacks, hca_layer)
         c_hca = hca_kind(hca_stacks, loop_i)
@@ -592,13 +607,12 @@ def prefill_fwd(
     c_last = csa_kind(csa_stacks, csa_order_last)
     kv_last = attn_kv(attn_stacks, csa_layer_last)
     cmp_last = attn_cmp_kv(cmp_pool, csa_layer_last)
-    idx_kv_cache_last: pl.Tensor[[PREFILL_IDX_BLOCK_NUM, BLOCK_SIZE, 1, IDX_HEAD_DIM], pl.INT8] = pl.slice(idx_kv_cache, [PREFILL_IDX_BLOCK_NUM, BLOCK_SIZE, 1, IDX_HEAD_DIM], [csa_order_last * PREFILL_IDX_BLOCK_NUM, 0, 0, 0])
-    idx_kv_scale_last: pl.Tensor[[PREFILL_IDX_BLOCK_NUM, BLOCK_SIZE, 1, 1], pl.FP32] = pl.slice(idx_kv_scale, [PREFILL_IDX_BLOCK_NUM, BLOCK_SIZE, 1, 1], [csa_order_last * PREFILL_IDX_BLOCK_NUM, 0, 0, 0])
+    idx_last = csa_idx_pools(csa_stacks, csa_order_last)
     o_last = attn_out(attn_stacks, csa_layer_last)
     m_last = layer_moe(moe_stacks, csa_layer_last)
     x_attn_last: pl.Tensor[[T, HC_MULT, D], pl.FP32] = pl.create_tensor([T, HC_MULT, D], dtype=pl.FP32)
     csa_step(prefill_attention_csa_shim, moe, ctx, h_last, kv_last.kv_cache, o_last, c_last, cmp_last.cmp_kv,
-             idx_kv_cache_last, idx_kv_scale_last, m_last,
+             idx_last.idx_kv_cache, idx_last.idx_kv_scale, m_last,
              hidden, x_attn_last, pre_hc_hidden_out, csa_layer_last, last_moe_epoch)
     x_head: pl.Tensor[[T, D], pl.BF16] = pl.create_tensor([T, D], dtype=pl.BF16)
     with pl.scope():

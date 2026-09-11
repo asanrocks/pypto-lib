@@ -80,6 +80,13 @@ invocation shape.
   `dsv4-frontend-parity/INVESTIGATION-postpass-nondeterminism.md`). A
   flaky OPT diff degrades gracefully — PTOAS is deterministic and absorbs
   the permutation.
+- **Known structural RAW drift** (intended, absorbed at OPT): the refactored
+  `prefill_fwd`/`decode_fwd` per-layer weight-stack slicing goes through
+  helper functions (`attn_head`/`attn_out`/`layer_moe`) where the baseline
+  slices inline — the offset arithmetic (`cast(csa_layer) * 64` vs
+  `cast(csa_layer)`, the factor folded into the slice) differs pre-pass.
+  Mirroring into the baseline is the owner's call; until then both fwd
+  entrances sit at PASS@OPT with everything else at PASS@RAW.
 - **Unassemblable kernels** block PTOAS evidence: fp8-quant-family kernels
   with dynamic `tile_buf` shapes fail to assemble on both sides under every
   ptoas version and memory-planner pairing. The PTOAS level reports them as
