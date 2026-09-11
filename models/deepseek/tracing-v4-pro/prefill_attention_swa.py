@@ -30,7 +30,7 @@ from config import (
 )
 from hc_post import golden_hc_post_prefill, hc_post_prefill
 from hc_pre import golden_hc_pre, hc_pre
-from qkv_proj_rope import golden_qkv_proj_rope, materialize_rope_rows, qkv_proj_rope
+from qkv_proj_rope import golden_qkv_proj_rope, materialize_rope_rows, qkv_proj_rope_shim
 from rmsnorm import golden_rms_norm, rms_norm
 from prefill_sparse_attn import (
     _quant_w_per_channel,
@@ -158,7 +158,7 @@ def prefill_attention_swa(
     kv = pl.create_tensor([T, HEAD_DIM], dtype=pl.BF16)
     qr = pl.create_tensor([T, Q_LORA], dtype=pl.INT8)
     qr_scale = pl.create_tensor([T, 1], dtype=pl.FP32)
-    qkv_proj_rope(
+    qkv_proj_rope_shim(
         x_normed, wq_a, wq_b, wq_b_scale, wkv,
         rope_cos_t, rope_sin_t, gamma_cq, gamma_ckv,
         q, kv, qr, qr_scale, late_dep,

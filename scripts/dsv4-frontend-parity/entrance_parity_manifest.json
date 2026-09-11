@@ -107,22 +107,6 @@
  },
  {
   "case": 0,
-  "detail": "17 functions",
-  "module": "qkv_proj_rope",
-  "pinned": "2026-09-08T17:39:42",
-  "tier": "eager",
-  "verdict": "EQUAL"
- },
- {
-  "case": 1,
-  "detail": "17 functions",
-  "module": "qkv_proj_rope",
-  "pinned": "2026-09-08T17:39:42",
-  "tier": "eager",
-  "verdict": "EQUAL"
- },
- {
-  "case": 0,
   "detail": "gate_test: Structural equality assertion failed at: params",
   "module": "gate",
   "pinned": "2026-09-08T17:51:10",
@@ -302,6 +286,22 @@
   "detail": "combine_wait: Structural equality assertion failed at: params[0]; dispatch_meta: Structural equality assertion failed at: params; dispatch_push: Structural equality assertion failed at: params; dispatch_push_spmd: Structural equality assertion failed at: params",
   "module": "prefill_mtp",
   "pinned": "2026-09-10T08:07:50",
+  "tier": "eager",
+  "verdict": "DIFFER"
+ },
+ {
+  "case": 0,
+  "detail": "qkv_proj_rope_test: Structural equality assertion failed at: body.body",
+  "module": "qkv_proj_rope",
+  "pinned": "2026-09-10T20:50:18",
+  "tier": "eager",
+  "verdict": "DIFFER"
+ },
+ {
+  "case": 1,
+  "detail": "qkv_proj_rope_test: Structural equality assertion failed at: body.body",
+  "module": "qkv_proj_rope",
+  "pinned": "2026-09-10T20:50:18",
   "tier": "eager",
   "verdict": "DIFFER"
  }

@@ -105,7 +105,9 @@ extent → literal; symbol → the declaring argument's descriptor read —
 `pto_ops_memory.cpp`, `tensor_op_codegen.cpp`), so the values are
 equal by construction. Device goldens paid for this class:
 `rmsnorm`, `mtp_projection` (2026-09-10, `golden_tracing_modules.py`,
-both cases PASS on a2a3).
+both cases PASS on a2a3); `qkv_proj_rope` (2026-09-10, same harness,
+both cases PASS on a2a3 — the first mirror-stage payment, see the
+mirror-stage record below).
 
 **Mirroring protocol.** A structural refactor whose canonical form still
 differs (e.g. pure-let order inside a loop) may be *mirrored into the
@@ -125,6 +127,28 @@ verifies as:
    belongs to a known semantics-neutral class (see above) — pay the
    device golden to close the debt. A divergence outside the known
    classes fails the mirror.
+
+## The mirror stages (landing the tracing corpus onto the flipped vocabularies)
+
+The `prefill_attention_csa` / `prefill_indexer` parks need the corpora in
+lockstep on their callee trees. The mirror proceeds stage by stage — each
+stage is a green sweep plus the touched modules' entrance-parity refresh,
+with the golden paid where a record flips EQUAL→DIFFER on the known class:
+
+- **Stage 1 (landed 2026-09-10): the shared leaves.** `rms_norm_shim` /
+  `hc_post_shim` / `hc_post_prefill_shim` mirrored verbatim (pure
+  additions, dead standalones — zero IR change); `packs.py` copied in
+  (the flipped `qkv_proj_rope` needs `Pack`); `qkv_proj_rope` mirrored
+  wholesale (expansion + rope-rows expansion + shims) with the six
+  attention drivers' call sites swapped to the flat `qkv_proj_rope_shim`
+  (the historical ABI, so the swap is a name change); the drivers'
+  `materialize_rope_rows` calls need NO change (the expansion's leading
+  six parameters are the historical ABI). The qkv record flipped
+  EQUAL→DIFFER (one-statement delta — the extent-fold signature) and the
+  device golden is PAID (both cases PASS on a2a3). Remaining stages:
+  `prefill_sparse_attn` + `prefill_compressor_ratio4` mirrors (each with
+  its record refresh), then the `prefill_attention_csa` + `prefill_indexer`
+  driver mirrors — the units the parks wait on.
 
 ## The architecture
 
