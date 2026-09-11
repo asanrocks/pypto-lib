@@ -43,11 +43,22 @@ from decode_attention_swa import (
     golden_attention_swa,
 )
 from decode_attention_swa import sparse_attn_swa_shim
+from decode_attention_hca import compressor_ratio128_shim, sparse_attn_hca_shim
 from hc_pre import hc_pre
 from hc_post import hc_post_shim
 from qkv_proj_rope import qkv_proj_rope_shim
 from rmsnorm import rms_norm_shim
-from packs import HcMix, OProj, QkvRope, SwaKv
+from packs import (
+    CmpState,
+    CmpWeights,
+    HcMix,
+    HcaSlots,
+    KvPools,
+    OProj,
+    QkvRope,
+    SeqMeta,
+    SwaKv,
+)
 from decode_attention_hca import (
     CMP_BLOCK_NUM as HCA_CMP_BLOCK_NUM,
     CMP_MAX_BLOCKS as HCA_CMP_MAX_BLOCKS,
@@ -218,17 +229,16 @@ def decode_layer(
         )
     elif layer_id % 2 == 1:
         attention_hca(
+            hc_pre, rms_norm_shim, qkv_proj_rope_shim, compressor_ratio128_shim, sparse_attn_hca_shim, hc_post_shim,
             x_hc,
-            hc_attn_fn, hc_attn_scale, hc_attn_base,
-            attn_norm_w, wq_a, wq_b, wq_b_scale,
-            wkv, gamma_cq, gamma_ckv, freqs_cos, freqs_sin,
-            hca_cmp_wkv, hca_cmp_wgate, hca_cmp_ape, hca_cmp_norm_w,
-            hca_compress_state, hca_compress_state_block_table,
-            kv_cache, cmp_kv, cmp_block_table,
-            ori_slot_mapping, window_swa_indices, window_swa_lens,
-            hca_cmp_slot_mapping, hca_state_slot_mapping,
-            position_ids, kv_seq_lens,
-            attn_sink, wo_a, wo_b, wo_b_scale,
+            HcMix(hc_attn_fn, hc_attn_scale, hc_attn_base),
+            QkvRope(attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv, freqs_cos, freqs_sin),
+            CmpWeights(hca_cmp_wkv, hca_cmp_wgate, hca_cmp_ape, hca_cmp_norm_w),
+            CmpState(hca_compress_state, hca_compress_state_block_table),
+            KvPools(kv_cache, cmp_kv, cmp_block_table),
+            HcaSlots(ori_slot_mapping, window_swa_indices, window_swa_lens, hca_cmp_slot_mapping, hca_state_slot_mapping),
+            SeqMeta(position_ids, kv_seq_lens),
+            attn_sink, OProj(wo_a, wo_b, wo_b_scale),
             x_attn,
         )
     else:

@@ -55,7 +55,7 @@ from decode_attention_hca import (
     COMPRESS_STATE_DIM as HCA_COMPRESS_STATE_DIM,
     COMPRESS_STATE_MAX_BLOCKS as HCA_COMPRESS_STATE_MAX_BLOCKS,
     MAIN_OUT_DIM as HCA_MAIN_OUT_DIM,
-    attention_hca,
+    attention_hca_shim,
     build_tensor_specs as build_hca_tensor_specs,
 )
 from decode_attention_csa import (
@@ -515,7 +515,7 @@ def decode_fwd(
         shared_w2_hca: pl.Tensor[[D, MOE_INTER], pl.INT8] = pl.slice(shared_w2, [D, MOE_INTER], [hca_layer * D, 0])
         shared_w2_scale_hca: pl.Tensor[[D], pl.FP32] = pl.slice(shared_w2_scale, [D], [hca_layer * D])
         with pl.scope():
-            attention_hca(
+            attention_hca_shim(
                 hidden_mid,
                 hc_attn_fn_hca, hc_attn_scale_hca, hc_attn_base_hca,
                 attn_norm_w_hca, wq_a_hca, wq_b_hca, wq_b_scale_hca,
