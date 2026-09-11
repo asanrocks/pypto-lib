@@ -14,6 +14,8 @@ indices consumed by packed CSA prefill sparse attention.
 
 import pypto.language as pl
 
+from packs import CmpState, CmpWeights
+
 from config import (
     FLASH as M,
     BLOCK_SIZE,
@@ -226,14 +228,19 @@ def prefill_indexer(
         weights[wrow0 : wrow0 + WEIGHTS_ROW_TILE, :] = pl.mul(weights_acc, WEIGHTS_SCALE)
 
     # === inner compressor: build the paged compressed index KV cache ===
-    prefill_indexer_compressor(
+    idx_kv_cache_flat, idx_kv_scale_flat, compress_state_flat = prefill_indexer_compressor(
         x,
-        inner_compress_state, inner_compress_state_block_table,
-        inner_wkv, inner_wgate, inner_ape, inner_norm_w,
+        CmpState(inner_compress_state, inner_compress_state_block_table),
+        CmpWeights(inner_wkv, inner_wgate, inner_ape, inner_norm_w),
         freqs_cos, freqs_sin, hadamard,
         idx_kv_cache, idx_kv_scale, idx_block_table,
         position_ids, num_tokens,
         idx_slot_mapping, inner_state_slot_mapping,
+    )
+    idx_kv_cache = pl.reshape(idx_kv_cache_flat, [PREFILL_IDX_BLOCK_NUM, BLOCK_SIZE, 1, IDX_HEAD_DIM])
+    idx_kv_scale = pl.reshape(idx_kv_scale_flat, [PREFILL_IDX_BLOCK_NUM, BLOCK_SIZE, 1, 1])
+    inner_compress_state = pl.reshape(
+        compress_state_flat, [INNER_STATE_BLOCK_NUM, INNER_STATE_BLOCK_SIZE, INNER_COMPRESS_STATE_DIM]
     )
 
     # === score: decode-style W8A8C16 scoring over the packed paged cache. The compressor already
