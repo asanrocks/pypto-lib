@@ -25,10 +25,11 @@ non-stacked dims) before emitting one ``pl.slice`` binding per leaf in
 field order — the same statement shape the hand-written bodies used.
 ``__source__`` on each view holds the generated body for inspection.
 
-The drivers compose the attention view as ``attn_head`` + the kv slice
-(inlined at its original statement position) + ``attn_out``; decode's
-unrolled layers are head/kv/out-contiguous, the prefill loop interleaves
-kind-specific slices between the head and the kv/out parts. The layer
+The drivers compose the attention view as ``attn_head`` + ``attn_kv``
+(the ori KV pool view, emitted at its original statement position) +
+``attn_out``; decode's unrolled layers are head/kv/out-contiguous, the
+prefill loop interleaves kind-specific slices between the head and the
+kv/out parts. The layer
 index convention: attention and MoE stacks are per-FWD-layer
 (dim-0 extent = one layer's operand), so ``layer`` is the FWD layer id
 (0, 1, csa_layer, hca_layer, FWD_LAST_LAYER). Kind-specific stacks (the
@@ -150,6 +151,13 @@ class AttnOut(Pack):
     o: OProj
 
 
+@dataclasses.dataclass(frozen=True)
+class AttnKv(Pack):
+    """One FWD layer's ori KV cache pool view."""
+
+    kv_cache: pl.Tensor[[ORI_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], pl.BF16]
+
+
 attn_head = layer_view(
     "attn_head",
     AttnStacks,
@@ -165,6 +173,15 @@ attn_out = layer_view(
     env=globals(),
     first="attn_sink",
     doc="Slice one FWD layer's attention sink + output projection (4 statements).",
+)
+
+attn_kv = layer_view(
+    "attn_kv",
+    AttnStacks,
+    AttnKv,
+    env=globals(),
+    first="kv_cache",
+    doc="Slice one FWD layer's ori KV cache pool out of the stacks (1 statement).",
 )
 
 
