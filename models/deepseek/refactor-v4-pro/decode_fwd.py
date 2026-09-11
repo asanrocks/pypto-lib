@@ -372,12 +372,16 @@ def decode_fwd(
     hca_slots = HcaSlots(ori_slot_mapping, window_swa_indices, window_swa_lens,
                          hca_cmp_slot_mapping, hca_state_slot_mapping)
     ctx = StepCtx(
-        freqs_cos, freqs_sin,
-        swa_slot_mapping, swa_indices, swa_lens, position_ids,
-        csa_slots, hca_slots, seq, moe_windows, input_ids,
-        csa_compress_state_block_table, csa_inner_compress_state_block_table,
-        hca_compress_state_block_table, cmp_block_table, idx_block_table,
-        num_tokens, my_rank,
+        freqs_cos=freqs_cos, freqs_sin=freqs_sin,
+        swa_slot_mapping=swa_slot_mapping, swa_indices=swa_indices, swa_lens=swa_lens,
+        position_ids=position_ids,
+        csa_slots=csa_slots, hca_slots=hca_slots, seq=seq,
+        moe_windows=moe_windows, input_ids=input_ids,
+        csa_state_table=csa_compress_state_block_table,
+        csa_inner_state_table=csa_inner_compress_state_block_table,
+        hca_state_table=hca_compress_state_block_table,
+        cmp_block_table=cmp_block_table, idx_block_table=idx_block_table,
+        num_tokens=num_tokens, my_rank=my_rank,
     )
 
     # Layers 0/1 (SWA, ratio-0) unrolled: their const layer ids keep the stack

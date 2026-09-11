@@ -33,8 +33,10 @@ import pypto.language.distributed as pld
 from pypto.ir.distributed_compiled_program import DistributedConfig
 
 from config import DECODE_START_POS, FLASH as M
+from decode_steps import AttnHead, AttnOut, MoeRouter, MoeView, QkvProj, RoutedView, SharedView, SwaCtx, swa_step
 from rank_dispatch import rank_loop
 from decode_attention_swa import (
+    attention_swa_shim,
     BLOCK_SIZE,
     HEAD_DIM,
     H,
@@ -47,16 +49,10 @@ from decode_attention_swa import (
     ROPE_HEAD_DIM,
     T,
     WIN,
-    attention_swa,
     build_tensor_specs as build_swa_tensor_specs,
     golden_attention_swa,
 )
-from decode_attention_swa import sparse_attn_swa_shim
-from hc_pre import hc_pre
-from hc_post import hc_post_shim
-from qkv_proj_rope import qkv_proj_rope_shim
-from rmsnorm import rms_norm_shim
-from packs import HcMix, OProj, QkvRope, SwaKv
+from packs import HcMix, MoeWindows, OProj
 from hc_head import golden_hc_head, hc_head
 from moe import (
     AUX_PAD,
@@ -88,7 +84,7 @@ MTP_LAYER_ID = M.num_hidden_layers
 MTP_MOE_EPOCH = 1
 
 
-@pl.jit
+@pl.jit(auto_scope=False)
 def mtp_decode_layer(
     hidden_states: pl.Tensor[[T, D], pl.BF16],
     prev_pre_hc_hidden: pl.Tensor[[T, HC_MULT, D], pl.FP32],
@@ -173,51 +169,31 @@ def mtp_decode_layer(
         projected_hidden,
     )
     x_attn = pl.create_tensor([T, HC_MULT, D], dtype=pl.FP32)
-    attention_swa(
-        hc_pre, rms_norm_shim, qkv_proj_rope_shim, sparse_attn_swa_shim, hc_post_shim,
-        projected_hidden,
-        HcMix(hc_attn_fn, hc_attn_scale, hc_attn_base),
-        QkvRope(attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv, freqs_cos, freqs_sin),
-        SwaKv(kv_cache, swa_slot_mapping, swa_indices, swa_lens, position_ids),
-        attn_sink, OProj(wo_a, wo_b, wo_b_scale),
-        x_attn,
+    # The MTP layer's attention+MoE middle is the shared decode swa_step
+    # (mirrored with the refactored corpus's step-based composition).
+    ctx = SwaCtx(
+        freqs_cos=freqs_cos, freqs_sin=freqs_sin,
+        swa_slot_mapping=swa_slot_mapping, swa_indices=swa_indices, swa_lens=swa_lens,
+        position_ids=position_ids,
+        moe_windows=MoeWindows(recv_meta, recv_x, recv_aux, recv_route, arrived, data_arrived, routed_y_buf, combine_arrived),
+        input_ids=input_ids,
+        num_tokens=num_tokens,
+        my_rank=my_rank,
     )
-    moe(
-        x_attn,
-        hc_ffn_fn,
-        hc_ffn_scale,
-        hc_ffn_base,
-        norm_w,
-        gate_w,
-        gate_bias,
-        tid2eid,
-        input_ids,
-        routed_w1,
-        routed_w1_scale,
-        routed_w3,
-        routed_w3_scale,
-        routed_w2,
-        routed_w2_scale,
-        shared_w1,
-        shared_w1_scale,
-        shared_w3,
-        shared_w3_scale,
-        shared_w2,
-        shared_w2_scale,
-        next_pre_hc_hidden,
-        recv_meta,
-        recv_x,
-        recv_aux,
-        recv_route,
-        arrived,
-        data_arrived,
-        routed_y_buf,
-        combine_arrived,
-        pl.cast(MTP_LAYER_ID, pl.INT32),
-        num_tokens,
-        my_rank,
-        pl.cast(MTP_MOE_EPOCH, pl.INT32),
+    h = AttnHead(
+        hc=HcMix(hc_attn_fn, hc_attn_scale, hc_attn_base),
+        qkv=QkvProj(attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv),
     )
+    out = AttnOut(attn_sink=attn_sink, o=OProj(wo_a, wo_b, wo_b_scale))
+    m = MoeView(
+        hc=HcMix(hc_ffn_fn, hc_ffn_scale, hc_ffn_base),
+        router=MoeRouter(norm_w, gate_w, gate_bias, tid2eid),
+        routed=RoutedView(routed_w1, routed_w1_scale, routed_w3, routed_w3_scale, routed_w2, routed_w2_scale),
+        shared=SharedView(shared_w1, shared_w1_scale, shared_w3, shared_w3_scale, shared_w2, shared_w2_scale),
+    )
+    swa_step(attention_swa_shim, moe, ctx, h, kv_cache, out, m,
+             projected_hidden, x_attn, next_pre_hc_hidden,
+             pl.cast(MTP_LAYER_ID, pl.INT32), pl.cast(MTP_MOE_EPOCH, pl.INT32))
     x_head = pl.create_tensor([T, D], dtype=pl.BF16)
     hc_head(next_pre_hc_hidden, mtp_hc_head_fn, mtp_hc_head_scale, mtp_hc_head_base, x_head)
     rms_norm(x_head, mtp_norm_w, hidden_out)

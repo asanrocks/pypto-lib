@@ -118,8 +118,9 @@ from rmsnorm import rms_norm
 # CSA total = 20 (loop) + 1 (last) = 21 ; HCA total = 20.
 # ---------------------------------------------------------------------------
 from layering import AttnStacks, MoeStacks, attn_cmp_kv, attn_head, attn_kv, attn_out, layer_moe
+from prefill_steps import StepCtx, csa_step, hca_step, swa_step
 from packs import Pack
-from packs import CmpState, IdxKv, MoeWindows
+from packs import MoeWindows
 from tensor_pack import layer_view
 
 MODEL_NUM_LAYERS = MODEL_CONFIG.num_hidden_layers
@@ -337,100 +338,6 @@ hca_kind = layer_view(
 )
 
 
-# ---- the layer-step vocabulary --------------------------------------------
-
-
-@dataclasses.dataclass(frozen=True)
-class StepCtx:
-    """The cross-step operand groups every layer step consumes (built once).
-
-    Values only — the per-step views are built by the driver and passed
-    alongside; expansions cannot nest, so the step bodies take their views
-    (and their jit-inline callees) pre-built.
-    """
-
-    freqs_cos: pl.Tensor[[MAX_SEQ_LEN, ROPE_HEAD_DIM], pl.BF16]
-    freqs_sin: pl.Tensor[[MAX_SEQ_LEN, ROPE_HEAD_DIM], pl.BF16]
-    ori_block_table: pl.Tensor[[SPARSE_ORI_MAX_BLOCKS], pl.INT32]
-    ori_slot_mapping: pl.Tensor[[T], pl.INT64]
-    position_ids: pl.Tensor[[T], pl.INT32]
-    csa_cmp_slot_mapping: pl.Tensor[[T], pl.INT64]
-    csa_idx_slot_mapping: pl.Tensor[[T], pl.INT64]
-    csa_state_slot_mapping: pl.Tensor[[T], pl.INT64]
-    csa_inner_state_slot_mapping: pl.Tensor[[T], pl.INT64]
-    hca_cmp_slot_mapping: pl.Tensor[[T], pl.INT64]
-    hca_state_slot_mapping: pl.Tensor[[T], pl.INT64]
-    csa_state_table: pl.Tensor[[CSA_STATE_MAX_BLOCKS], pl.INT32]
-    csa_inner_state_table: pl.Tensor[[INNER_STATE_MAX_BLOCKS], pl.INT32]
-    hca_state_table: pl.Tensor[[HCA_STATE_MAX_BLOCKS], pl.INT32]
-    cmp_block_table: pl.Tensor[[SPARSE_CMP_MAX_BLOCKS], pl.INT32]
-    idx_block_table: pl.Tensor[[IDX_CACHE_MAX_BLOCKS], pl.INT32]
-    moe_windows: MoeWindows
-    input_ids: pl.Tensor[[T], pl.INT64]
-    nt: pl.Scalar[pl.INT32]
-    my_rank: pl.Scalar[pl.INT32]
-
-
-@pl.expand
-def swa_step(attention, moe_fn, ctx, h, kv, o, m, x_in, x_attn, x_hidden, layer_id, epoch):
-    """One SWA (ratio-0) layer: attention, then MoE, each in its own scope."""
-    with pl.scope():
-        attention(
-            x_in, *h.hc, *h.qkv, ctx.freqs_cos, ctx.freqs_sin,
-            kv, ctx.ori_block_table, ctx.ori_slot_mapping, ctx.position_ids,
-            o.attn_sink, *o.o,
-            x_attn, ctx.nt,
-        )
-    with pl.scope():
-        moe_fn(
-            x_attn, *m.hc, *m.router, ctx.input_ids, *m.routed, *m.shared, x_hidden, *ctx.moe_windows,
-            layer_id, ctx.nt, ctx.my_rank, epoch,
-        )
-
-
-@pl.expand
-def csa_step(attention, moe_fn, ctx, h, kv, o, c, cmp_kv, idx_kv_cache, idx_kv_scale, m, x_in, x_attn, x_hidden, layer_id, epoch):
-    """One CSA (ratio-4) layer: attention, then MoE, each in its own scope."""
-    with pl.scope():
-        attention(
-            x_in, *h.hc, *h.qkv, ctx.freqs_cos, ctx.freqs_sin,
-            *c.main_w, *CmpState(c.main_state, ctx.csa_state_table),
-            c.hadamard, c.idx_wq_b, c.idx_wq_b_scale, c.weights_proj,
-            *c.inner_w, *CmpState(c.inner_state, ctx.csa_inner_state_table),
-            kv, ctx.ori_block_table, ctx.ori_slot_mapping,
-            cmp_kv, ctx.cmp_block_table, *IdxKv(idx_kv_cache, idx_kv_scale, ctx.idx_block_table),
-            ctx.position_ids, ctx.csa_cmp_slot_mapping, ctx.csa_idx_slot_mapping,
-            ctx.csa_state_slot_mapping, ctx.csa_inner_state_slot_mapping,
-            o.attn_sink, *o.o,
-            x_attn, ctx.nt,
-        )
-    with pl.scope():
-        moe_fn(
-            x_attn, *m.hc, *m.router, ctx.input_ids, *m.routed, *m.shared, x_hidden, *ctx.moe_windows,
-            layer_id, ctx.nt, ctx.my_rank, epoch,
-        )
-
-
-@pl.expand
-def hca_step(attention, moe_fn, ctx, h, kv, o, c, cmp_kv, m, x_in, x_attn, x_hidden, layer_id, epoch):
-    """One HCA (ratio-128) layer: attention, then MoE, each in its own scope."""
-    with pl.scope():
-        attention(
-            x_in, *h.hc, *h.qkv, ctx.freqs_cos, ctx.freqs_sin,
-            *c.main_w, *CmpState(c.main_state, ctx.hca_state_table),
-            kv, ctx.ori_slot_mapping, ctx.ori_block_table,
-            cmp_kv, ctx.cmp_block_table,
-            ctx.position_ids, ctx.hca_cmp_slot_mapping, ctx.hca_state_slot_mapping,
-            o.attn_sink, *o.o,
-            x_attn, ctx.nt,
-        )
-    with pl.scope():
-        moe_fn(
-            x_attn, *m.hc, *m.router, ctx.input_ids, *m.routed, *m.shared, x_hidden, *ctx.moe_windows,
-            layer_id, ctx.nt, ctx.my_rank, epoch,
-        )
-
-
 @pl.jit(auto_scope=False)
 def prefill_fwd(
     x_hc: pl.Tensor[[T, HC_MULT, D], pl.FP32],
@@ -547,12 +454,17 @@ def prefill_fwd(
     moe_windows = MoeWindows(recv_meta, recv_x, recv_aux, recv_route, arrived, data_arrived,
                              routed_y_buf, combine_arrived)
     ctx = StepCtx(
-        freqs_cos, freqs_sin, ori_block_table, ori_slot_mapping, position_ids,
-        csa_cmp_slot_mapping, csa_idx_slot_mapping, csa_state_slot_mapping, csa_inner_state_slot_mapping,
-        hca_cmp_slot_mapping, hca_state_slot_mapping,
-        csa_compress_state_block_table, csa_inner_compress_state_block_table,
-        hca_compress_state_block_table, cmp_block_table, idx_block_table,
-        moe_windows, input_ids, nt, my_rank,
+        freqs_cos=freqs_cos, freqs_sin=freqs_sin,
+        ori_block_table=ori_block_table, ori_slot_mapping=ori_slot_mapping,
+        position_ids=position_ids,
+        csa_cmp_slot_mapping=csa_cmp_slot_mapping, csa_idx_slot_mapping=csa_idx_slot_mapping,
+        csa_state_slot_mapping=csa_state_slot_mapping, csa_inner_state_slot_mapping=csa_inner_state_slot_mapping,
+        hca_cmp_slot_mapping=hca_cmp_slot_mapping, hca_state_slot_mapping=hca_state_slot_mapping,
+        csa_state_table=csa_compress_state_block_table,
+        csa_inner_state_table=csa_inner_compress_state_block_table,
+        hca_state_table=hca_compress_state_block_table,
+        cmp_block_table=cmp_block_table, idx_block_table=idx_block_table,
+        moe_windows=moe_windows, input_ids=input_ids, nt=nt, my_rank=my_rank,
     )
 
     # Layers 0/1 (SWA, ratio-0) unrolled: const layer ids keep the stack

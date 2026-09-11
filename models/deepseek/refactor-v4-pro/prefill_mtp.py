@@ -30,6 +30,8 @@ import config
 config.MOE_TOKENS = config.PREFILL_TOKENS
 
 from config import FLASH as M, PREFILL_TOKENS
+from layering import AttnHead, AttnOut, MoeRouter, MoeView, QkvProj, RoutedView, SharedView
+from prefill_steps import SwaCtx, swa_step
 from rank_dispatch import rank_loop
 from moe_ring import alloc_moe_ring
 from hc_head import (
@@ -60,9 +62,8 @@ from moe import (
     moe,
 )
 from mtp_projection import _quantize_weight_per_out, golden_mtp_projection, mtp_projection
-from hc_post import hc_post_prefill_shim
-from hc_pre import hc_pre
 from prefill_attention_swa import (
+    prefill_attention_swa_shim,
     BLOCK_NUM,
     BLOCK_SIZE,
     H,
@@ -74,14 +75,11 @@ from prefill_attention_swa import (
     Q_LORA,
     ROPE_HEAD_DIM,
     golden_prefill_attention_swa,
-    prefill_attention_swa,
-    prefill_sparse_attn_shim,
 )
-from qkv_proj_rope import materialize_rope_rows_shim, qkv_proj_rope_shim
 from prefill_fwd import build_single_layer_tensor_specs
 # operand packs of the rank-stacked L3 params (rank views unpacked per dispatch)
-from packs import HcMix, MoeInputs, MoeWindows, OProj, PrefillSwaKv, QkvRope, RoutedExperts, SharedExperts
-from rmsnorm import golden_rms_norm, rms_norm, rms_norm_shim
+from packs import HcMix, MoeInputs, MoeWindows, OProj, QkvRope, RoutedExperts, SharedExperts
+from rmsnorm import golden_rms_norm, rms_norm
 
 
 T = PREFILL_TOKENS
@@ -89,7 +87,7 @@ MTP_LAYER_ID = M.num_hidden_layers
 MTP_MOE_EPOCH = 1
 
 
-@pl.jit
+@pl.jit(auto_scope=False)
 def mtp_prefill_fwd(
     hidden_states: pl.Tensor[[T, D], pl.BF16],
     prev_hidden_states: pl.Tensor[[T, HC_MULT, D], pl.FP32],
@@ -175,26 +173,30 @@ def mtp_prefill_fwd(
         projected,
     )
 
-    prefill_attention_swa(
-        hc_pre, rms_norm_shim, materialize_rope_rows_shim, qkv_proj_rope_shim, prefill_sparse_attn_shim, hc_post_prefill_shim,
-        projected,
-        HcMix(hc_attn_fn, hc_attn_scale, hc_attn_base),
-        QkvRope(attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv, freqs_cos, freqs_sin),
-        PrefillSwaKv(kv_cache, ori_block_table, ori_slot_mapping, position_ids),
-        attn_sink, OProj(wo_a, wo_b, wo_b_scale),
-        x_attn, nt,
+    # The MTP layer's attention+MoE middle is the shared prefill swa_step.
+    ctx = SwaCtx(
+        freqs_cos=freqs_cos, freqs_sin=freqs_sin,
+        ori_block_table=ori_block_table, ori_slot_mapping=ori_slot_mapping,
+        position_ids=position_ids,
+        moe_windows=MoeWindows(recv_meta, recv_x, recv_aux, recv_route, arrived, data_arrived, routed_y_buf, combine_arrived),
+        input_ids=input_ids,
+        nt=nt,
+        my_rank=my_rank,
     )
-
-    moe(
-        x_attn,
-        *HcMix(hc_ffn_fn, hc_ffn_scale, hc_ffn_base),
-        *MoeInputs(norm_w, gate_w, gate_bias, tid2eid, input_ids),
-        *RoutedExperts(routed_w1, routed_w1_scale, routed_w3, routed_w3_scale, routed_w2, routed_w2_scale),
-        *SharedExperts(shared_w1, shared_w1_scale, shared_w3, shared_w3_scale, shared_w2, shared_w2_scale),
-        pre_hc_hidden_out,
-        *MoeWindows(recv_meta, recv_x, recv_aux, recv_route, arrived, data_arrived, routed_y_buf, combine_arrived),
-        pl.cast(layer_id, pl.INT32), nt, my_rank, pl.cast(moe_epoch, pl.INT32),
+    h = AttnHead(
+        hc=HcMix(hc_attn_fn, hc_attn_scale, hc_attn_base),
+        qkv=QkvProj(attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv),
     )
+    out = AttnOut(attn_sink=attn_sink, o=OProj(wo_a, wo_b, wo_b_scale))
+    m = MoeView(
+        hc=HcMix(hc_ffn_fn, hc_ffn_scale, hc_ffn_base),
+        router=MoeRouter(norm_w, gate_w, gate_bias, tid2eid),
+        routed=RoutedView(routed_w1, routed_w1_scale, routed_w3, routed_w3_scale, routed_w2, routed_w2_scale),
+        shared=SharedView(shared_w1, shared_w1_scale, shared_w3, shared_w3_scale, shared_w2, shared_w2_scale),
+    )
+    swa_step(prefill_attention_swa_shim, moe, ctx, h, kv_cache, out, m,
+             projected, x_attn, pre_hc_hidden_out,
+             pl.cast(layer_id, pl.INT32), pl.cast(moe_epoch, pl.INT32))
 
     x_head = pl.create_tensor([t, d], dtype=pl.BF16)
     hc_head(pre_hc_hidden_out, mtp_hc_head_fn, mtp_hc_head_scale, mtp_hc_head_base, x_head)

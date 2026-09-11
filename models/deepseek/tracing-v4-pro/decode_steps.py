@@ -143,12 +143,13 @@ class MoeView(Pack):
 
 
 @dataclasses.dataclass(frozen=True)
-class StepCtx:
-    """The cross-step operand groups every layer step consumes (built once).
+class SwaCtx:
+    """The operand groups the SWA step reads (built once per driver body).
 
-    Values only — the per-step views (attn_head / kv slice / attn_out / kind
-    view / layer_moe products) are built by the driver and passed alongside;
-    expansions cannot nest, so the step bodies take their views pre-built.
+    The narrow ctx base: an SWA-only host (the MTP layer) carries exactly
+    these. Values only — the per-step views are built by the driver and
+    passed alongside; expansions cannot nest, so the step bodies take
+    their views pre-built.
     """
 
     freqs_cos: Any
@@ -157,22 +158,33 @@ class StepCtx:
     swa_indices: Any
     swa_lens: Any
     position_ids: Any
+    moe_windows: MoeWindows
+    input_ids: Any
+    num_tokens: Any
+    my_rank: Any
+
+
+@dataclasses.dataclass(frozen=True)
+class StepCtx(SwaCtx):
+    """The full cross-step operand groups every attention kind reads.
+
+    Extends SwaCtx with the csa/hca slot groups, sequence metadata and
+    compressor/indexer block tables; the mixed-kind hosts (decode_fwd,
+    decode_layer) build this one ctx for all three steps.
+    """
+
     csa_slots: CsaSlots
     hca_slots: HcaSlots
     seq: SeqMeta
-    moe_windows: MoeWindows
-    input_ids: Any
     csa_state_table: Any
     csa_inner_state_table: Any
     hca_state_table: Any
     cmp_block_table: Any
     idx_block_table: Any
-    num_tokens: Any
-    my_rank: Any
 
 
 @pl.expand
-def swa_step(attention, moe_fn, ctx, h, kv, o, m, x_in, x_attn, x_hidden, layer_id, epoch):
+def swa_step(attention, moe_fn, ctx: SwaCtx, h, kv, o, m, x_in, x_attn, x_hidden, layer_id, epoch):
     """One SWA (ratio-0) layer: attention, then MoE, each in its own scope."""
     with pl.scope():
         attention(
