@@ -331,17 +331,21 @@ def lm_head_tp(
     # scalars trailing — runtime TaskArgs requires all tensor args before any
     # scalar args (#1603-adjacent constraint).
     my_rank: pl.Scalar[pl.INT32],
+    tp_size: int = TP_SIZE,
+    t_max: int = T_MAX,
+    vocab_per_tp: int = VOCAB_PER_TP,
+    d: int = D,
 ) -> pl.Tensor[[T_DYN, VOCAB], pl.FP32]:
     t_dim = pl.tensor.dim(hidden_states, 0)
     publish_hidden_step(hidden_states, hidden_window, hidden_done, my_rank)
 
-    for owner_rank in pl.range(TP_SIZE):
-        logits_shard = pl.create_tensor([T_MAX, VOCAB_PER_TP], dtype=pl.FP32)
+    for owner_rank in pl.range(tp_size):
+        logits_shard = pl.create_tensor([t_max, vocab_per_tp], dtype=pl.FP32)
         if owner_rank == my_rank:
             logits_shard = lm_head(hidden_states, lm_head_weight, logits_shard)
             logits = route_logits_shard_step(logits_shard, logits, logits_window, owner_rank, my_rank)
         else:
-            owner_hidden = pl.create_tensor([t_dim, D], dtype=pl.BF16)
+            owner_hidden = pl.create_tensor([t_dim, d], dtype=pl.BF16)
             owner_hidden = load_owner_hidden_step(owner_hidden, hidden_window, owner_rank)
             logits_shard = lm_head(owner_hidden, lm_head_weight, logits_shard)
             logits = route_logits_shard_step(logits_shard, logits, logits_window, owner_rank, my_rank)
@@ -370,6 +374,7 @@ def l3_lm_head(
             pld.window(logits_window_buf, [T_MAX, VOCAB], dtype=pl.FP32),
             pld.window(logits_done_buf, [TP_SIZE, 1], dtype=pl.INT32),
             r,
+            TP_SIZE, T_MAX, VOCAB_PER_TP, D,
             device=r,
         )
     )
