@@ -22,30 +22,8 @@
  },
  {
   "case": 0,
-  "detail": "prefill_compressor_ratio128_test: Structural equality assertion failed at: retur",
-  "module": "prefill_compressor_ratio128",
-  "tier": "eager",
-  "verdict": "DIFFER"
- },
- {
-  "case": 0,
-  "detail": "prefill_c4_softmax_pool: Structural equality assertion failed at: params; prefil",
-  "module": "prefill_compressor_ratio4",
-  "tier": "eager",
-  "verdict": "DIFFER"
- },
- {
-  "case": 0,
   "detail": "prefill_idx_c4_kv_test_extract: Structural equality assertion failed at: params;",
   "module": "prefill_indexer_compressor",
-  "tier": "eager",
-  "verdict": "DIFFER"
- },
- {
-  "case": 0,
-  "detail": "gather_kv: Structural equality assertion failed at: params; gather_kv_spmd: Structural equality assertion failed at: params; merge_norm: Structural equality assertion failed at: params; merge_norm_spmd: Structural equality assertion failed at: params",
-  "module": "prefill_sparse_attn",
-  "pinned": "2026-09-08T06:16:26",
   "tier": "eager",
   "verdict": "DIFFER"
  },
@@ -211,30 +189,6 @@
  },
  {
   "case": 0,
-  "detail": "gather_kv: Structural equality assertion failed at: params; gather_kv_spmd: Structural equality assertion failed at: params; hc_post_prefill: Structural equality assertion failed at: params[2]; hc_post_prefill_spmd: Structural equality assertion failed at: params[2]",
-  "module": "prefill_attention_csa",
-  "pinned": "2026-09-10T03:22:55",
-  "tier": "eager",
-  "verdict": "DIFFER"
- },
- {
-  "case": 0,
-  "detail": "gather_kv: Structural equality assertion failed at: params; gather_kv_spmd: Structural equality assertion failed at: params; hc_post_prefill: Structural equality assertion failed at: params[2]; hc_post_prefill_spmd: Structural equality assertion failed at: params[2]",
-  "module": "prefill_attention_hca",
-  "pinned": "2026-09-10T03:23:08",
-  "tier": "eager",
-  "verdict": "DIFFER"
- },
- {
-  "case": 0,
-  "detail": "gather_kv: Structural equality assertion failed at: params; gather_kv_spmd: Structural equality assertion failed at: params; hc_post_prefill: Structural equality assertion failed at: params[2]; hc_post_prefill_spmd: Structural equality assertion failed at: params[2]",
-  "module": "prefill_attention_swa",
-  "pinned": "2026-09-10T03:23:19",
-  "tier": "eager",
-  "verdict": "DIFFER"
- },
- {
-  "case": 0,
   "detail": "function-set mismatch: tracing-only=['route_sort', 'route_sort_spmd'] ast-only=[]",
   "module": "moe",
   "pinned": "2026-09-10T03:24:42",
@@ -302,6 +256,54 @@
   "detail": "qkv_proj_rope_test: Structural equality assertion failed at: body.body",
   "module": "qkv_proj_rope",
   "pinned": "2026-09-10T20:50:18",
+  "tier": "eager",
+  "verdict": "DIFFER"
+ },
+ {
+  "case": 0,
+  "detail": "gather_kv: Structural equality assertion failed at: params; gather_kv_spmd: Structural equality assertion failed at: params; merge_norm: Structural equality assertion failed at: params; merge_norm_spmd: Structural equality assertion failed at: params",
+  "module": "prefill_sparse_attn",
+  "pinned": "2026-09-10T20:57:56",
+  "tier": "eager",
+  "verdict": "DIFFER"
+ },
+ {
+  "case": 0,
+  "detail": "prefill_c4_softmax_pool: Structural equality assertion failed at: params; prefill_c4_softmax_pool_spmd: Structural equality assertion failed at: params; prefill_c4_state_update: Structural equality assertion failed at: params; prefill_c4_state_update_spmd: Structural equality assertion failed at: params",
+  "module": "prefill_compressor_ratio4",
+  "pinned": "2026-09-10T20:58:02",
+  "tier": "eager",
+  "verdict": "DIFFER"
+ },
+ {
+  "case": 0,
+  "detail": "prefill_compressor_ratio128_test: Structural equality assertion failed at: return_types; prefill_hca_c128_state_scatter_pre: Structural equality assertion failed at: params; prefill_hca_c128_state_scatter_pre_spmd: Structural equality assertion failed at: params; prefill_hca_c128_write_map: Structural equality assertion failed at: params",
+  "module": "prefill_compressor_ratio128",
+  "pinned": "2026-09-10T20:58:08",
+  "tier": "eager",
+  "verdict": "DIFFER"
+ },
+ {
+  "case": 0,
+  "detail": "gather_kv: Structural equality assertion failed at: params; gather_kv_spmd: Structural equality assertion failed at: params; hc_post_prefill: Structural equality assertion failed at: params[2]; hc_post_prefill_spmd: Structural equality assertion failed at: params[2]",
+  "module": "prefill_attention_swa",
+  "pinned": "2026-09-10T20:58:19",
+  "tier": "eager",
+  "verdict": "DIFFER"
+ },
+ {
+  "case": 0,
+  "detail": "gather_kv: Structural equality assertion failed at: params; gather_kv_spmd: Structural equality assertion failed at: params; hc_post_prefill: Structural equality assertion failed at: params[2]; hc_post_prefill_spmd: Structural equality assertion failed at: params[2]",
+  "module": "prefill_attention_hca",
+  "pinned": "2026-09-10T20:58:32",
+  "tier": "eager",
+  "verdict": "DIFFER"
+ },
+ {
+  "case": 0,
+  "detail": "gather_kv: Structural equality assertion failed at: params; gather_kv_spmd: Structural equality assertion failed at: params; hc_post_prefill: Structural equality assertion failed at: params[2]; hc_post_prefill_spmd: Structural equality assertion failed at: params[2]",
+  "module": "prefill_attention_csa",
+  "pinned": "2026-09-10T20:58:48",
   "tier": "eager",
   "verdict": "DIFFER"
  }

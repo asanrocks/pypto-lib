@@ -18,6 +18,7 @@ import functools
 
 import pypto.language as pl
 
+from packs import CmpState, CmpWeights, HcMix, IdxKv, OProj, QkvRope
 from config import (
     FLASH as M,
     BLOCK_SIZE,
@@ -56,7 +57,13 @@ from prefill_indexer_compressor import (
     INNER_STATE_BLOCK_SIZE,
     INNER_STATE_MAX_BLOCKS,
 )
-from qkv_proj_rope import golden_qkv_proj_rope, materialize_rope_rows, qkv_proj_rope_shim
+from qkv_proj_rope import (
+    QkvOut,
+    QkvWeights,
+    golden_qkv_proj_rope,
+    materialize_rope_rows,
+    qkv_proj_rope,
+)
 from rmsnorm import golden_rms_norm, rms_norm
 from prefill_sparse_attn import (
     _quant_w_per_channel,
@@ -202,10 +209,12 @@ def prefill_attention_csa(
     kv = pl.create_tensor([T, HEAD_DIM], dtype=pl.BF16)
     qr = pl.create_tensor([T, Q_LORA], dtype=pl.INT8)
     qr_scale = pl.create_tensor([T, 1], dtype=pl.FP32)
-    qkv_proj_rope_shim(
-        x_normed, wq_a, wq_b, wq_b_scale, wkv,
-        rope_cos_t, rope_sin_t, gamma_cq, gamma_ckv,
-        q, kv, qr, qr_scale, late_dep,
+    qkv_proj_rope(
+        x_normed,
+        QkvWeights(wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv),
+        rope_cos_t, rope_sin_t,
+        QkvOut(q, kv, qr, qr_scale),
+        late_dep,
     )
 
     kv_cache_flat = pl.reshape(kv_cache, [CSA_ORI_BLOCK_NUM * BLOCK_SIZE, HEAD_DIM])
@@ -217,11 +226,16 @@ def prefill_attention_csa(
                     write_row = pl.cast(write_row_raw, pl.INDEX)
                     kv_cache_flat[write_row : write_row + 1, :] = kv[write_t : write_t + 1, :]
 
-    prefill_compressor_ratio4(
-        x_normed, compress_state, compress_state_block_table,
-        cmp_wkv, cmp_wgate, cmp_ape, cmp_norm_w,
+    cmp_kv_flat, compress_state_flat = prefill_compressor_ratio4(
+        x_normed,
+        CmpState(compress_state, compress_state_block_table),
+        CmpWeights(cmp_wkv, cmp_wgate, cmp_ape, cmp_norm_w),
         freqs_cos, freqs_sin, cmp_kv,
         position_ids, num_tokens, cmp_slot_mapping, state_slot_mapping,
+    )
+    cmp_kv = pl.reshape(cmp_kv_flat, [PREFILL_CMP_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM])
+    compress_state = pl.reshape(
+        compress_state_flat, [CSA_STATE_BLOCK_NUM, CSA_STATE_BLOCK_SIZE, MAIN_COMPRESS_STATE_DIM]
     )
     # Half-width FP32 cos/sin rows for the indexer Q-RoPE: gather freqs at each token's position
     # and take the first HALF_ROPE columns (matches the golden's materialize_half_rope_tables).
@@ -281,13 +295,17 @@ def prefill_attention_csa(
             cmp_indices = pl.assemble(cmp_indices, cmp_row, [t_idx, 0])
 
     attn_out = pl.create_tensor([T, D], dtype=pl.BF16)
+    # Flatten the paged caches to rows: the sparse-attn block contracts over flat
+    # KV rows; pool capacity stays here with the cache owner.
+    ori_kv_flat = pl.reshape(kv_cache, [ORI_MAX_BLOCKS * BLOCK_SIZE, HEAD_DIM])
+    cmp_kv_flat = pl.reshape(cmp_kv, [CMP_BLOCK_NUM * BLOCK_SIZE, HEAD_DIM])
     prefill_sparse_attn(
-        q, kv_cache, swa_indices,
-        cmp_kv, cmp_block_table,
+        q, ori_kv_flat, swa_indices,
+        cmp_kv_flat, cmp_block_table,
         cmp_indices,
         attn_sink, num_tokens,
         rope_cos_t, rope_sin_t,
-        wo_a, wo_b, wo_b_scale, attn_out,
+        OProj(wo_a, wo_b, wo_b_scale), attn_out,
     )
 
     hc_post_prefill(attn_out, x_hc, post, comb, x_out, num_tokens)
@@ -351,19 +369,18 @@ def prefill_attention_csa_test(
 ):
     prefill_attention_csa(
         x_hc,
-        hc_attn_fn, hc_attn_scale, hc_attn_base,
-        attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv,
-        freqs_cos, freqs_sin,
-        cmp_wkv, cmp_wgate, cmp_ape, cmp_norm_w,
-        compress_state, compress_state_block_table,
+        *HcMix(hc_attn_fn, hc_attn_scale, hc_attn_base),
+        *QkvRope(attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv, freqs_cos, freqs_sin),
+        *CmpWeights(cmp_wkv, cmp_wgate, cmp_ape, cmp_norm_w),
+        *CmpState(compress_state, compress_state_block_table),
         hadamard_idx, idx_wq_b, idx_wq_b_scale, idx_weights_proj,
-        inner_wkv, inner_wgate, inner_ape, inner_norm_w,
-        inner_compress_state, inner_compress_state_block_table,
+        *CmpWeights(inner_wkv, inner_wgate, inner_ape, inner_norm_w),
+        *CmpState(inner_compress_state, inner_compress_state_block_table),
         kv_cache, ori_block_table, ori_slot_mapping,
-        cmp_kv, cmp_block_table, idx_kv_cache, idx_kv_scale, idx_block_table,
+        cmp_kv, cmp_block_table, *IdxKv(idx_kv_cache, idx_kv_scale, idx_block_table),
         position_ids, cmp_slot_mapping, idx_slot_mapping,
         state_slot_mapping, inner_state_slot_mapping,
-        attn_sink, wo_a, wo_b, wo_b_scale,
+        attn_sink, *OProj(wo_a, wo_b, wo_b_scale),
         x_out, num_tokens,
     )
     return kv_cache, cmp_kv, compress_state, idx_kv_cache, idx_kv_scale, inner_compress_state, x_out

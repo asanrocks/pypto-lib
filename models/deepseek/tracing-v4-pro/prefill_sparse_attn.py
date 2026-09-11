@@ -1,19 +1,28 @@
 # Copyright (c) PyPTO Contributors.
 # This program is free software, you can redistribute it and/or modify it under the terms and conditions of
-# CANN Open Software License Agreement Version 2.0 (the "License").
-# Please refer to the License for details. You may not use this file except in compliance with the License.
-# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
-# INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
-# See LICENSE in the root of the software repository for the full text of the License.
+# CANN Open Software License Agreement Version 2.0 (the "License");
+# you should not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied,
+# See the License for the specific language governing permissions and
+# limitations under the License.
 # -----------------------------------------------------------------------------------------------------------
-"""DeepSeek-V4 token-major prefill sparse attention with grouped output projection.
+"""DeepSeek-V4 prefill sparse attention with grouped output projection.
 
-Sparse reads are split by cache source. ``swa_indices`` contains physical rows
-in the original KV cache; ``cmp_indices`` contains compressed logical slots that
-are lowered through ``cmp_block_table``. ``-1`` marks invalid entries.
-"""
+The kernel itself is shape-generic: the geometry, the sparse-window width
+chain, and the tiling policy live inside the block — the module config below
+supplies only this instantiation's defaults and the test wrapper's fixture
+shapes."""
+
 
 import pypto.language as pl
+
+from packs import OProj
 
 from config import (
     BLOCK_SIZE,
@@ -30,11 +39,12 @@ from config import (
 )
 
 # Prefill target shape. T is fixed at 128.
+# model config — the block's single instantiation below is this module's
+# only config read; the kernel itself is a pure function of its contract.
 B = PREFILL_BATCH
 S = PREFILL_SEQ
 T = B * S
 
-# Model config.
 D = M.hidden_size
 H = M.num_attention_heads
 HEAD_DIM = M.head_dim
@@ -60,155 +70,191 @@ ORI_MAX_BLOCKS = PREFILL_ORI_MAX_BLOCKS
 ORI_BLOCK_NUM = PREFILL_ORI_BLOCK_NUM
 CMP_MAX_BLOCKS = PREFILL_CMP_MAX_BLOCKS
 CMP_BLOCK_NUM = PREFILL_CMP_BLOCK_NUM
-
-# Kernel tiling (mirrors decode sparse-attn).
-HEAD_TILE = 16                       # head-tile granularity for storage / merge
-QK_M_TILE = 32                       # head rows cube-batched per QK/PV matmul
-GATHER_TOKEN_TILE = 4
-BIAS_TOKEN_TILE = 16
-QUANT_TOKEN_TILE = 8
-ROPE_OUT_TOK_TILE = T // 2
-ROPE_TILE = 16
-ROPE_INTERLEAVE_TILE = 2 * ROPE_TILE
-A_K_TILE = 256                       # proj_a cube K-frag: K*2B = 512B = one a2a3 L2 line (128 wastes half)
-A_N_TILE = 128
-A_T_TILE = 32                        # token tile for the proj_a/proj_b vec post-process
-B_K_TILE = 256
-B_N_TILE = 128
-B_T_TILE = 32
-QUANT_TILE = 512
-QUANT_K_TILE = O_GROUPS * O_LORA // 2
-# o_proj per-group decoupling (mirrors decode_sparse_attn): proj_a_mm (pure cube) ->
-# quant (PER-GROUP amax, no global barrier) -> proj_b_mm (pure cube INT32 partials) ->
-# proj_b_act (pure vector dequant+sum). Constants are T/D/O_LORA-derived (T=128 == decode).
-PROJ_A_MM_N_TILE = 128                    # proj_a cube N frag (L0A/L0B wall); PA_NFRAGS per group
-PROJ_B_MM_N_TILE = 256                    # proj_b_mm cube N frag (L0C wall)
-PROJ_B_D_CHUNK = 1024                     # proj_b D-chunk per task (keeps proj_b at O_GROUPS*PB_DCHUNKS tasks)
-PROJ_B_ACT_N_TILE = 512                   # proj_b_act vector N frag (UB wall)
-PA_NFRAGS = O_LORA // PROJ_A_MM_N_TILE
-PB_DCHUNKS = D // PROJ_B_D_CHUNK
-NUM_QUANT_T_CHUNKS = 4                    # quant split per (group, token-chunk) over vector cores
-QUANT_T_CHUNK = T // NUM_QUANT_T_CHUNKS
-PROJ_B_ACT_T_TILE = 16                    # inner token tile for the O_GROUPS-way INT32->FP32 accumulate
-PROJ_B_ACT_TBLK = 32                      # proj_b_act token block per task
-PB_ACT_NREG = D // PROJ_B_ACT_N_TILE
-PB_ACT_TBLKS = T // PROJ_B_ACT_TBLK
-assert T % QUANT_TOKEN_TILE == 0
-assert O_GROUP_IN % A_K_TILE == 0    # proj_a_mm peels 0:A_K_TILE then covers O_GROUP_IN // A_K_TILE chunks
-assert O_LORA % B_K_TILE == 0        # proj_b_mm peels 0:B_K_TILE then covers O_LORA // B_K_TILE chunks
-assert D % PROJ_B_MM_N_TILE == 0 and D % PROJ_B_D_CHUNK == 0 and PROJ_B_D_CHUNK % PROJ_B_MM_N_TILE == 0
-assert T % NUM_QUANT_T_CHUNKS == 0 and QUANT_T_CHUNK % QUANT_TOKEN_TILE == 0
-assert T % PROJ_B_ACT_TBLK == 0 and PROJ_B_ACT_TBLK % PROJ_B_ACT_T_TILE == 0
-assert D % PROJ_B_ACT_N_TILE == 0 and O_LORA % QUANT_TILE == 0
-# Sparse K split into <=3 merge blocks of PREFILL_ATTN_TILE rows.
+# The fixture surface's copy (the kernel derives its own from the knobs).
 PREFILL_ATTN_TILE = 128
-PREFILL_ATTN_BLOCKS = (PREFILL_SPARSE_TOPK + PREFILL_ATTN_TILE - 1) // PREFILL_ATTN_TILE
-PREFILL_SPARSE_PAD = PREFILL_ATTN_BLOCKS * PREFILL_ATTN_TILE
-# Columns of the padded sparse window that carry real metadata entries.
-SPARSE_BIAS_COLS = min(TOPK, PREFILL_SPARSE_PAD)
-SPARSE_CMP_BIAS_COLS = max(0, SPARSE_BIAS_COLS - WIN)
 
-@pl.jit.inline
+
+@pl.expand
 def prefill_sparse_attn(
-    q: pl.Tensor[[T, H, HEAD_DIM], pl.BF16],
-    ori_kv: pl.Tensor[[ORI_MAX_BLOCKS, BLOCK_SIZE, 1, HEAD_DIM], pl.BF16],
-    swa_indices: pl.Tensor[[T, WIN], pl.INT32],
-    cmp_kv: pl.Tensor[[CMP_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], pl.BF16],
-    cmp_block_table: pl.Tensor[[CMP_MAX_BLOCKS], pl.INT32],
-    cmp_indices: pl.Tensor[[T, IDX_TOPK], pl.INT32],
-    attn_sink: pl.Tensor[[H], pl.FP32],
-    num_tokens: pl.Scalar[pl.INT32],
-    freqs_cos: pl.Tensor[[T, ROPE_DIM], pl.BF16],
-    freqs_sin: pl.Tensor[[T, ROPE_DIM], pl.BF16],
-    wo_a: pl.Tensor[[O_GROUPS, O_LORA, O_GROUP_IN], pl.BF16],
-    wo_b: pl.Tensor[[D, O_GROUPS * O_LORA], pl.INT8],
-    wo_b_scale: pl.Tensor[[D], pl.FP32],
-    attn_out: pl.Out[pl.Tensor[[T, D], pl.BF16]],
+    q,
+    ori_kv_flat,
+    swa_indices,
+    cmp_kv_flat,
+    cmp_block_table,
+    cmp_indices,
+    attn_sink,
+    num_tokens,
+    freqs_cos,
+    freqs_sin,
+    o_proj,
+    attn_out,
+    t=T,
+    s=S,
+    h=H,
+    head_dim=HEAD_DIM,
+    rope_dim=ROPE_DIM,
+    win=WIN,
+    d=D,
+    o_lora=O_LORA,
+    o_groups=O_GROUPS,
+    softmax_scale=SOFTMAX_SCALE,
+    idx_topk=IDX_TOPK,
+    block_size=BLOCK_SIZE,
+    fp32_neg_inf=FP32_NEG_INF,
+    int8_scale_max=INT8_SCALE_MAX,
+    int8_amax_eps=INT8_AMAX_EPS,
 ):
-    """Gather cache-first SWA/compressed rows, then run sparse attention and o-proj."""
-    # Gather KV per token: each (token, block) of PREFILL_ATTN_TILE slots is staged into one
-    # UB tile (scattered 1-row loads on MTE2, invalid slots stay zero) then flushed with a
-    # single wide MTE3 store. Invalid slots are carried by -1 padding.
-    ori_kv_flat = pl.reshape(ori_kv, [ORI_MAX_BLOCKS * BLOCK_SIZE, HEAD_DIM])
-    cmp_kv_flat = pl.reshape(cmp_kv, [CMP_BLOCK_NUM * BLOCK_SIZE, HEAD_DIM])
-    sparse_kv = pl.create_tensor([T * PREFILL_SPARSE_PAD, HEAD_DIM], dtype=pl.BF16)
-    for gather_block in pl.spmd(((T + GATHER_TOKEN_TILE - 1) // GATHER_TOKEN_TILE) * PREFILL_ATTN_BLOCKS, name_hint="gather_kv"):
-        gather_token_block = gather_block // PREFILL_ATTN_BLOCKS
-        gather_sb = gather_block - gather_token_block * PREFILL_ATTN_BLOCKS
-        gather_t0 = gather_token_block * GATHER_TOKEN_TILE
-        gather_k0 = gather_sb * PREFILL_ATTN_TILE
-        for gather_dt in pl.range(GATHER_TOKEN_TILE):
+    """Prefill sparse attention + grouped INT8 o_proj, as an expansion
+    entrance (the body emits at each call site; the flat jit-inline ABI is
+    gone — ``o_proj`` (``OProj``) is a value group, not IR parameters).
+
+    Contract: ``q`` is ``[t, h, head_dim]`` BF16; ``ori_kv_flat``/
+    ``cmp_kv_flat`` are the caller-flattened paged KV caches
+    ``[pool * block_size, head_dim]`` (pool capacity stays with the cache
+    owner); ``swa_indices`` is ``[t, win]`` physical cache slots (-1 =
+    masked); ``cmp_block_table`` is the flat compressed-cache page table;
+    ``cmp_indices`` is ``[t, idx_topk]`` compressed slots (-1 = masked);
+    ``attn_sink`` is ``[h]`` FP32; ``num_tokens`` is the staged valid-token
+    count; ``freqs_cos``/``freqs_sin`` are ``[t, rope_dim]`` BF16;
+    ``o_proj`` is the ``OProj`` weight group; ``attn_out`` is the
+    ``[t, d]`` BF16 output buffer, written whole and returned. The sparse
+    window keeps ``min(win, s)`` window rows plus ``prefill_max_compressed``
+    compressed rows, padded to whole ``prefill_attn_tile`` blocks (floor 2).
+    """
+    # derived geometry
+    nope_dim = head_dim - rope_dim
+    rope_half = rope_dim // 2
+    heads_per_group = h // o_groups
+    o_group_in = heads_per_group * head_dim
+    topk = win + idx_topk
+    # Sparse-window width: cache-first window rows + the compressed tail,
+    # split into <=3 merge blocks of prefill_attn_tile rows (floor 2: a
+    # single sparse-K block miscompiles in pypto).
+    prefill_attn_tile = 128
+    prefill_max_compressed = max(1, min(idx_topk, win + win // 2))
+    prefill_sparse_topk = min(topk, min(win, s) + prefill_max_compressed)
+    prefill_attn_blocks = (prefill_sparse_topk + prefill_attn_tile - 1) // prefill_attn_tile
+    prefill_sparse_pad = prefill_attn_blocks * prefill_attn_tile
+    # Columns of the padded sparse window that carry real metadata entries.
+    sparse_bias_cols = min(topk, prefill_sparse_pad)
+    sparse_cmp_bias_cols = max(0, sparse_bias_cols - win)
+
+    # tiling policy (the block's own scheduling decision; mirrors decode)
+    head_tile = 16                       # head-tile granularity for storage / merge
+    qk_m_tile = 32                       # head rows cube-batched per QK/PV matmul
+    gather_token_tile = 4
+    bias_token_tile = 16
+    quant_token_tile = 8
+    rope_out_tok_tile = t // 2
+    rope_tile = 16
+    rope_interleave_tile = 2 * rope_tile
+    a_k_tile = 256                       # proj_a cube K-frag: K*2B = 512B = one a2a3 L2 line (128 wastes half)
+    b_k_tile = 256
+    quant_tile = 512
+    # o_proj per-group decoupling (mirrors decode sparse-attn): proj_a_mm (pure cube) ->
+    # quant (PER-GROUP amax, no global barrier) -> proj_b_mm (pure cube INT32 partials) ->
+    # proj_b_act (pure vector dequant+sum).
+    proj_a_mm_n_tile = 128                    # proj_a cube N frag (L0A/L0B wall); pa_nfrags per group
+    proj_b_mm_n_tile = 256                    # proj_b_mm cube N frag (L0C wall)
+    proj_b_d_chunk = 1024                     # proj_b d-chunk per task (keeps proj_b at o_groups*pb_dchunks tasks)
+    proj_b_act_n_tile = 512                   # proj_b_act vector N frag (UB wall)
+    num_quant_t_chunks = 4                    # quant split per (group, token-chunk) over vector cores
+    quant_t_chunk = t // num_quant_t_chunks
+    proj_b_act_t_tile = 16                    # inner token tile for the o_groups-way INT32->FP32 accumulate
+    proj_b_act_tblk = 32                      # proj_b_act token block per task
+
+    # derived tiling
+    pa_nfrags = o_lora // proj_a_mm_n_tile
+    pb_dchunks = d // proj_b_d_chunk
+    pb_act_nreg = d // proj_b_act_n_tile
+    pb_act_tblks = t // proj_b_act_tblk
+
+    assert t % quant_token_tile == 0
+    assert o_group_in % a_k_tile == 0    # proj_a_mm peels 0:a_k_tile then covers o_group_in // a_k_tile chunks
+    assert o_lora % b_k_tile == 0        # proj_b_mm peels 0:b_k_tile then covers o_lora // b_k_tile chunks
+    assert d % proj_b_mm_n_tile == 0 and d % proj_b_d_chunk == 0 and proj_b_d_chunk % proj_b_mm_n_tile == 0
+    assert t % num_quant_t_chunks == 0 and quant_t_chunk % quant_token_tile == 0
+    assert t % proj_b_act_tblk == 0 and proj_b_act_tblk % proj_b_act_t_tile == 0
+    assert d % proj_b_act_n_tile == 0 and o_lora % quant_tile == 0
+
+    sparse_kv = pl.create_tensor([t * prefill_sparse_pad, head_dim], dtype=pl.BF16)
+    for gather_block in pl.spmd(((t + gather_token_tile - 1) // gather_token_tile) * prefill_attn_blocks, name_hint="gather_kv"):
+        gather_token_block = gather_block // prefill_attn_blocks
+        gather_sb = gather_block - gather_token_block * prefill_attn_blocks
+        gather_t0 = gather_token_block * gather_token_tile
+        gather_k0 = gather_sb * prefill_attn_tile
+        for gather_dt in pl.range(gather_token_tile):
             gather_t = gather_t0 + gather_dt
-            if gather_t < T:
-                block_base = gather_t * PREFILL_SPARSE_PAD + gather_k0
-                stage = pl.full([PREFILL_ATTN_TILE, HEAD_DIM], dtype=pl.BF16, value=0.0)
+            if gather_t < t:
+                block_base = gather_t * prefill_sparse_pad + gather_k0
+                stage = pl.full([prefill_attn_tile, head_dim], dtype=pl.BF16, value=0.0)
                 if gather_t < num_tokens:
-                    for gather_ki in pl.range(PREFILL_ATTN_TILE):
+                    for gather_ki in pl.range(prefill_attn_tile):
                         gather_k = gather_k0 + gather_ki
                         gather_raw = pl.cast(-1, pl.INT32)
-                        if gather_k < WIN:
+                        if gather_k < win:
                             gather_raw = pl.read(swa_indices, [gather_t, gather_k])
                             if gather_raw >= 0:
                                 src = pl.cast(gather_raw, pl.INDEX)
                                 stage[gather_ki:gather_ki + 1, :] = ori_kv_flat[src:src + 1, :]
                         else:
-                            gather_cmp_k = gather_k - WIN
-                            if gather_cmp_k < IDX_TOPK:
+                            gather_cmp_k = gather_k - win
+                            if gather_cmp_k < idx_topk:
                                 gather_raw = pl.read(cmp_indices, [gather_t, gather_cmp_k])
                                 if gather_raw >= 0:
                                     cmp_slot = gather_raw
-                                    blk_slot = cmp_slot // BLOCK_SIZE
+                                    blk_slot = cmp_slot // block_size
                                     blk = pl.cast(pl.read(cmp_block_table, [blk_slot]), pl.INDEX)
-                                    src = blk * BLOCK_SIZE + (cmp_slot - blk_slot * BLOCK_SIZE)
+                                    src = blk * block_size + (cmp_slot - blk_slot * block_size)
                                     stage[gather_ki:gather_ki + 1, :] = cmp_kv_flat[src:src + 1, :]
-                sparse_kv[block_base:block_base + PREFILL_ATTN_TILE, :] = stage
+                sparse_kv[block_base:block_base + prefill_attn_tile, :] = stage
 
-    # Additive softmax bias: 0 for valid slots, FP32_NEG_INF for padding, so the QK softmax
+    # Additive softmax bias: 0 for valid slots, fp32_neg_inf for padding, so the QK softmax
     # masks invalid slots without rescanning validity per head. A slot is valid when its raw
-    # index is >= 0; the [TOPK, PREFILL_SPARSE_PAD) tail is always masked.
-    sparse_bias = pl.create_tensor([T, PREFILL_SPARSE_PAD], dtype=pl.FP32)
-    for bias_blk in pl.spmd(T // BIAS_TOKEN_TILE, name_hint="build_bias"):
-        bias_t0 = bias_blk * BIAS_TOKEN_TILE
-        bias_win_idx = pl.cast(swa_indices[bias_t0:bias_t0 + BIAS_TOKEN_TILE, 0:WIN], target_type=pl.FP32)
+    # index is >= 0; the [topk, prefill_sparse_pad) tail is always masked.
+    sparse_bias = pl.create_tensor([t, prefill_sparse_pad], dtype=pl.FP32)
+    for bias_blk in pl.spmd(t // bias_token_tile, name_hint="build_bias"):
+        bias_t0 = bias_blk * bias_token_tile
+        bias_win_idx = pl.cast(swa_indices[bias_t0:bias_t0 + bias_token_tile, 0:win], target_type=pl.FP32)
         bias_win_raw_flag = pl.minimum(pl.maximum(pl.add(bias_win_idx, 1.0), 0.0), 1.0)
-        sparse_bias[bias_t0:bias_t0 + BIAS_TOKEN_TILE, 0:WIN] = pl.mul(
-            pl.sub(bias_win_raw_flag, 1.0), -FP32_NEG_INF)
-        if SPARSE_CMP_BIAS_COLS > 0:
+        sparse_bias[bias_t0:bias_t0 + bias_token_tile, 0:win] = pl.mul(
+            pl.sub(bias_win_raw_flag, 1.0), -fp32_neg_inf)
+        if sparse_cmp_bias_cols > 0:
             bias_cmp_idx = pl.cast(
-                cmp_indices[bias_t0:bias_t0 + BIAS_TOKEN_TILE, 0:SPARSE_CMP_BIAS_COLS],
+                cmp_indices[bias_t0:bias_t0 + bias_token_tile, 0:sparse_cmp_bias_cols],
                 target_type=pl.FP32)
             bias_cmp_raw_flag = pl.minimum(pl.maximum(pl.add(bias_cmp_idx, 1.0), 0.0), 1.0)
-            sparse_bias[bias_t0:bias_t0 + BIAS_TOKEN_TILE, WIN:SPARSE_BIAS_COLS] = pl.mul(
-                pl.sub(bias_cmp_raw_flag, 1.0), -FP32_NEG_INF)
-        if PREFILL_SPARSE_PAD > SPARSE_BIAS_COLS:
-            sparse_bias[bias_t0:bias_t0 + BIAS_TOKEN_TILE, SPARSE_BIAS_COLS:PREFILL_SPARSE_PAD] = pl.full(
-                [BIAS_TOKEN_TILE, PREFILL_SPARSE_PAD - SPARSE_BIAS_COLS], dtype=pl.FP32, value=FP32_NEG_INF)
+            sparse_bias[bias_t0:bias_t0 + bias_token_tile, win:sparse_bias_cols] = pl.mul(
+                pl.sub(bias_cmp_raw_flag, 1.0), -fp32_neg_inf)
+        if prefill_sparse_pad > sparse_bias_cols:
+            sparse_bias[bias_t0:bias_t0 + bias_token_tile, sparse_bias_cols:prefill_sparse_pad] = pl.full(
+                [bias_token_tile, prefill_sparse_pad - sparse_bias_cols], dtype=pl.FP32, value=fp32_neg_inf)
 
-    # Block OUTER (one KV/bias load per block), head-batch INNER (QK_M_TILE rows per matmul,
-    # sliced to HEAD_TILE stores). qk_kv_k/qk_kv_v are two views so QK (b_trans) and PV don't
+    # Block OUTER (one KV/bias load per block), head-batch INNER (qk_m_tile rows per matmul,
+    # sliced to head_tile stores). qk_kv_k/qk_kv_v are two views so QK (b_trans) and PV don't
     # collide (#1532). Invalid blocks carry a -inf bias and die via beta == 0 in the merge.
     # sparse_blk_* are the per-(token, head-tile, block) softmax stats for that merge.
-    blk_rows = T * (H // HEAD_TILE) * PREFILL_ATTN_BLOCKS * HEAD_TILE
+    blk_rows = t * (h // head_tile) * prefill_attn_blocks * head_tile
     sparse_blk_mi = pl.create_tensor([blk_rows, 1], dtype=pl.FP32)
     sparse_blk_li = pl.create_tensor([blk_rows, 1], dtype=pl.FP32)
-    sparse_blk_oi = pl.create_tensor([blk_rows, HEAD_DIM], dtype=pl.FP32)
-    q_flat = pl.reshape(q, [T * H, HEAD_DIM])
-    for qk_t in pl.spmd(T, name_hint="qk_pv"):
+    sparse_blk_oi = pl.create_tensor([blk_rows, head_dim], dtype=pl.FP32)
+    q_flat = pl.reshape(q, [t * h, head_dim])
+    for qk_t in pl.spmd(t, name_hint="qk_pv"):
         if qk_t < num_tokens:
-            qk_kv_base = qk_t * PREFILL_SPARSE_PAD
-            qk_token_base = qk_t * (H // HEAD_TILE) * PREFILL_ATTN_BLOCKS * HEAD_TILE
-            for qk_sb in pl.range(PREFILL_ATTN_BLOCKS):
-                qk_s0 = qk_kv_base + qk_sb * PREFILL_ATTN_TILE
-                qk_kv_k = sparse_kv[qk_s0:qk_s0 + PREFILL_ATTN_TILE, :]
-                qk_kv_v = sparse_kv[qk_s0:qk_s0 + PREFILL_ATTN_TILE, :]
-                qk_bias_row = sparse_bias[qk_t:qk_t + 1, qk_sb * PREFILL_ATTN_TILE:qk_sb * PREFILL_ATTN_TILE + PREFILL_ATTN_TILE]
-                for qk_hb in pl.pipeline(H // QK_M_TILE, stage=2):
-                    qk_head_row = qk_t * H + qk_hb * QK_M_TILE
-                    qk_q_tile = q_flat[qk_head_row:qk_head_row + QK_M_TILE, :]
+            qk_kv_base = qk_t * prefill_sparse_pad
+            qk_token_base = qk_t * (h // head_tile) * prefill_attn_blocks * head_tile
+            for qk_sb in pl.range(prefill_attn_blocks):
+                qk_s0 = qk_kv_base + qk_sb * prefill_attn_tile
+                qk_kv_k = sparse_kv[qk_s0:qk_s0 + prefill_attn_tile, :]
+                qk_kv_v = sparse_kv[qk_s0:qk_s0 + prefill_attn_tile, :]
+                qk_bias_row = sparse_bias[qk_t:qk_t + 1, qk_sb * prefill_attn_tile:qk_sb * prefill_attn_tile + prefill_attn_tile]
+                for qk_hb in pl.pipeline(h // qk_m_tile, stage=2):
+                    qk_head_row = qk_t * h + qk_hb * qk_m_tile
+                    qk_q_tile = q_flat[qk_head_row:qk_head_row + qk_m_tile, :]
                     qk_raw = pl.matmul(qk_q_tile, qk_kv_k, b_trans=True, out_dtype=pl.FP32)
                     # Broadcast-add the per-block bias directly (col_expand_add) instead of
                     # col_expand into a dead pl.full(0) base + a separate add (mirrors decode).
-                    qk_scaled = pl.mul(qk_raw, SOFTMAX_SCALE)
+                    qk_scaled = pl.mul(qk_raw, softmax_scale)
                     qk_scores = pl.col_expand_add(qk_scaled, qk_bias_row)
                     qk_mi = pl.row_max(qk_scores)
                     qk_exp = pl.exp(pl.row_expand_sub(qk_scores, qk_mi))
@@ -216,113 +262,113 @@ def prefill_sparse_attn(
                     qk_li = pl.row_sum(qk_exp)
                     qk_exp_bf16 = pl.cast(qk_exp, target_type=pl.BF16, mode="rint")
                     qk_oi = pl.matmul(qk_exp_bf16, qk_kv_v, out_dtype=pl.FP32)
-                    for qk_sub in pl.unroll(QK_M_TILE // HEAD_TILE):
-                        qk_h_idx = qk_hb * (QK_M_TILE // HEAD_TILE) + qk_sub
-                        qk_r0 = qk_sub * HEAD_TILE
-                        qk_row = qk_token_base + qk_h_idx * PREFILL_ATTN_BLOCKS * HEAD_TILE + qk_sb * HEAD_TILE
-                        sparse_blk_mi[qk_row:qk_row + HEAD_TILE, :] = qk_mi[qk_r0:qk_r0 + HEAD_TILE, :]
-                        sparse_blk_li[qk_row:qk_row + HEAD_TILE, :] = qk_li[qk_r0:qk_r0 + HEAD_TILE, :]
-                        sparse_blk_oi[qk_row:qk_row + HEAD_TILE, :] = qk_oi[qk_r0:qk_r0 + HEAD_TILE, :]
+                    for qk_sub in pl.unroll(qk_m_tile // head_tile):
+                        qk_h_idx = qk_hb * (qk_m_tile // head_tile) + qk_sub
+                        qk_r0 = qk_sub * head_tile
+                        qk_row = qk_token_base + qk_h_idx * prefill_attn_blocks * head_tile + qk_sb * head_tile
+                        sparse_blk_mi[qk_row:qk_row + head_tile, :] = qk_mi[qk_r0:qk_r0 + head_tile, :]
+                        sparse_blk_li[qk_row:qk_row + head_tile, :] = qk_li[qk_r0:qk_r0 + head_tile, :]
+                        sparse_blk_oi[qk_row:qk_row + head_tile, :] = qk_oi[qk_r0:qk_r0 + head_tile, :]
 
     # Online-softmax merge across blocks, sink-norm, then pack NOPE into o_packed and the
     # FP32 rope slice into attn_rope_stage (full precision for the inverse rotation). Padding
     # tokens (t >= num_tokens) write zeros.
-    attn_rope_stage = pl.create_tensor([T * H, ROPE_DIM], dtype=pl.FP32)
-    o_packed = pl.create_tensor([O_GROUPS * T, O_GROUP_IN], dtype=pl.BF16)
+    attn_rope_stage = pl.create_tensor([t * h, rope_dim], dtype=pl.FP32)
+    o_packed = pl.create_tensor([o_groups * t, o_group_in], dtype=pl.BF16)
     # with-form spmd so the dispatch TaskId (merge_tid) is an explicit dep of the
     # manual-scope proj_a tasks below (which read merge_norm's o_packed NOPE cols).
-    with pl.spmd(T, name_hint="merge_norm") as merge_tid:
+    with pl.spmd(t, name_hint="merge_norm") as merge_tid:
         m_t = pl.tile.get_block_idx()
-        m_token_base = m_t * (H // HEAD_TILE) * PREFILL_ATTN_BLOCKS * HEAD_TILE
-        for m_h_idx in pl.range(H // HEAD_TILE):
-            m_h0 = m_h_idx * HEAD_TILE
-            m_rope_row = m_t * H + m_h0
+        m_token_base = m_t * (h // head_tile) * prefill_attn_blocks * head_tile
+        for m_h_idx in pl.range(h // head_tile):
+            m_h0 = m_h_idx * head_tile
+            m_rope_row = m_t * h + m_h0
             if m_t < num_tokens:
-                m_blk_base = m_token_base + m_h_idx * PREFILL_ATTN_BLOCKS * HEAD_TILE
-                m_mi = sparse_blk_mi[m_blk_base:m_blk_base + HEAD_TILE, :]
-                m_li = sparse_blk_li[m_blk_base:m_blk_base + HEAD_TILE, :]
-                m_oi = sparse_blk_oi[m_blk_base:m_blk_base + HEAD_TILE, :]
-                for m_sb in pl.range(1, PREFILL_ATTN_BLOCKS):
-                    m_row = m_blk_base + m_sb * HEAD_TILE
-                    cur_mi = sparse_blk_mi[m_row:m_row + HEAD_TILE, :]
-                    cur_li = sparse_blk_li[m_row:m_row + HEAD_TILE, :]
-                    cur_oi = sparse_blk_oi[m_row:m_row + HEAD_TILE, :]
+                m_blk_base = m_token_base + m_h_idx * prefill_attn_blocks * head_tile
+                m_mi = sparse_blk_mi[m_blk_base:m_blk_base + head_tile, :]
+                m_li = sparse_blk_li[m_blk_base:m_blk_base + head_tile, :]
+                m_oi = sparse_blk_oi[m_blk_base:m_blk_base + head_tile, :]
+                for m_sb in pl.range(1, prefill_attn_blocks):
+                    m_row = m_blk_base + m_sb * head_tile
+                    cur_mi = sparse_blk_mi[m_row:m_row + head_tile, :]
+                    cur_li = sparse_blk_li[m_row:m_row + head_tile, :]
+                    cur_oi = sparse_blk_oi[m_row:m_row + head_tile, :]
                     mi_new = pl.maximum(m_mi, cur_mi)
                     alpha = pl.exp(pl.sub(m_mi, mi_new))
                     beta = pl.exp(pl.sub(cur_mi, mi_new))
                     m_li = pl.add(pl.mul(alpha, m_li), pl.mul(beta, cur_li))
                     m_oi = pl.add(pl.row_expand_mul(m_oi, alpha), pl.row_expand_mul(cur_oi, beta))
                     m_mi = mi_new
-                sink_bias = pl.reshape(attn_sink[m_h0:m_h0 + HEAD_TILE], [HEAD_TILE, 1])
+                sink_bias = pl.reshape(attn_sink[m_h0:m_h0 + head_tile], [head_tile, 1])
                 sink_tile = pl.add(pl.sub(m_mi, m_mi), sink_bias)
                 denom = pl.add(m_li, pl.exp(pl.sub(sink_tile, m_mi)))
-                n_full = pl.row_expand_div(m_oi, denom)[0:HEAD_TILE, :]
+                n_full = pl.row_expand_div(m_oi, denom)[0:head_tile, :]
                 n_bf16 = pl.cast(n_full, target_type=pl.BF16, mode="rint")
             else:
-                n_full = pl.full([HEAD_TILE, HEAD_DIM], dtype=pl.FP32, value=0.0)
-                n_bf16 = pl.full([HEAD_TILE, HEAD_DIM], dtype=pl.BF16, value=0.0)
+                n_full = pl.full([head_tile, head_dim], dtype=pl.FP32, value=0.0)
+                n_bf16 = pl.full([head_tile, head_dim], dtype=pl.BF16, value=0.0)
 
-            attn_rope_stage[m_rope_row:m_rope_row + HEAD_TILE, :] = n_full[0:HEAD_TILE, NOPE_DIM:HEAD_DIM]
-            for n_hi in pl.range(HEAD_TILE):
+            attn_rope_stage[m_rope_row:m_rope_row + head_tile, :] = n_full[0:head_tile, nope_dim:head_dim]
+            for n_hi in pl.range(head_tile):
                 gh = m_h0 + n_hi
-                g = gh // HEADS_PER_GROUP
-                pack_row = g * T + m_t
-                col = (gh - g * HEADS_PER_GROUP) * HEAD_DIM
-                o_packed[pack_row:pack_row + 1, col:col + NOPE_DIM] = n_bf16[n_hi:n_hi + 1, 0:NOPE_DIM]
+                g = gh // heads_per_group
+                pack_row = g * t + m_t
+                col = (gh - g * heads_per_group) * head_dim
+                o_packed[pack_row:pack_row + 1, col:col + nope_dim] = n_bf16[n_hi:n_hi + 1, 0:nope_dim]
 
     # Inverse RoPE fused with the rope-column pack: out[j] = x[j]*cos_il[j] + x[j^1]*sin_signed[j].
     # Precompute the head-invariant cos_il / sign-folded sin once, then rotate each head's rope
     # segment and store it straight into o_packed (no rope_buf round-trip).
-    rope_cos_il = pl.create_tensor([T, ROPE_DIM], dtype=pl.FP32)
-    rope_sin_signed = pl.create_tensor([T, ROPE_DIM], dtype=pl.FP32)
-    for cp in pl.spmd(ROPE_HALF // ROPE_TILE, name_hint="rope_cs"):
-        cp_r0 = cp * ROPE_TILE
+    rope_cos_il = pl.create_tensor([t, rope_dim], dtype=pl.FP32)
+    rope_sin_signed = pl.create_tensor([t, rope_dim], dtype=pl.FP32)
+    for cp in pl.spmd(rope_half // rope_tile, name_hint="rope_cs"):
+        cp_r0 = cp * rope_tile
         cp_c0 = 2 * cp_r0
         cs_col = pl.col_expand_mul(
-            pl.full([T, ROPE_INTERLEAVE_TILE], dtype=pl.FP32, value=1.0),
-            pl.cast(pl.arange(0, [1, ROPE_INTERLEAVE_TILE], dtype=pl.INT32), target_type=pl.FP32))
+            pl.full([t, rope_interleave_tile], dtype=pl.FP32, value=1.0),
+            pl.cast(pl.arange(0, [1, rope_interleave_tile], dtype=pl.INT32), target_type=pl.FP32))
         cs_dup_f = pl.cast(pl.cast(pl.mul(cs_col, 0.5), target_type=pl.INT32, mode="trunc"), target_type=pl.FP32)
         cs_dup_idx = pl.cast(cs_dup_f, target_type=pl.INT32)                                      # j>>1
         cs_lane = pl.sub(cs_col, pl.mul(cs_dup_f, 2.0))                                           # j%2
         cs_sign = pl.neg(pl.sub(pl.mul(cs_lane, 2.0), 1.0))                                       # [+1,-1,...]
-        cs_cos = pl.cast(freqs_cos[0:T, cp_r0 : cp_r0 + ROPE_TILE], target_type=pl.FP32)
-        cs_sin = pl.cast(freqs_sin[0:T, cp_r0 : cp_r0 + ROPE_TILE], target_type=pl.FP32)
-        rope_cos_il[0:T, cp_c0 : cp_c0 + ROPE_INTERLEAVE_TILE] = pl.gather(cs_cos, dim=-1, index=cs_dup_idx)
-        rope_sin_signed[0:T, cp_c0 : cp_c0 + ROPE_INTERLEAVE_TILE] = pl.mul(
+        cs_cos = pl.cast(freqs_cos[0:t, cp_r0 : cp_r0 + rope_tile], target_type=pl.FP32)
+        cs_sin = pl.cast(freqs_sin[0:t, cp_r0 : cp_r0 + rope_tile], target_type=pl.FP32)
+        rope_cos_il[0:t, cp_c0 : cp_c0 + rope_interleave_tile] = pl.gather(cs_cos, dim=-1, index=cs_dup_idx)
+        rope_sin_signed[0:t, cp_c0 : cp_c0 + rope_interleave_tile] = pl.mul(
             pl.gather(cs_sin, dim=-1, index=cs_dup_idx), cs_sign)
 
-    attn_rope_stage_3d = pl.reshape(attn_rope_stage, [T, H, ROPE_DIM])
+    attn_rope_stage_3d = pl.reshape(attn_rope_stage, [t, h, rope_dim])
     # with-form spmd so the dispatch TaskId (rope_tid) is an explicit dep of the
     # manual-scope proj_a tasks below (which read rope's o_packed rope cols).
-    with pl.spmd((H // 4) * (T // ROPE_OUT_TOK_TILE), name_hint="rope") as rope_tid:
+    with pl.spmd((h // 4) * (t // rope_out_tok_tile), name_hint="rope") as rope_tid:
         rp_idx = pl.tile.get_block_idx()
-        rp_hg = rp_idx // (T // ROPE_OUT_TOK_TILE)
-        rp_tt = rp_idx - rp_hg * (T // ROPE_OUT_TOK_TILE)
-        rp_t0 = rp_tt * ROPE_OUT_TOK_TILE
+        rp_hg = rp_idx // (t // rope_out_tok_tile)
+        rp_tt = rp_idx - rp_hg * (t // rope_out_tok_tile)
+        rp_t0 = rp_tt * rope_out_tok_tile
         # Head-invariant swap index (j^1), built once and reused across the head group.
         sp_col = pl.col_expand_mul(
-            pl.full([ROPE_OUT_TOK_TILE, ROPE_INTERLEAVE_TILE], dtype=pl.FP32, value=1.0),
-            pl.cast(pl.arange(0, [1, ROPE_INTERLEAVE_TILE], dtype=pl.INT32), target_type=pl.FP32))
+            pl.full([rope_out_tok_tile, rope_interleave_tile], dtype=pl.FP32, value=1.0),
+            pl.cast(pl.arange(0, [1, rope_interleave_tile], dtype=pl.INT32), target_type=pl.FP32))
         sp_dup_f = pl.cast(pl.cast(pl.mul(sp_col, 0.5), target_type=pl.INT32, mode="trunc"), target_type=pl.FP32)
         sp_lane = pl.sub(sp_col, pl.mul(sp_dup_f, 2.0))                                           # j%2
         sp_swap_idx = pl.cast(pl.sub(pl.add(sp_col, 1.0), pl.mul(sp_lane, 2.0)), target_type=pl.INT32)  # j^1
         for rp_hl in pl.range(0, 4):
             rp_gh = rp_hg * 4 + rp_hl
-            rp_g = rp_gh // HEADS_PER_GROUP
-            rp_hh = rp_gh - rp_g * HEADS_PER_GROUP
-            rp_col = rp_hh * HEAD_DIM + NOPE_DIM
-            rp_o0 = rp_g * T + rp_t0
-            for r_r0 in pl.range(0, ROPE_HALF, ROPE_TILE):
+            rp_g = rp_gh // heads_per_group
+            rp_hh = rp_gh - rp_g * heads_per_group
+            rp_col = rp_hh * head_dim + nope_dim
+            rp_o0 = rp_g * t + rp_t0
+            for r_r0 in pl.range(0, rope_half, rope_tile):
                 c0 = 2 * r_r0
                 r_tile_fp32 = pl.reshape(
-                    attn_rope_stage_3d[rp_t0 : rp_t0 + ROPE_OUT_TOK_TILE, rp_gh : rp_gh + 1, c0 : c0 + ROPE_INTERLEAVE_TILE],
-                    [ROPE_OUT_TOK_TILE, ROPE_INTERLEAVE_TILE])
-                r_cos_il = rope_cos_il[rp_t0 : rp_t0 + ROPE_OUT_TOK_TILE, c0 : c0 + ROPE_INTERLEAVE_TILE]
-                r_sin_signed = rope_sin_signed[rp_t0 : rp_t0 + ROPE_OUT_TOK_TILE, c0 : c0 + ROPE_INTERLEAVE_TILE]
+                    attn_rope_stage_3d[rp_t0 : rp_t0 + rope_out_tok_tile, rp_gh : rp_gh + 1, c0 : c0 + rope_interleave_tile],
+                    [rope_out_tok_tile, rope_interleave_tile])
+                r_cos_il = rope_cos_il[rp_t0 : rp_t0 + rope_out_tok_tile, c0 : c0 + rope_interleave_tile]
+                r_sin_signed = rope_sin_signed[rp_t0 : rp_t0 + rope_out_tok_tile, c0 : c0 + rope_interleave_tile]
                 r_swapped = pl.gather(r_tile_fp32, dim=-1, index=sp_swap_idx)
                 r_rot = pl.add(pl.mul(r_tile_fp32, r_cos_il), pl.mul(r_swapped, r_sin_signed))
                 r_rot = pl.cast(r_rot, target_type=pl.BF16, mode="rint")
-                o_packed[rp_o0 : rp_o0 + ROPE_OUT_TOK_TILE, rp_col + c0 : rp_col + c0 + ROPE_INTERLEAVE_TILE] = r_rot
+                o_packed[rp_o0 : rp_o0 + rope_out_tok_tile, rp_col + c0 : rp_col + c0 + rope_interleave_tile] = r_rot
 
     # ====================================================================================
     # Grouped INT8 output projection, decoupled per-group (mirrors decode_sparse_attn):
@@ -333,101 +379,147 @@ def prefill_sparse_attn(
     # quant[g] ONLY -> group g's proj_b cube overlaps proj_a/quant of later groups (the
     # back-to-back GEMM the per-row global amax barrier used to forbid).
     # ====================================================================================
-    o_r = pl.create_tensor([T, O_GROUPS * O_LORA], dtype=pl.FP32)
-    o_r_i8 = pl.create_tensor([T, O_GROUPS * O_LORA], dtype=pl.INT8)
-    act_scale_dq = pl.create_tensor([O_GROUPS, T], dtype=pl.FP32)   # [G, T]: each group's
+    o_r = pl.create_tensor([t, o_groups * o_lora], dtype=pl.FP32)
+    o_r_i8 = pl.create_tensor([t, o_groups * o_lora], dtype=pl.INT8)
+    act_scale_dq = pl.create_tensor([o_groups, t], dtype=pl.FP32)   # [G, t]: each group's
                                                                     # per-row scale is a contiguous row
-    partials = pl.create_tensor([T, O_GROUPS * D], dtype=pl.INT32)  # per-group INT32 partials
-    proj_a_tids = pl.array.create(O_GROUPS * PA_NFRAGS, pl.TASK_ID)
-    quant_tids = pl.array.create(O_GROUPS * NUM_QUANT_T_CHUNKS, pl.TASK_ID)
-    proj_b_tids = pl.array.create(PB_DCHUNKS * O_GROUPS, pl.TASK_ID)
+    partials = pl.create_tensor([t, o_groups * d], dtype=pl.INT32)  # per-group INT32 partials
+    proj_a_tids = pl.array.create(o_groups * pa_nfrags, pl.TASK_ID)
+    quant_tids = pl.array.create(o_groups * num_quant_t_chunks, pl.TASK_ID)
+    proj_b_tids = pl.array.create(pb_dchunks * o_groups, pl.TASK_ID)
 
     with pl.manual_scope():
         # proj_a[g, nf]: BF16 grouped GEMM -> o_r[:, group g], peel-first-iter form.
-        for g in pl.parallel(O_GROUPS):
-            row_base_o = g * T
-            out_col_g = g * O_LORA
-            for nf in pl.range(PA_NFRAGS):
-                n0 = nf * PROJ_A_MM_N_TILE
+        for g in pl.parallel(o_groups):
+            row_base_o = g * t
+            out_col_g = g * o_lora
+            for nf in pl.range(pa_nfrags):
+                n0 = nf * proj_a_mm_n_tile
                 with pl.at(level=pl.Level.CORE_GROUP, name_hint="proj_a_mm", deps=[merge_tid, rope_tid]) as pa_tid:
-                    xa0_chunk = o_packed[row_base_o:row_base_o + T, 0:A_K_TILE]
-                    wa0_chunk = wo_a[g:g + 1, n0:n0 + PROJ_A_MM_N_TILE, 0:A_K_TILE]
+                    xa0_chunk = o_packed[row_base_o:row_base_o + t, 0:a_k_tile]
+                    wa0_chunk = o_proj.wo_a[g:g + 1, n0:n0 + proj_a_mm_n_tile, 0:a_k_tile]
                     acc_a = pl.matmul(xa0_chunk, wa0_chunk, b_trans=True, out_dtype=pl.FP32)
-                    for kb in pl.pipeline(1, O_GROUP_IN // A_K_TILE, stage=2):
-                        k0 = kb * A_K_TILE
-                        xa_k_chunk = o_packed[row_base_o:row_base_o + T, k0:k0 + A_K_TILE]
-                        wa_k_chunk = wo_a[g:g + 1, n0:n0 + PROJ_A_MM_N_TILE, k0:k0 + A_K_TILE]
+                    for kb in pl.pipeline(1, o_group_in // a_k_tile, stage=2):
+                        k0 = kb * a_k_tile
+                        xa_k_chunk = o_packed[row_base_o:row_base_o + t, k0:k0 + a_k_tile]
+                        wa_k_chunk = o_proj.wo_a[g:g + 1, n0:n0 + proj_a_mm_n_tile, k0:k0 + a_k_tile]
                         acc_a = pl.matmul_acc(acc_a, xa_k_chunk, wa_k_chunk, b_trans=True)
-                    o_r = pl.assemble(o_r, pl.reshape(acc_a, [T, PROJ_A_MM_N_TILE]), [0, out_col_g + n0])
-                proj_a_tids[g * PA_NFRAGS + nf] = pa_tid
+                    o_r = pl.assemble(o_r, pl.reshape(acc_a, [t, proj_a_mm_n_tile]), [0, out_col_g + n0])
+                proj_a_tids[g * pa_nfrags + nf] = pa_tid
 
         # quant[g, tc]: PER-GROUP amax + symmetric INT8 quant of o_r[:, group g] over a
         # token-chunk (no cross-group barrier). Deps on ONLY group g's proj_a tasks; stores
         # the per-row group dequant scale into act_scale_dq[g, :].
-        for tc in pl.parallel(NUM_QUANT_T_CHUNKS):
-            t_base = tc * QUANT_T_CHUNK
-            for g in pl.range(O_GROUPS):
-                col_g = g * O_LORA
+        for tc in pl.parallel(num_quant_t_chunks):
+            t_base = tc * quant_t_chunk
+            for g in pl.range(o_groups):
+                col_g = g * o_lora
                 with pl.at(level=pl.Level.CORE_GROUP, name_hint="quant",
-                           deps=[proj_a_tids[g * PA_NFRAGS + j] for j in range(PA_NFRAGS)]) as q_tid:
-                    for qt in pl.range(t_base, t_base + QUANT_T_CHUNK, QUANT_TOKEN_TILE):
-                        g_amax = pl.full([1, QUANT_TOKEN_TILE], dtype=pl.FP32, value=INT8_AMAX_EPS)
-                        for k1 in pl.range(0, O_LORA, QUANT_TILE):
-                            oc = o_r[qt:qt + QUANT_TOKEN_TILE, col_g + k1:col_g + k1 + QUANT_TILE]
-                            g_amax = pl.maximum(g_amax, pl.reshape(pl.row_max(pl.maximum(oc, pl.neg(oc))), [1, QUANT_TOKEN_TILE]))
-                        g_sq_row = pl.div(pl.full([1, QUANT_TOKEN_TILE], dtype=pl.FP32, value=INT8_SCALE_MAX), g_amax)
+                           deps=[proj_a_tids[g * pa_nfrags + j] for j in range(pa_nfrags)]) as q_tid:
+                    for qt in pl.range(t_base, t_base + quant_t_chunk, quant_token_tile):
+                        g_amax = pl.full([1, quant_token_tile], dtype=pl.FP32, value=int8_amax_eps)
+                        for k1 in pl.range(0, o_lora, quant_tile):
+                            oc = o_r[qt:qt + quant_token_tile, col_g + k1:col_g + k1 + quant_tile]
+                            g_amax = pl.maximum(g_amax, pl.reshape(pl.row_max(pl.maximum(oc, pl.neg(oc))), [1, quant_token_tile]))
+                        g_sq_row = pl.div(pl.full([1, quant_token_tile], dtype=pl.FP32, value=int8_scale_max), g_amax)
                         act_scale_dq = pl.assemble(act_scale_dq, pl.recip(g_sq_row), [g, qt])
-                        g_sq_col = pl.reshape(g_sq_row, [QUANT_TOKEN_TILE, 1])
-                        for k1 in pl.range(0, O_LORA, QUANT_TILE):
-                            oc = o_r[qt:qt + QUANT_TOKEN_TILE, col_g + k1:col_g + k1 + QUANT_TILE]
+                        g_sq_col = pl.reshape(g_sq_row, [quant_token_tile, 1])
+                        for k1 in pl.range(0, o_lora, quant_tile):
+                            oc = o_r[qt:qt + quant_token_tile, col_g + k1:col_g + k1 + quant_tile]
                             oq_i32 = pl.cast(pl.row_expand_mul(oc, g_sq_col), target_type=pl.INT32, mode="rint")
                             oq_half = pl.cast(oq_i32, target_type=pl.FP16, mode="round")
                             o_r_i8 = pl.assemble(o_r_i8, pl.cast(oq_half, target_type=pl.INT8, mode="trunc"), [qt, col_g + k1])
-                quant_tids[g * NUM_QUANT_T_CHUNKS + tc] = q_tid
+                quant_tids[g * num_quant_t_chunks + tc] = q_tid
 
         # proj_b_mm[dc, g]: PURE-CUBE INT8 GEMM of group g's contribution to a
-        # PROJ_B_D_CHUNK-wide slab of D, written as INT32 partials[:, g*D+n]. Deps = quant[g]
+        # proj_b_d_chunk-wide slab of d, written as INT32 partials[:, g*d+n]. Deps = quant[g]
         # only. Peel-first matmul (matmul_acc from zero carry trips TLOAD DN->NZ, pypto#1540).
-        for dc in pl.parallel(PB_DCHUNKS):
-            d0 = dc * PROJ_B_D_CHUNK
-            for g in pl.range(O_GROUPS):
-                col_g = g * O_LORA
+        for dc in pl.parallel(pb_dchunks):
+            d0 = dc * proj_b_d_chunk
+            for g in pl.range(o_groups):
+                col_g = g * o_lora
                 with pl.at(level=pl.Level.CORE_GROUP, name_hint="proj_b_mm",
-                           deps=[quant_tids[g * NUM_QUANT_T_CHUNKS + tc] for tc in range(NUM_QUANT_T_CHUNKS)]) as pb_tid:
-                    for nf in pl.range(PROJ_B_D_CHUNK // PROJ_B_MM_N_TILE):
-                        n0 = d0 + nf * PROJ_B_MM_N_TILE
-                        acc_b = pl.matmul(o_r_i8[:, col_g:col_g + B_K_TILE],
-                                          wo_b[n0:n0 + PROJ_B_MM_N_TILE, col_g:col_g + B_K_TILE],
+                           deps=[quant_tids[g * num_quant_t_chunks + tc] for tc in range(num_quant_t_chunks)]) as pb_tid:
+                    for nf in pl.range(proj_b_d_chunk // proj_b_mm_n_tile):
+                        n0 = d0 + nf * proj_b_mm_n_tile
+                        acc_b = pl.matmul(o_r_i8[:, col_g:col_g + b_k_tile],
+                                          o_proj.wo_b[n0:n0 + proj_b_mm_n_tile, col_g:col_g + b_k_tile],
                                           b_trans=True, out_dtype=pl.INT32)
-                        for kb in pl.pipeline(1, O_LORA // B_K_TILE, stage=2):
-                            k0 = col_g + kb * B_K_TILE
-                            acc_b = pl.matmul_acc(acc_b, o_r_i8[:, k0:k0 + B_K_TILE],
-                                                  wo_b[n0:n0 + PROJ_B_MM_N_TILE, k0:k0 + B_K_TILE], b_trans=True)
-                        partials = pl.assemble(partials, acc_b, [0, g * D + n0])
-                proj_b_tids[dc * O_GROUPS + g] = pb_tid
+                        for kb in pl.pipeline(1, o_lora // b_k_tile, stage=2):
+                            k0 = col_g + kb * b_k_tile
+                            acc_b = pl.matmul_acc(acc_b, o_r_i8[:, k0:k0 + b_k_tile],
+                                                  o_proj.wo_b[n0:n0 + proj_b_mm_n_tile, k0:k0 + b_k_tile], b_trans=True)
+                        partials = pl.assemble(partials, acc_b, [0, g * d + n0])
+                proj_b_tids[dc * o_groups + g] = pb_tid
 
-    # proj_b_act (PURE-VECTOR consolidated writer, auto region): sum the O_GROUPS INT32
+    # proj_b_act (PURE-VECTOR consolidated writer, auto region): sum the o_groups INT32
     # partials -- each dequantized by its group's per-row act scale -- then apply the
     # per-channel weight scale -> BF16. Explicit deps on all proj_b_mm tasks bridge
     # manual_scope -> the return's auto-dep.
-    with pl.spmd(PB_ACT_NREG * PB_ACT_TBLKS, name_hint="proj_b_act",
-                 deps=[proj_b_tids[i] for i in range(PB_DCHUNKS * O_GROUPS)]) as act_tid:
+    with pl.spmd(pb_act_nreg * pb_act_tblks, name_hint="proj_b_act",
+                 deps=[proj_b_tids[i] for i in range(pb_dchunks * o_groups)]) as act_tid:
         act_idx = pl.tile.get_block_idx()
-        nreg = act_idx // PB_ACT_TBLKS
-        tblk = act_idx - nreg * PB_ACT_TBLKS
-        ob_n0 = nreg * PROJ_B_ACT_N_TILE
-        t0 = tblk * PROJ_B_ACT_TBLK
-        wb_scale_chunk = pl.reshape(wo_b_scale[ob_n0:ob_n0 + PROJ_B_ACT_N_TILE], [1, PROJ_B_ACT_N_TILE])
-        for b_tb in pl.range(t0, t0 + PROJ_B_ACT_TBLK, PROJ_B_ACT_T_TILE):
-            acc = pl.full([PROJ_B_ACT_T_TILE, PROJ_B_ACT_N_TILE], dtype=pl.FP32, value=0.0)
-            for g in pl.range(O_GROUPS):
-                p_g = partials[b_tb:b_tb + PROJ_B_ACT_T_TILE, g * D + ob_n0:g * D + ob_n0 + PROJ_B_ACT_N_TILE]
-                g_scale = pl.reshape(act_scale_dq[g:g + 1, b_tb:b_tb + PROJ_B_ACT_T_TILE], [PROJ_B_ACT_T_TILE, 1])
+        nreg = act_idx // pb_act_tblks
+        tblk = act_idx - nreg * pb_act_tblks
+        ob_n0 = nreg * proj_b_act_n_tile
+        t0 = tblk * proj_b_act_tblk
+        wb_scale_chunk = pl.reshape(o_proj.wo_b_scale[ob_n0:ob_n0 + proj_b_act_n_tile], [1, proj_b_act_n_tile])
+        for b_tb in pl.range(t0, t0 + proj_b_act_tblk, proj_b_act_t_tile):
+            acc = pl.full([proj_b_act_t_tile, proj_b_act_n_tile], dtype=pl.FP32, value=0.0)
+            for g in pl.range(o_groups):
+                p_g = partials[b_tb:b_tb + proj_b_act_t_tile, g * d + ob_n0:g * d + ob_n0 + proj_b_act_n_tile]
+                g_scale = pl.reshape(act_scale_dq[g:g + 1, b_tb:b_tb + proj_b_act_t_tile], [proj_b_act_t_tile, 1])
                 acc = pl.add(acc, pl.row_expand_mul(pl.cast(p_g, target_type=pl.FP32, mode="none"), g_scale))
             out_t = pl.col_expand_mul(acc, wb_scale_chunk)
-            attn_out[b_tb:b_tb + PROJ_B_ACT_T_TILE, ob_n0:ob_n0 + PROJ_B_ACT_N_TILE] = pl.cast(out_t, target_type=pl.BF16, mode="rint")
+            attn_out[b_tb:b_tb + proj_b_act_t_tile, ob_n0:ob_n0 + proj_b_act_n_tile] = pl.cast(out_t, target_type=pl.BF16, mode="rint")
 
-    return attn_out
+    return
+
+
+@pl.jit.inline
+def prefill_sparse_attn_shim(
+    q: pl.Tensor[[T, H, HEAD_DIM], pl.BF16],
+    ori_kv_flat: pl.Tensor[[ORI_MAX_BLOCKS * BLOCK_SIZE, HEAD_DIM], pl.BF16],
+    swa_indices: pl.Tensor[[T, WIN], pl.INT32],
+    cmp_kv_flat: pl.Tensor[[CMP_BLOCK_NUM * BLOCK_SIZE, HEAD_DIM], pl.BF16],
+    cmp_block_table: pl.Tensor[[CMP_MAX_BLOCKS], pl.INT32],
+    cmp_indices: pl.Tensor[[T, IDX_TOPK], pl.INT32],
+    attn_sink: pl.Tensor[[H], pl.FP32],
+    num_tokens: pl.Scalar[pl.INT32],
+    freqs_cos: pl.Tensor[[T, ROPE_DIM], pl.BF16],
+    freqs_sin: pl.Tensor[[T, ROPE_DIM], pl.BF16],
+    wo_a: pl.Tensor[[O_GROUPS, O_LORA, O_GROUP_IN], pl.BF16],
+    wo_b: pl.Tensor[[D, O_GROUPS * O_LORA], pl.INT8],
+    wo_b_scale: pl.Tensor[[D], pl.FP32],
+    attn_out: pl.Tensor[[T, D], pl.BF16],
+):
+    """The jit-inline ABI hop over the ``prefill_sparse_attn`` expansion.
+
+    A flipped driver's expansion body cannot call another expansion (one
+    expansion at a time per trace), but it CAN call a jit-inline callee
+    passed as an argument — and that callee's own sub-kernel trace gets a
+    fresh expansion context. The tier-2 cleanup prefix inlines this hop
+    away, so the net inlined program is the expansion body inside the
+    caller. The flat parameters follow the expansion's flat-KV contract
+    (flattened cache rows, not the paged views of the pre-flip jit ABI);
+    the o_proj group is reconstructed inside (packs cannot cross a
+    jit-call boundary).
+    """
+    prefill_sparse_attn(
+        q,
+        ori_kv_flat,
+        swa_indices,
+        cmp_kv_flat,
+        cmp_block_table,
+        cmp_indices,
+        attn_sink,
+        num_tokens,
+        freqs_cos,
+        freqs_sin,
+        OProj(wo_a, wo_b, wo_b_scale),
+        attn_out,
+    )
+
 
 @pl.jit
 def prefill_sparse_attn_test(
@@ -446,22 +538,23 @@ def prefill_sparse_attn_test(
     wo_b_scale: pl.Tensor[[D], pl.FP32],
     attn_out: pl.Out[pl.Tensor[[T, D], pl.BF16]],
 ):
-    return prefill_sparse_attn(
+    ori_kv_flat = pl.reshape(ori_kv, [ORI_MAX_BLOCKS * BLOCK_SIZE, HEAD_DIM])
+    cmp_kv_flat = pl.reshape(cmp_kv, [CMP_BLOCK_NUM * BLOCK_SIZE, HEAD_DIM])
+    prefill_sparse_attn(
         q,
-        ori_kv,
+        ori_kv_flat,
         swa_indices,
-        cmp_kv,
+        cmp_kv_flat,
         cmp_block_table,
         cmp_indices,
         attn_sink,
         num_tokens,
         freqs_cos,
         freqs_sin,
-        wo_a,
-        wo_b,
-        wo_b_scale,
+        OProj(wo_a, wo_b, wo_b_scale),
         attn_out,
     )
+    return attn_out
 
 def _quant_w_per_channel(w):
     """Per-output-channel INT8 quant on the last axis."""

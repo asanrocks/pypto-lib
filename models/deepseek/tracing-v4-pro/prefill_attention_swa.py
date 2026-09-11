@@ -16,6 +16,7 @@ window-ring sparse indices.
 
 import pypto.language as pl
 
+from packs import HcMix, OProj, QkvRope
 from config import (
     BLOCK_SIZE,
     FLASH as M,
@@ -30,7 +31,13 @@ from config import (
 )
 from hc_post import golden_hc_post_prefill, hc_post_prefill
 from hc_pre import golden_hc_pre, hc_pre
-from qkv_proj_rope import golden_qkv_proj_rope, materialize_rope_rows, qkv_proj_rope_shim
+from qkv_proj_rope import (
+    QkvOut,
+    QkvWeights,
+    golden_qkv_proj_rope,
+    materialize_rope_rows,
+    qkv_proj_rope,
+)
 from rmsnorm import golden_rms_norm, rms_norm
 from prefill_sparse_attn import (
     _quant_w_per_channel,
@@ -158,10 +165,12 @@ def prefill_attention_swa(
     kv = pl.create_tensor([T, HEAD_DIM], dtype=pl.BF16)
     qr = pl.create_tensor([T, Q_LORA], dtype=pl.INT8)
     qr_scale = pl.create_tensor([T, 1], dtype=pl.FP32)
-    qkv_proj_rope_shim(
-        x_normed, wq_a, wq_b, wq_b_scale, wkv,
-        rope_cos_t, rope_sin_t, gamma_cq, gamma_ckv,
-        q, kv, qr, qr_scale, late_dep,
+    qkv_proj_rope(
+        x_normed,
+        QkvWeights(wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv),
+        rope_cos_t, rope_sin_t,
+        QkvOut(q, kv, qr, qr_scale),
+        late_dep,
     )
 
     kv_cache_flat = pl.reshape(kv_cache, [BLOCK_NUM * BLOCK_SIZE, HEAD_DIM])
@@ -202,13 +211,17 @@ def prefill_attention_swa(
         for cmp_t in pl.range(T):
             cmp_indices_dummy[cmp_t:cmp_t + 1, 0:IDX_TOPK] = pl.full([1, IDX_TOPK], dtype=pl.INT32, value=-1)
     attn_out = pl.create_tensor([T, D], dtype=pl.BF16)
+    # Flatten the paged caches to rows: the sparse-attn block contracts over flat
+    # KV rows; pool capacity stays here with the cache owner.
+    ori_kv_flat = pl.reshape(kv_cache, [SPARSE_ORI_MAX_BLOCKS * BLOCK_SIZE, HEAD_DIM])
+    cmp_kv_flat = pl.reshape(cmp_kv_dummy, [CMP_BLOCK_NUM * BLOCK_SIZE, HEAD_DIM])
     prefill_sparse_attn(
-        q, kv_cache, swa_indices,
-        cmp_kv_dummy, cmp_block_table_dummy,
+        q, ori_kv_flat, swa_indices,
+        cmp_kv_flat, cmp_block_table_dummy,
         cmp_indices_dummy,
         attn_sink, num_tokens,
         rope_cos_t, rope_sin_t,
-        wo_a, wo_b, wo_b_scale, attn_out,
+        OProj(wo_a, wo_b, wo_b_scale), attn_out,
     )
 
     hc_post_prefill(attn_out, x_hc, post, comb, x_out, num_tokens)
@@ -243,12 +256,11 @@ def prefill_attention_swa_test(
 ):
     prefill_attention_swa(
         x_hc,
-        hc_attn_fn, hc_attn_scale, hc_attn_base,
-        attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv,
-        freqs_cos, freqs_sin,
+        *HcMix(hc_attn_fn, hc_attn_scale, hc_attn_base),
+        *QkvRope(attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv, freqs_cos, freqs_sin),
         kv_cache, block_table, ori_slot_mapping,
         position_ids,
-        attn_sink, wo_a, wo_b, wo_b_scale,
+        attn_sink, *OProj(wo_a, wo_b, wo_b_scale),
         x_out, num_tokens,
     )
     return kv_cache, x_out
