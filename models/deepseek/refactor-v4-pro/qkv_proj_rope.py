@@ -101,14 +101,16 @@ class QkvOut(Pack):
 
 
 @pl.expand
-def materialize_rope_rows(freqs_cos, freqs_sin, position_ids, num_tokens, rope_cos_t, rope_sin_t, rope_dim=ROPE_DIM, t_tile=KV_RMS_T_TILE):
+def materialize_rope_rows(freqs_cos, freqs_sin, position_ids, num_tokens, rope_cos_t, rope_sin_t, t_tile=KV_RMS_T_TILE):
     """Gather the per-token RoPE cos/sin rows from the position table.
 
     Contract: ``freqs_cos``/``freqs_sin`` are ``[max_seq, rope_dim]`` BF16;
     ``position_ids``/``num_tokens`` staged; ``rope_cos_t``/``rope_sin_t`` are
     ``[T, rope_dim]`` outputs written through item-assignment (the caller's
-    binding); ``T % t_tile == 0``.
+    binding); ``rope_dim`` is read from ``rope_cos_t``'s static shape;
+    ``T % t_tile == 0``.
     """
+    rope_dim = pl.tensor.static_dim(rope_cos_t, 1)
     t_dim = pl.tensor.dim(position_ids, 0)
     for rope_t0 in pl.spmd(t_dim // t_tile, name_hint="qkv_rope_rows"):
         t0 = rope_t0 * t_tile
@@ -150,12 +152,6 @@ def qkv_proj_rope(
     rope_sin,
     out,
     late_dep,
-    d=D,
-    h=H,
-    head_dim=HEAD_DIM,
-    rope_dim=ROPE_DIM,
-    nope_dim=NOPE_DIM,
-    q_lora=Q_LORA,
     eps=EPS,
     t_max=T_MAX,
     int8_scale_max=INT8_SCALE_MAX,
@@ -166,7 +162,20 @@ def qkv_proj_rope(
     The body emits at each call site (manual inlining; the flat jit-inline
     ABI is gone — ``w`` (``QkvWeights``) and ``out`` (``QkvOut``) are value
     groups, not IR parameters, and the annotations below are documentation).
+    The geometry is read from the operands' static shapes: ``d`` from
+    ``w.wq_a`` ``[d, q_lora]``, ``q_lora`` from its second dim,
+    ``head_dim`` from ``w.wkv`` ``[d, head_dim]``, ``n_heads`` from ``out.q``
+    ``[T, h, head_dim]``, ``rope_dim`` from ``rope_cos`` ``[T, rope_dim]``;
+    ``nope_dim`` is derived (``head_dim - rope_dim``). ``t_max`` is the
+    staging-buffer capacity (no operand carries it); the token extent is a
+    staged runtime dim.
     """
+    d = pl.tensor.static_dim(w.wq_a, 0)
+    q_lora = pl.tensor.static_dim(w.wq_a, 1)
+    head_dim = pl.tensor.static_dim(w.wkv, 1)
+    n_heads = pl.tensor.static_dim(out.q, 1)
+    rope_dim = pl.tensor.static_dim(rope_cos, 1)
+    nope_dim = head_dim - rope_dim
     # tiling policy (the block's own scheduling decision)
     q_proj_tile = 128       # qproj K-tile (q_lora reduction); 8 slices -> deep stage=2 pipeline, double-buffered Mat fits
     qproj_mm_n_tile = 1024  # full L2 lines per wq_b row (no over-fetch)
@@ -191,10 +200,10 @@ def qkv_proj_rope(
     kv_rms_t_tile = 8
     q_rope_t_tile = 8
     q_rope_h_tile = 4       # heads per fused qproj dequant/rms/rope task; cos/sin build amortizes over them
-    assert h % q_rope_h_tile == 0
+    assert n_heads % q_rope_h_tile == 0
     assert q_lora % qr_n_tile == 0 and d % qr_ok == 0 and qr_k_slice % qr_k_tile == 0
     assert head_dim % kv_n_tile == 0 and d % kv_ok == 0 and kv_k_slice % kv_k_tile == 0
-    assert (h * head_dim) % qproj_mm_n_tile == 0 and ((h * head_dim) // qproj_mm_n_tile) % 4 == 0
+    assert (n_heads * head_dim) % qproj_mm_n_tile == 0 and ((n_heads * head_dim) // qproj_mm_n_tile) % 4 == 0
     assert q_lora % q_proj_tile == 0 and qproj_mm_n_tile * qproj_m_tile * 4 <= 128 * 1024  # L0C Acc cap
 
     t_dim = pl.tensor.dim(x, 0)
@@ -310,8 +319,8 @@ def qkv_proj_rope(
     # UN-MIXED qproj: keep the pure-matmul scope (cube, INT32 -> GM) separate from
     # downstream vector work. This lets the scheduler defer q dequant until AIV is free
     # instead of pinning it next to qproj and competing with the critical qr_proj AIV work.
-    q_proj_i32 = pl.create_tensor([t_max, h * head_dim], dtype=pl.INT32)
-    for hg_idx in pl.spmd(((h * head_dim) // qproj_mm_n_tile) // 2, name_hint="qproj_matmul", allow_early_resolve=True):
+    q_proj_i32 = pl.create_tensor([t_max, n_heads * head_dim], dtype=pl.INT32)
+    for hg_idx in pl.spmd(((n_heads * head_dim) // qproj_mm_n_tile) // 2, name_hint="qproj_matmul", allow_early_resolve=True):
         hg = hg_idx * 2
         for h_inner in pl.range(2):
             w_col0 = (hg + h_inner) * qproj_mm_n_tile
@@ -332,8 +341,8 @@ def qkv_proj_rope(
     # A full [token, head] tile fits in Vec UB, so dequantize each head once and
     # retain it across the RMS reduction instead of rereading/recomputing NOPE.
     # RoPE: out[j] = inv_rms * (x[j] * cos[j] + x[j^1] * sign[j] * sin[j]).
-    q_flat = pl.reshape(out.q, [t_dim, h * head_dim])
-    for hg_idx in pl.spmd(h // q_rope_h_tile, name_hint="qproj_dequant_rms_nope_rope", allow_early_resolve=True):
+    q_flat = pl.reshape(out.q, [t_dim, n_heads * head_dim])
+    for hg_idx in pl.spmd(n_heads // q_rope_h_tile, name_hint="qproj_dequant_rms_nope_rope", allow_early_resolve=True):
         hg = hg_idx * q_rope_h_tile
         for tg_idx in pl.range(t_dim // q_rope_t_tile):
             tg = tg_idx * q_rope_t_tile
