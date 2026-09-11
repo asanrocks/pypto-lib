@@ -29,7 +29,8 @@ import config
 
 config.MOE_TOKENS = config.PREFILL_TOKENS
 
-from config import FLASH as M, PREFILL_TOKENS
+from config import PREFILL_TOKENS
+from schedule import MTP_LAYER_ID, MTP_MOE_EPOCH
 from layering import AttnHead, AttnOut, MoeRouter, MoeView, QkvProj, RoutedView, SharedView
 from prefill_steps import SwaCtx, swa_step
 from rank_dispatch import rank_loop
@@ -83,8 +84,6 @@ from rmsnorm import golden_rms_norm, rms_norm
 
 
 T = PREFILL_TOKENS
-MTP_LAYER_ID = M.num_hidden_layers
-MTP_MOE_EPOCH = 1
 
 
 @pl.jit(auto_scope=False)

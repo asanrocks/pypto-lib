@@ -59,6 +59,10 @@ FWD_LAST_LAYER = FWD_NUM_LAYERS - 1
 CSA_LAST_ORDER = CSA_NUM_LAYERS - 1
 # The packed FWD drivers' MoE epoch counter ends here (their unrolled-step bookkeeping).
 LAST_MOE_EPOCH = 2 * HCA_NUM_LAYERS + 3
+# The MTP layer sits after the hidden layers — it is the compress-ratio table's
+# optional trailing entry (ratio 0) and gets the first MoE epoch slot.
+MTP_LAYER_ID = MODEL_NUM_LAYERS
+MTP_MOE_EPOCH = 1
 
 
 def validate_layer_id(layer_id):

@@ -32,7 +32,8 @@ import pypto.language as pl
 import pypto.language.distributed as pld
 from pypto.ir.distributed_compiled_program import DistributedConfig
 
-from config import DECODE_START_POS, FLASH as M
+from config import DECODE_START_POS
+from schedule import MTP_LAYER_ID, MTP_MOE_EPOCH
 from decode_steps import SwaCtx, swa_step
 from layering import AttnHead, AttnOut, MoeRouter, MoeView, QkvProj, RoutedView, SharedView
 from rank_dispatch import rank_loop
@@ -83,8 +84,6 @@ from packs import HcMix, MoeInputs, MoeWindows, OProj, QkvRope, RoutedExperts, S
 from rmsnorm import golden_rms_norm, rms_norm
 
 
-MTP_LAYER_ID = M.num_hidden_layers
-MTP_MOE_EPOCH = 1
 
 
 @pl.jit(auto_scope=False)
