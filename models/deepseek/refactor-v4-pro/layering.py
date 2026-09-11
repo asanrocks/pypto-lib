@@ -56,6 +56,7 @@ D = M.hidden_size
 H = M.num_attention_heads
 HEAD_DIM = M.head_dim
 Q_LORA = M.q_lora_rank
+MIX_HC = M.mix_hc
 HC_DIM = M.hc_dim
 O_LORA = M.o_lora_rank
 O_GROUPS = M.o_groups
@@ -137,10 +138,32 @@ class MoeStacks(Pack):
 
 
 @dataclasses.dataclass(frozen=True)
+class HcMixView(HcMix):
+    """The concrete per-layer geometry of the model's hc mixing weights.
+
+    The operand pack (``packs.HcMix``) is shape-free — a model-agnostic
+    grouping — so the per-layer geometry consumed by ``layer_view`` lives
+    here, on the view side, one layer above the config read.
+    """
+
+    fn: pl.Tensor[[MIX_HC, HC_DIM], pl.FP32]
+    base: pl.Tensor[[MIX_HC], pl.FP32]
+
+
+@dataclasses.dataclass(frozen=True)
+class OProjView(OProj):
+    """The concrete per-layer geometry of the model's o_proj weights (see ``HcMixView``)."""
+
+    wo_a: pl.Tensor[[O_GROUPS, O_LORA, O_GROUP_IN], pl.BF16]
+    wo_b: pl.Tensor[[D, O_GROUPS * O_LORA], pl.INT8]
+    wo_b_scale: pl.Tensor[[D], pl.FP32]
+
+
+@dataclasses.dataclass(frozen=True)
 class AttnHead(Pack):
     """The head of one layer's attention view (mixing + projection weights)."""
 
-    hc: HcMix
+    hc: HcMixView
     qkv: QkvProj
 
 
@@ -149,7 +172,7 @@ class AttnOut(Pack):
     """The tail of one layer's attention view (sink + output projection)."""
 
     attn_sink: pl.Tensor[[H], pl.FP32]
-    o: OProj
+    o: OProjView
 
 
 @dataclasses.dataclass(frozen=True)
@@ -178,6 +201,7 @@ attn_out = layer_view(
     first="attn_sink",
     doc="Slice one FWD layer's attention sink + output projection (4 statements).",
 )
+
 
 @dataclasses.dataclass(frozen=True)
 class CmpKv(Pack):
@@ -233,7 +257,7 @@ class SharedView(Pack):
 class MoeView(Pack):
     """One layer's MoE operand groups, sliced from the stacks."""
 
-    hc: HcMix
+    hc: HcMixView
     router: MoeRouter
     routed: RoutedView
     shared: SharedView
