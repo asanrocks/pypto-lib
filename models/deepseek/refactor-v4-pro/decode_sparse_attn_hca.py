@@ -1,15 +1,28 @@
 # Copyright (c) PyPTO Contributors.
 # This program is free software, you can redistribute it and/or modify it under the terms and conditions of
-# CANN Open Software License Agreement Version 2.0 (the "License").
-# Please refer to the License for details. You may not use this file except in compliance with the License.
-# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
-# INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
-# See LICENSE in the root of the software repository for the full text of the License.
+# CANN Open Software License Agreement Version 2.0 (the "License");
+# you should not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied,
+# See the License for the specific language governing permissions and
+# limitations under the License.
 # -----------------------------------------------------------------------------------------------------------
-"""DeepSeek-V4 sparse attention with grouped output projection (decode)."""
+"""DeepSeek-V4 sparse attention with grouped output projection (decode).
+
+The kernel itself is shape-generic: the geometry, the gather decomposition,
+and the tiling policy live inside the block — the module config below
+supplies only this instantiation's defaults and the test wrapper's fixture
+shapes."""
 
 
 import pypto.language as pl
+
+from packs import OProj
 
 from config import (
     FLASH as M,
@@ -25,7 +38,8 @@ from config import (
 )
 
 
-# model config
+# model config — the block's single instantiation below is this module's
+# only config read; the kernel itself is a pure function of its contract.
 B = DECODE_BATCH
 S = DECODE_SEQ
 T = B * S
@@ -52,90 +66,7 @@ ORI_MAX_BLOCKS = KV_ORI_MAX_BLOCKS
 ORI_BLOCK_NUM = DECODE_ORI_BLOCK_NUM
 CMP_MAX_BLOCKS = KV_CMP_MAX_BLOCKS
 CMP_BLOCK_NUM = DECODE_CMP_BLOCK_NUM
-
-# tiling
-VALID_TOKEN_TILE = 8
-GATHER_FILL_TILE = 128
-ROPE_OUT_TOK_TILE = 8
-# Sparse-K gather runs in its own spmd grid (cf. decode_sparse_attn_swa) that
-# materializes the per-token KV rows into a contiguous GM buffer, so qk_pv loads
-# a plain [ATTN_K_TILE, HEAD_DIM] slice instead of running a 128-iteration
-# scalar-read + gather_row loop ahead of its cube work.
-# Gather segments per token. 4 keeps the grid at T*4 = 32 blocks, which co-resides
-# with the 16 qproj_dequant blocks in one AIV wave -- the gather must overlap the
-# Q chain, and a wider grid queues behind it instead.
-GATHER_SEGS = 4
-# Every segment carries BOTH a slice of the window and a slice of the compressed
-# tail. The two have opposite per-row costs (bulk-run window vs scattered per-row
-# topk), so splitting them across separate tasks makes the compressed ones the
-# straggler that gates qk_pv; interleaving them balances every block instead.
-# Window sub-tile probed for physical contiguity: a decode window is a run of
-# consecutive logical positions, so a sub-tile that stays inside one paged block
-# maps to consecutive cache rows and moves in ONE bulk DMA. Only the sub-tile
-# straddling a block boundary falls back to the per-row copy (~0.44us/row vs
-# ~0.02us/row bulk).
-GATHER_RUN = 16
-H_TILE = 16
-# qk_pv cube-batch tile (M for the QK/PV matmuls). Batching QK_M_TILE head rows
-# per matmul extracts the shared KV tile L1->L0 once per QK_M_TILE/H_TILE
-# head-tiles (2x reuse at 32) instead of per H_TILE head-tile, then slices the
-# [QK_M_TILE, ...] result back into H_TILE-row stores so the sparse_blk_* layout
-# and merge_norm stay unchanged. 32 keeps the [32,128] softmax inside the 192KB
-# Vec budget without a cross-core split. 64 is infeasible without further work
-# (its [64,128] softmax and co-resident QK+PV L0C accumulators overflow Vec/L0C).
-QK_M_TILE = 32
-ATTN_K_TILE = 128
-ROPE_TILE = 16
-ROPE_INTERLEAVE_TILE = 2 * ROPE_TILE
-# proj_a cube K-frag. 256 (not 128) keeps the B-cache-line floor: B is K-contiguous
-# under b_trans, so K*2B(bf16) = 512B == the a2a3 L2 line (K=128 was 256B, half a
-# line -> wasted MTE2 DMA). At 256 the cube's L0A/L0B operand staging hits 100%
-# (the wall); 512 would spill it for no gain (swept: K=512 net-negative).
-A_K_TILE = 256
-# proj_a is a pure-cube matmul scope (proj_a_mm) writing the fp32 GM intermediate
-# o_r (cf. expert_routed w2 decouple), consumed directly by the fused amax+quant
-# scope below; the decouple frees the cube N-frag from any vector-side UB constraint.
-PROJ_A_MM_N_TILE = 128
-MM_T_TILE = 16
-T_PAD = ((T + MM_T_TILE - 1) // MM_T_TILE) * MM_T_TILE
-B_K_TILE = 256
-# proj_b_mm writes grouped INT32 partials; proj_b_act dequantizes and sums them.
-PROJ_B_MM_N_TILE = 256
-PROJ_B_ACT_N_TILE = 512   # vector N frag for the decoupled per-group dequant+sum (proj_b_act
-                          # now sums O_GROUPS INT32 partials, each x its group act scale, then
-                          # x the per-channel weight scale -> BF16). 512 (not 1024) keeps the
-                          # O_GROUPS-way accumulate inside UB and gives D/512 = 8 vector tasks.
-# Fused per-group amax+quant processes the full [8, 1024] row tile.
-QUANT_TOKEN_TILE = 8
-# Per-group back-to-back o_proj (manual-scope, qwen3-style fine-grained deps):
-# proj_a[g] -> quant[g] (PER-GROUP amax, no global barrier) -> proj_b[g] pipeline.
-PA_NFRAGS = O_LORA // PROJ_A_MM_N_TILE   # proj_a cube N-frags per group
-# Each proj_b group has eight blocks with two N-fragments per block.
-PROJ_B_D_CHUNK = 512
-PB_DCHUNKS = D // PROJ_B_D_CHUNK
-# proj_b_act is split per (D-region, token-block) so the O_GROUPS-way dequant+sum spreads
-# over vector cores.
-PROJ_B_ACT_T_TILE = 8    # inner token tile for the proj_b_act O_GROUPS-way INT32->FP32 accumulate
-PROJ_B_ACT_TBLK = 8      # proj_b_act token block per task
-PB_ACT_NREG = D // PROJ_B_ACT_N_TILE
-PB_ACT_TBLKS = T // PROJ_B_ACT_TBLK
 NEG_INF = -1.0e20
-
-assert T % VALID_TOKEN_TILE == 0
-assert T % 2 == 0
-assert H % 4 == 0
-assert QK_M_TILE % H_TILE == 0
-assert H % QK_M_TILE == 0
-assert T % QUANT_TOKEN_TILE == 0
-assert H % O_GROUPS == 0
-assert O_LORA % PROJ_A_MM_N_TILE == 0, "proj_a cube N-grid must cover O_LORA"
-assert (O_GROUPS * O_LORA) % B_K_TILE == 0
-assert D % PROJ_B_MM_N_TILE == 0, "proj_b_mm cube N-loop must cover D"
-assert D % PROJ_B_D_CHUNK == 0, "proj_b D-chunk loop must cover D"
-assert PROJ_B_D_CHUNK % PROJ_B_MM_N_TILE == 0, "proj_b inner N-frag loop must cover the D-chunk"
-assert T % PROJ_B_ACT_TBLK == 0 and PROJ_B_ACT_TBLK % PROJ_B_ACT_T_TILE == 0
-assert D % PROJ_B_ACT_N_TILE == 0, "proj_b_act vector N-loop must cover D"
-assert O_LORA % B_K_TILE == 0, "proj_b group K-loop covers O_LORA in B_K_TILE iters"
 
 
 def get_standalone_cmp_valid(compress_ratio: int) -> int:
@@ -149,225 +80,347 @@ def get_standalone_cmp_valid(compress_ratio: int) -> int:
     raise ValueError(f"Unsupported compress_ratio={compress_ratio}; expected one of {SUPPORTED_COMPRESS_RATIOS}")
 
 
-CMP_TOPK = min(MAX_SEQ_LEN // 128, IDX_TOPK)
-# HCA sparse-K width: cache-first window slots + the deterministic
+# HCA sparse-K width (the fixture surface's copy; the kernel derives its own
+# from the contract knobs): cache-first window slots + the deterministic
 # ratio-128 compressed tail.
+ATTN_K_TILE = 128
+CMP_TOPK = min(MAX_SEQ_LEN // 128, IDX_TOPK)
 TOPK = WIN + CMP_TOPK
 # Floor to 2: a single sparse-K block miscompiles in pypto (S-stride cross-token
 # output mixup); a 2-block build with an all-invalid 2nd block is bit-exact.
 SPARSE_BLOCKS = max(2, (TOPK + ATTN_K_TILE - 1) // ATTN_K_TILE)
 PADDED_TOPK = SPARSE_BLOCKS * ATTN_K_TILE
-GATHER_WIN_ROWS = WIN // GATHER_SEGS
-GATHER_CMP_ROWS = (PADDED_TOPK - WIN) // GATHER_SEGS
 assert WIN <= TOPK <= TOPK_FULL, f"TOPK ({TOPK}) must be in [WIN={WIN}, TOPK_FULL={TOPK_FULL}]"
 assert WIN == ATTN_K_TILE, f"HCA window tile requires WIN ({WIN}) == ATTN_K_TILE ({ATTN_K_TILE})"
-assert WIN % GATHER_SEGS == 0 and (PADDED_TOPK - WIN) % GATHER_SEGS == 0
-assert GATHER_WIN_ROWS % GATHER_RUN == 0, "window bulk-copy runs must tile the window slice"
-assert BLOCK_SIZE % GATHER_RUN == 0, "a contiguous run must not straddle two paged blocks by construction"
 
 
-@pl.jit.inline
+@pl.expand
 def sparse_attn_hca(
-    q: pl.Tensor[[T, H, HEAD_DIM], pl.BF16],
-    ori_kv: pl.Tensor[[ORI_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], pl.BF16],
-    window_swa_indices: pl.Tensor[[T, WIN], pl.INT32],
-    cmp_kv: pl.Tensor[[CMP_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], pl.BF16],
-    cmp_block_table: pl.Tensor[[B, CMP_MAX_BLOCKS], pl.INT32],
-    cmp_sparse_indices: pl.Tensor[[T, CMP_TOPK], pl.INT32],
-    attn_sink: pl.Tensor[[H], pl.FP32],
-    freqs_cos: pl.Tensor[[T, ROPE_DIM], pl.BF16],
-    freqs_sin: pl.Tensor[[T, ROPE_DIM], pl.BF16],
-    wo_a: pl.Tensor[[O_GROUPS, O_LORA, O_GROUP_IN], pl.BF16],
-    wo_b: pl.Tensor[[D, O_GROUPS * O_LORA], pl.INT8],
-    wo_b_scale: pl.Tensor[[D], pl.FP32],
-    attn_out: pl.Tensor[[T, D], pl.BF16],
+    q,
+    ori_kv_flat,
+    window_swa_indices,
+    cmp_kv_flat,
+    cmp_block_table,
+    cmp_sparse_indices,
+    attn_sink,
+    freqs_cos,
+    freqs_sin,
+    o_proj,
+    attn_out,
+    t=T,
+    s=S,
+    h=H,
+    head_dim=HEAD_DIM,
+    rope_dim=ROPE_DIM,
+    win=WIN,
+    d=D,
+    o_lora=O_LORA,
+    o_groups=O_GROUPS,
+    softmax_scale=SOFTMAX_SCALE,
+    cmp_topk=CMP_TOPK,
+    block_size=BLOCK_SIZE,
+    int8_scale_max=INT8_SCALE_MAX,
+    int8_amax_eps=INT8_AMAX_EPS,
 ):
-    """Run sparse decode attention, inverse RoPE, and grouped output projection."""
-    # Gather the historical/current window + compressed-cache rows.
-    # Compressed index contract:
-    #   -1              invalid
-    #   [0, ...)        compressed KV slots
-    ori_kv_flat = pl.reshape(ori_kv, [ORI_BLOCK_NUM * BLOCK_SIZE, HEAD_DIM])
-    cmp_kv_flat = pl.reshape(cmp_kv, [CMP_BLOCK_NUM * BLOCK_SIZE, HEAD_DIM])
-    sparse_bias = pl.create_tensor([T, PADDED_TOPK], dtype=pl.FP32)
+    """HCA sparse attention + grouped INT8 o_proj, as an expansion entrance
+    (the body emits at each call site; the flat jit-inline ABI is gone —
+    ``o_proj`` (``OProj``) is a value group, not IR parameters).
 
-    # Additive softmax bias (0 valid / NEG_INF invalid) that qk_pv adds onto the
+    Contract: ``q`` is ``[t, h, head_dim]`` BF16; ``ori_kv_flat``/``cmp_kv_flat``
+    are the caller-flattened paged KV caches ``[pool * block_size, head_dim]``
+    (pool capacity stays with the cache owner); ``window_swa_indices`` is
+    ``[t, win]`` physical cache slots (-1 = masked);
+    ``cmp_block_table`` is the compressed-cache page table indexed by
+    ``slot // block_size`` for token ``t // s``; ``cmp_sparse_indices`` is
+    ``[t, cmp_topk]`` pre-masked compressed slots (-1 = masked — unlike the
+    CSA variant, no indexer masking folds in here); ``attn_sink`` is ``[h]``
+    FP32; ``freqs_cos``/``freqs_sin`` are ``[t, rope_dim]`` BF16; ``o_proj``
+    is the ``OProj`` weight group; ``attn_out`` is the ``[t, d]`` BF16 output
+    buffer, written whole. Tokens are ``t = b * s``; the window rides exactly
+    one attention K tile (``win == 128``).
+    """
+    # derived geometry
+    nope_dim = head_dim - rope_dim
+    half_rope = rope_dim // 2
+    heads_per_group = h // o_groups
+    o_group_in = heads_per_group * head_dim
+    attn_k_tile = 128
+    # HCA sparse-K width: cache-first window slots + the deterministic
+    # ratio-128 compressed tail, padded to whole attention K tiles.
+    # Floor to 2: a single sparse-K block miscompiles in pypto (S-stride
+    # cross-token output mixup); a 2-block build with an all-invalid 2nd
+    # block is bit-exact.
+    topk = win + cmp_topk
+    sparse_blocks = max(2, (topk + attn_k_tile - 1) // attn_k_tile)
+    padded_topk = sparse_blocks * attn_k_tile
+    neg_inf = -1.0e20
+
+    # tiling policy (the block's own scheduling decision)
+    valid_token_tile = 8
+    # Sparse-K gather runs in its own spmd grid (cf. sparse_attn_swa) that
+    # materializes the per-token KV rows into a contiguous GM buffer, so qk_pv loads
+    # a plain [attn_k_tile, head_dim] slice instead of running a 128-iteration
+    # scalar-read + gather_row loop ahead of its cube work.
+    # Gather segments per token. 4 keeps the grid at t*4 = 32 blocks, which co-resides
+    # with the 16 qproj_dequant blocks in one AIV wave -- the gather must overlap the
+    # Q chain, and a wider grid queues behind it instead.
+    gather_segs = 4
+    # Every segment carries BOTH a slice of the window and a slice of the compressed
+    # tail. The two have opposite per-row costs (bulk-run window vs scattered per-row
+    # topk), so splitting them across separate tasks makes the compressed ones the
+    # straggler that gates qk_pv; interleaving them balances every block instead.
+    # Window sub-tile probed for physical contiguity: a decode window is a run of
+    # consecutive logical positions, so a sub-tile that stays inside one paged block
+    # maps to consecutive cache rows and moves in ONE bulk DMA. Only the sub-tile
+    # straddling a block boundary falls back to the per-row copy (~0.44us/row vs
+    # ~0.02us/row bulk).
+    gather_run = 16
+    gather_win_rows = win // gather_segs
+    gather_cmp_rows = (padded_topk - win) // gather_segs
+    h_tile = 16
+    # qk_pv cube-batch tile (M for the QK/PV matmuls). Batching qk_m_tile head rows
+    # per matmul extracts the shared KV tile L1->L0 once per qk_m_tile/h_tile
+    # head-tiles (2x reuse at 32) instead of per h_tile head-tile, then slices the
+    # [qk_m_tile, ...] result back into h_tile-row stores so the sparse_blk_* layout
+    # and merge_norm are unchanged. 32 keeps the [32,128] softmax inside the 192KB
+    # Vec budget without a cross-core split. 64 is infeasible without further work
+    # (its [64,128] softmax and co-resident QK+PV L0C accumulators overflow Vec/L0C).
+    qk_m_tile = 32
+    rope_tile = 16
+    rope_interleave_tile = 2 * rope_tile
+    # proj_a cube K-frag. 256 (not 128) keeps the B-cache-line floor: B is K-contiguous
+    # under b_trans, so K*2B(bf16) = 512B == the a2a3 L2 line (K=128 was 256B, half a
+    # line -> wasted MTE2 DMA). At 256 the cube's L0A/L0B operand staging hits 100%
+    # (the wall); 512 would spill it for no gain (swept: K=512 net-negative).
+    a_k_tile = 256
+    # proj_a is a pure-cube matmul scope (proj_a_mm) writing the fp32 GM intermediate
+    # o_r (cf. expert_routed w2 decouple), consumed directly by the fused amax+quant
+    # scope below; the decouple frees the cube N-frag from any vector-side UB constraint.
+    proj_a_mm_n_tile = 128
+    mm_t_tile = 16
+    # proj_b_mm writes grouped INT32 partials; proj_b_act dequantizes and sums them.
+    b_k_tile = 256
+    proj_b_mm_n_tile = 256
+    proj_b_act_n_tile = 512   # vector N frag for the decoupled per-group dequant+sum (proj_b_act
+                              # now sums o_groups INT32 partials, each x its group act scale, then
+                              # x the per-channel weight scale -> BF16). 512 (not 1024) keeps the
+                              # o_groups-way accumulate inside UB and gives d/512 = 8 vector tasks.
+    # Fused per-group amax+quant processes the full [8, 1024] row tile.
+    quant_token_tile = 8
+    proj_b_d_chunk = 512
+    # proj_b_act is split per (D-region, token-block) so the o_groups-way dequant+sum spreads
+    # over vector cores.
+    proj_b_act_t_tile = 8    # inner token tile for the proj_b_act o_groups-way INT32->FP32 accumulate
+    proj_b_act_tblk = 8      # proj_b_act token block per task
+
+    # derived tiling
+    pa_nfrags = o_lora // proj_a_mm_n_tile   # proj_a cube N-frags per group
+    pb_dchunks = d // proj_b_d_chunk         # each proj_b group has eight blocks with two N-frags per block
+    pb_act_nreg = d // proj_b_act_n_tile
+    pb_act_tblks = t // proj_b_act_tblk
+    t_pad = ((t + mm_t_tile - 1) // mm_t_tile) * mm_t_tile
+
+    assert t % valid_token_tile == 0
+    assert t % 2 == 0
+    assert h % 4 == 0
+    assert qk_m_tile % h_tile == 0
+    assert h % qk_m_tile == 0
+    assert t % quant_token_tile == 0
+    assert h % o_groups == 0
+    assert o_lora % proj_a_mm_n_tile == 0, "proj_a cube N-grid must cover o_lora"
+    assert (o_groups * o_lora) % b_k_tile == 0
+    assert d % proj_b_mm_n_tile == 0, "proj_b_mm cube N-loop must cover d"
+    assert d % proj_b_d_chunk == 0, "proj_b d-chunk loop must cover d"
+    assert proj_b_d_chunk % proj_b_mm_n_tile == 0, "proj_b inner N-frag loop must cover the d-chunk"
+    assert t % proj_b_act_tblk == 0 and proj_b_act_tblk % proj_b_act_t_tile == 0
+    assert d % proj_b_act_n_tile == 0, "proj_b_act vector N-loop must cover d"
+    assert o_lora % b_k_tile == 0, "proj_b group K-loop covers o_lora in b_k_tile iters"
+    # HCA coupling: the window rides exactly one attention K tile, and the
+    # gather segments tile both sparse-K halves evenly.
+    assert win == attn_k_tile, f"HCA window tile requires win ({win}) == attn_k_tile ({attn_k_tile})"
+    assert win % gather_segs == 0 and (padded_topk - win) % gather_segs == 0
+    assert gather_win_rows % gather_run == 0, "window bulk-copy runs must tile the window slice"
+    assert block_size % gather_run == 0, "a contiguous run must not straddle two paged blocks by construction"
+
+    sparse_bias = pl.create_tensor([t, padded_topk], dtype=pl.FP32)
+
+    # Additive softmax bias (0 valid / neg_inf invalid) that qk_pv adds onto the
     # scaled scores, so invalid lanes exp to ~0 with no per-block mask multiply.
-    for v_blk in pl.spmd(T // VALID_TOKEN_TILE, name_hint="build_valid", allow_early_resolve=True):
-        v_t0 = v_blk * VALID_TOKEN_TILE
-        v_win_f = pl.cast(window_swa_indices[v_t0 : v_t0 + VALID_TOKEN_TILE, 0 : WIN], target_type=pl.FP32)
-        v_idx_f = pl.cast(cmp_sparse_indices[v_t0 : v_t0 + VALID_TOKEN_TILE, 0 : CMP_TOPK], target_type=pl.FP32)
+    for v_blk in pl.spmd(t // valid_token_tile, name_hint="build_valid", allow_early_resolve=True):
+        v_t0 = v_blk * valid_token_tile
+        v_win_f = pl.cast(window_swa_indices[v_t0 : v_t0 + valid_token_tile, 0 : win], target_type=pl.FP32)
+        v_idx_f = pl.cast(cmp_sparse_indices[v_t0 : v_t0 + valid_token_tile, 0 : cmp_topk], target_type=pl.FP32)
         v_win_valid = pl.minimum(pl.maximum(pl.add(v_win_f, 1.0), 0.0), 1.0)
         v_cmp_valid = pl.minimum(pl.maximum(pl.add(v_idx_f, 1.0), 0.0), 1.0)
-        sparse_bias[v_t0 : v_t0 + VALID_TOKEN_TILE, 0 : WIN] = pl.mul(pl.sub(v_win_valid, 1.0), -NEG_INF)
-        sparse_bias[v_t0 : v_t0 + VALID_TOKEN_TILE, WIN : TOPK] = pl.mul(pl.sub(v_cmp_valid, 1.0), -NEG_INF)
-        if PADDED_TOPK > TOPK:
-            sparse_bias[v_t0 : v_t0 + VALID_TOKEN_TILE, TOPK : PADDED_TOPK] = pl.full(
-                [VALID_TOKEN_TILE, PADDED_TOPK - TOPK], dtype=pl.FP32, value=NEG_INF)
+        sparse_bias[v_t0 : v_t0 + valid_token_tile, 0 : win] = pl.mul(pl.sub(v_win_valid, 1.0), -neg_inf)
+        sparse_bias[v_t0 : v_t0 + valid_token_tile, win : topk] = pl.mul(pl.sub(v_cmp_valid, 1.0), -neg_inf)
+        if padded_topk > topk:
+            sparse_bias[v_t0 : v_t0 + valid_token_tile, topk : padded_topk] = pl.full(
+                [valid_token_tile, padded_topk - topk], dtype=pl.FP32, value=neg_inf)
 
     # Sparse-K gather, hoisted out of qk_pv into its own grid, writing one token's
     # sparse-K rows into the contiguous hca_kv_flat buffer. Every block carries a
-    # GATHER_WIN_ROWS slice of the window AND a GATHER_CMP_ROWS slice of the
+    # gather_win_rows slice of the window AND a gather_cmp_rows slice of the
     # compressed tail, so the cheap bulk runs and the costly scattered rows are
     # spread evenly. Invalid (-1) and padded lanes are zero-filled to match the
-    # golden's zero rows; the NEG_INF bias then kills them in the softmax.
-    hca_kv_flat = pl.create_tensor([T * PADDED_TOPK, HEAD_DIM], dtype=pl.BF16)
-    with pl.spmd(T * GATHER_SEGS, name_hint="hca_gather_kv") as gather_tid:
+    # golden's zero rows; the neg_inf bias then kills them in the softmax.
+    hca_kv_flat = pl.create_tensor([t * padded_topk, head_dim], dtype=pl.BF16)
+    with pl.spmd(t * gather_segs, name_hint="hca_gather_kv") as gather_tid:
         g_task = pl.tile.get_block_idx()
-        g_t = g_task // GATHER_SEGS
-        g_seg = g_task - g_t * GATHER_SEGS
-        g_b = g_t // S
-        g_row0 = g_t * PADDED_TOPK
+        g_t = g_task // gather_segs
+        g_seg = g_task - g_t * gather_segs
+        g_b = g_t // s
+        g_row0 = g_t * padded_topk
 
         # Window slice: probe each sub-tile's first/last slot. Endpoints that are
-        # GATHER_RUN-1 apart mean the whole run sits in one paged block.
-        g_wk0 = g_seg * GATHER_WIN_ROWS
-        for g_sub in pl.range(GATHER_WIN_ROWS // GATHER_RUN):
-            g_sk0 = g_wk0 + g_sub * GATHER_RUN
+        # gather_run-1 apart mean the whole run sits in one paged block.
+        g_wk0 = g_seg * gather_win_rows
+        for g_sub in pl.range(gather_win_rows // gather_run):
+            g_sk0 = g_wk0 + g_sub * gather_run
             g_sdst = g_row0 + g_sk0
             g_first = pl.read(window_swa_indices, [g_t, g_sk0])
-            g_last = pl.read(window_swa_indices, [g_t, g_sk0 + GATHER_RUN - 1])
+            g_last = pl.read(window_swa_indices, [g_t, g_sk0 + gather_run - 1])
             # A -1 slot anywhere in the run pins g_run_ok below the match value,
             # so an invalid or block-straddling run takes the per-row path.
-            g_run_ok = (g_last - g_first) + pl.min(g_first, 0) * GATHER_RUN
-            if g_run_ok == GATHER_RUN - 1:
+            g_run_ok = (g_last - g_first) + pl.min(g_first, 0) * gather_run
+            if g_run_ok == gather_run - 1:
                 g_run_src = pl.cast(g_first, pl.INDEX)
-                hca_kv_flat[g_sdst : g_sdst + GATHER_RUN, 0:HEAD_DIM] = ori_kv_flat[
-                    g_run_src : g_run_src + GATHER_RUN, 0:HEAD_DIM
+                hca_kv_flat[g_sdst : g_sdst + gather_run, 0:head_dim] = ori_kv_flat[
+                    g_run_src : g_run_src + gather_run, 0:head_dim
                 ]
             else:
-                for g_dr in pl.range(GATHER_RUN):
+                for g_dr in pl.range(gather_run):
                     g_wdst = g_sdst + g_dr
                     g_win_slot_i32 = pl.read(window_swa_indices, [g_t, g_sk0 + g_dr])
                     if g_win_slot_i32 >= 0:
                         g_win_slot = pl.cast(g_win_slot_i32, pl.INDEX)
-                        hca_kv_flat[g_wdst : g_wdst + 1, 0:HEAD_DIM] = ori_kv_flat[
-                            g_win_slot : g_win_slot + 1, 0:HEAD_DIM
+                        hca_kv_flat[g_wdst : g_wdst + 1, 0:head_dim] = ori_kv_flat[
+                            g_win_slot : g_win_slot + 1, 0:head_dim
                         ]
                     else:
-                        hca_kv_flat[g_wdst : g_wdst + 1, 0:HEAD_DIM] = pl.full(
-                            [1, HEAD_DIM], dtype=pl.BF16, value=0.0)
+                        hca_kv_flat[g_wdst : g_wdst + 1, 0:head_dim] = pl.full(
+                            [1, head_dim], dtype=pl.BF16, value=0.0)
 
         # Compressed slice: topk slots are scattered, so each row is its own
         # block-table lookup + copy.
-        g_ck0 = g_seg * GATHER_CMP_ROWS
-        g_cdst0 = g_row0 + WIN + g_ck0
-        for g_dr in pl.range(GATHER_CMP_ROWS):
+        g_ck0 = g_seg * gather_cmp_rows
+        g_cdst0 = g_row0 + win + g_ck0
+        for g_dr in pl.range(gather_cmp_rows):
             g_dst = g_cdst0 + g_dr
             g_cmp_k = g_ck0 + g_dr
-            if g_cmp_k < CMP_TOPK:
+            if g_cmp_k < cmp_topk:
                 g_ridx = pl.read(cmp_sparse_indices, [g_t, g_cmp_k])
                 if g_ridx >= 0:
-                    g_cblk = pl.cast(pl.read(cmp_block_table, [g_b, g_ridx // BLOCK_SIZE]), pl.INDEX)
-                    g_csrc = g_cblk * BLOCK_SIZE + g_ridx % BLOCK_SIZE
-                    hca_kv_flat[g_dst : g_dst + 1, 0:HEAD_DIM] = cmp_kv_flat[g_csrc : g_csrc + 1, 0:HEAD_DIM]
+                    g_cblk = pl.cast(pl.read(cmp_block_table, [g_b, g_ridx // block_size]), pl.INDEX)
+                    g_csrc = g_cblk * block_size + g_ridx % block_size
+                    hca_kv_flat[g_dst : g_dst + 1, 0:head_dim] = cmp_kv_flat[g_csrc : g_csrc + 1, 0:head_dim]
                 else:
-                    hca_kv_flat[g_dst : g_dst + 1, 0:HEAD_DIM] = pl.full([1, HEAD_DIM], dtype=pl.BF16, value=0.0)
+                    hca_kv_flat[g_dst : g_dst + 1, 0:head_dim] = pl.full([1, head_dim], dtype=pl.BF16, value=0.0)
             else:
-                hca_kv_flat[g_dst : g_dst + 1, 0:HEAD_DIM] = pl.full([1, HEAD_DIM], dtype=pl.BF16, value=0.0)
+                hca_kv_flat[g_dst : g_dst + 1, 0:head_dim] = pl.full([1, head_dim], dtype=pl.BF16, value=0.0)
 
     # qk_pv writes per-tile (mi, li, oi) to GM; merge_norm reads them back. Not
     # fused on a2a3: the PV output (Acc) -> online rescale (Vec) needs an
-    # unsupported tmov, and a [H_TILE, HEAD_DIM] carry overflows the Vec buffer.
-    q_flat = pl.reshape(q, [T * H, HEAD_DIM])
-    o_packed = pl.create_tensor([O_GROUPS * T, O_GROUP_IN], dtype=pl.BF16)
-    sparse_blk_mi = pl.create_tensor([T * (H // H_TILE) * SPARSE_BLOCKS * H_TILE, 1], dtype=pl.FP32)
-    sparse_blk_li = pl.create_tensor([T * (H // H_TILE) * SPARSE_BLOCKS * H_TILE, 1], dtype=pl.FP32)
-    sparse_blk_oi = pl.create_tensor([T * (H // H_TILE) * SPARSE_BLOCKS * H_TILE, HEAD_DIM], dtype=pl.FP32)
+    # unsupported tmov, and a [h_tile, head_dim] carry overflows the Vec buffer.
+    q_flat = pl.reshape(q, [t * h, head_dim])
+    o_packed = pl.create_tensor([o_groups * t, o_group_in], dtype=pl.BF16)
+    sparse_blk_mi = pl.create_tensor([t * (h // h_tile) * sparse_blocks * h_tile, 1], dtype=pl.FP32)
+    sparse_blk_li = pl.create_tensor([t * (h // h_tile) * sparse_blocks * h_tile, 1], dtype=pl.FP32)
+    sparse_blk_oi = pl.create_tensor([t * (h // h_tile) * sparse_blocks * h_tile, head_dim], dtype=pl.FP32)
 
-    with pl.spmd(T * SPARSE_BLOCKS, name_hint="qk_pv", deps=[gather_tid], allow_early_resolve=True) as qk_tid:
+    with pl.spmd(t * sparse_blocks, name_hint="qk_pv", deps=[gather_tid], allow_early_resolve=True) as qk_tid:
         qk_item = pl.tile.get_block_idx()
-        qk_t = qk_item // SPARSE_BLOCKS
-        qk_sb = qk_item - qk_t * SPARSE_BLOCKS
-        qk_token_base = qk_t * (H // H_TILE) * SPARSE_BLOCKS * H_TILE
+        qk_t = qk_item // sparse_blocks
+        qk_sb = qk_item - qk_t * sparse_blocks
+        qk_token_base = qk_t * (h // h_tile) * sparse_blocks * h_tile
         # Sparse-block OUTER / head-tile INNER: both head-batches' QK (b_trans)
         # and PV consume the SAME pre-gathered KV tile.
-        qk_s0 = qk_sb * ATTN_K_TILE
-        qk_bias_row = sparse_bias[qk_t : qk_t + 1, qk_s0 : qk_s0 + ATTN_K_TILE]
-        qk_base = qk_t * PADDED_TOPK + qk_s0
-        qk_kv = hca_kv_flat[qk_base : qk_base + ATTN_K_TILE, 0:HEAD_DIM]
+        qk_s0 = qk_sb * attn_k_tile
+        qk_bias_row = sparse_bias[qk_t : qk_t + 1, qk_s0 : qk_s0 + attn_k_tile]
+        qk_base = qk_t * padded_topk + qk_s0
+        qk_kv = hca_kv_flat[qk_base : qk_base + attn_k_tile, 0:head_dim]
 
-        # Cube-batch QK_M_TILE head rows per QK/PV matmul so the shared KV
-        # tile is extracted L1->L0 once per QK_M_TILE/H_TILE head-tiles
-        # (2x reuse at QK_M_TILE=32) instead of per head-tile. The
-        # [QK_M_TILE, ...] softmax result is sliced back into H_TILE-row
+        # Cube-batch qk_m_tile head rows per QK/PV matmul so the shared KV
+        # tile is extracted L1->L0 once per qk_m_tile/h_tile head-tiles
+        # (2x reuse at qk_m_tile=32) instead of per head-tile. The
+        # [qk_m_tile, ...] softmax result is sliced back into h_tile-row
         # stores at the SAME offsets as the per-head-tile path
-        # (qk_h_idx == qk_hb * (QK_M_TILE // H_TILE) + qk_sub), so the
+        # (qk_h_idx == qk_hb * (qk_m_tile // h_tile) + qk_sub), so the
         # sparse_blk_* layout and merge_norm are bit-identical.
-        for qk_hb in pl.pipeline(H // QK_M_TILE, stage=2):
-            qk_h0 = qk_hb * QK_M_TILE
-            qk_head_row = qk_t * H + qk_h0
-            qk_q_tile = q_flat[qk_head_row : qk_head_row + QK_M_TILE, 0 : HEAD_DIM]
+        for qk_hb in pl.pipeline(h // qk_m_tile, stage=2):
+            qk_h0 = qk_hb * qk_m_tile
+            qk_head_row = qk_t * h + qk_h0
+            qk_q_tile = q_flat[qk_head_row : qk_head_row + qk_m_tile, 0 : head_dim]
             qk_raw = pl.matmul(qk_q_tile, qk_kv, b_trans=True, out_dtype=pl.FP32)
-            qk_scaled = pl.mul(qk_raw, SOFTMAX_SCALE)
-            qk_scores = pl.add(qk_scaled, pl.col_expand(pl.full([QK_M_TILE, ATTN_K_TILE], dtype=pl.FP32, value=0.0), qk_bias_row))
+            qk_scaled = pl.mul(qk_raw, softmax_scale)
+            qk_scores = pl.add(qk_scaled, pl.col_expand(pl.full([qk_m_tile, attn_k_tile], dtype=pl.FP32, value=0.0), qk_bias_row))
             qk_mi = pl.row_max(qk_scores)
-            # Invalid lanes (NEG_INF bias, zero kv rows) exp to ~0; all-invalid
+            # Invalid lanes (neg_inf bias, zero kv rows) exp to ~0; all-invalid
             # blocks die in the merge alpha/beta -- no mask multiply needed.
             qk_exp = pl.exp(pl.row_expand_sub(qk_scores, qk_mi))
             qk_li = pl.row_sum(qk_exp)
             qk_exp_bf16 = pl.cast(qk_exp, target_type=pl.BF16, mode="rint")
             qk_oi = pl.matmul(qk_exp_bf16, qk_kv, out_dtype=pl.FP32)
-            for qk_sub in pl.unroll(QK_M_TILE // H_TILE):
-                qk_h_idx = qk_hb * (QK_M_TILE // H_TILE) + qk_sub
-                qk_r0 = qk_sub * H_TILE
-                qk_blk_base = qk_token_base + qk_h_idx * SPARSE_BLOCKS * H_TILE
-                qk_row = qk_blk_base + qk_sb * H_TILE
-                sparse_blk_mi[qk_row : qk_row + H_TILE, 0 : 1] = qk_mi[qk_r0 : qk_r0 + H_TILE, 0 : 1]
-                sparse_blk_li[qk_row : qk_row + H_TILE, 0 : 1] = qk_li[qk_r0 : qk_r0 + H_TILE, 0 : 1]
-                sparse_blk_oi[qk_row : qk_row + H_TILE, 0 : HEAD_DIM] = qk_oi[qk_r0 : qk_r0 + H_TILE, 0 : HEAD_DIM]
+            for qk_sub in pl.unroll(qk_m_tile // h_tile):
+                qk_h_idx = qk_hb * (qk_m_tile // h_tile) + qk_sub
+                qk_r0 = qk_sub * h_tile
+                qk_blk_base = qk_token_base + qk_h_idx * sparse_blocks * h_tile
+                qk_row = qk_blk_base + qk_sb * h_tile
+                sparse_blk_mi[qk_row : qk_row + h_tile, 0 : 1] = qk_mi[qk_r0 : qk_r0 + h_tile, 0 : 1]
+                sparse_blk_li[qk_row : qk_row + h_tile, 0 : 1] = qk_li[qk_r0 : qk_r0 + h_tile, 0 : 1]
+                sparse_blk_oi[qk_row : qk_row + h_tile, 0 : head_dim] = qk_oi[qk_r0 : qk_r0 + h_tile, 0 : head_dim]
 
     # Precompute the head-invariant interleaved cos and sign*sin once: they depend
     # only on (token, column), not head, so building them per head would repeat the
-    # same dup-gather H times on the bottleneck Vec engine. sign is folded into sin
+    # same dup-gather h times on the bottleneck Vec engine. sign is folded into sin
     # (multiply by +/-1). The conjugate (inverse) rotation is:
     #   out[j] = x[j]*cos_il[j] + x[j^1]*sign[j]*sin_il[j]
     # Hoisted ABOVE merge_norm (which now fuses the rotation): independent of qk_pv,
     # so it overlaps it and is off merge_norm's critical path.
-    rope_cos_il = pl.create_tensor([T, ROPE_DIM], dtype=pl.FP32)
-    rope_sin_signed = pl.create_tensor([T, ROPE_DIM], dtype=pl.FP32)
-    for cp in pl.spmd(HALF_ROPE // ROPE_TILE, name_hint="rope_cs"):
-        cp_r0 = cp * ROPE_TILE
+    rope_cos_il = pl.create_tensor([t, rope_dim], dtype=pl.FP32)
+    rope_sin_signed = pl.create_tensor([t, rope_dim], dtype=pl.FP32)
+    for cp in pl.spmd(half_rope // rope_tile, name_hint="rope_cs"):
+        cp_r0 = cp * rope_tile
         cp_c0 = 2 * cp_r0
         cs_col = pl.col_expand_mul(
-            pl.full([T, ROPE_INTERLEAVE_TILE], dtype=pl.FP32, value=1.0),
-            pl.cast(pl.arange(0, [1, ROPE_INTERLEAVE_TILE], dtype=pl.INT32), target_type=pl.FP32))
+            pl.full([t, rope_interleave_tile], dtype=pl.FP32, value=1.0),
+            pl.cast(pl.arange(0, [1, rope_interleave_tile], dtype=pl.INT32), target_type=pl.FP32))
         cs_dup_f = pl.cast(pl.cast(pl.mul(cs_col, 0.5), target_type=pl.INT32, mode="trunc"), target_type=pl.FP32)
         cs_dup_idx = pl.cast(cs_dup_f, target_type=pl.INT32)                                      # j>>1
         cs_lane = pl.sub(cs_col, pl.mul(cs_dup_f, 2.0))                                           # j%2
         cs_sign = pl.neg(pl.sub(pl.mul(cs_lane, 2.0), 1.0))                                       # [+1,-1,...] (conjugate)
-        cs_cos = pl.cast(freqs_cos[0:T, cp_r0 : cp_r0 + ROPE_TILE], target_type=pl.FP32)
-        cs_sin = pl.cast(freqs_sin[0:T, cp_r0 : cp_r0 + ROPE_TILE], target_type=pl.FP32)
-        rope_cos_il[0:T, cp_c0 : cp_c0 + ROPE_INTERLEAVE_TILE] = pl.gather(cs_cos, dim=-1, index=cs_dup_idx)
-        rope_sin_signed[0:T, cp_c0 : cp_c0 + ROPE_INTERLEAVE_TILE] = pl.mul(
+        cs_cos = pl.cast(freqs_cos[0:t, cp_r0 : cp_r0 + rope_tile], target_type=pl.FP32)
+        cs_sin = pl.cast(freqs_sin[0:t, cp_r0 : cp_r0 + rope_tile], target_type=pl.FP32)
+        rope_cos_il[0:t, cp_c0 : cp_c0 + rope_interleave_tile] = pl.gather(cs_cos, dim=-1, index=cs_dup_idx)
+        rope_sin_signed[0:t, cp_c0 : cp_c0 + rope_interleave_tile] = pl.mul(
             pl.gather(cs_sin, dim=-1, index=cs_dup_idx), cs_sign)
 
     # Online-softmax merge across sparse-K tiles, sink-norm, then fused inverse RoPE.
-    # One spmd block per (token, head-tile) -- T*(H//H_TILE) blocks -- so the merge
-    # fans out over that many AIVs instead of T blocks each running a serial head-tile
+    # One spmd block per (token, head-tile) -- t*(h//h_tile) blocks -- so the merge
+    # fans out over that many AIVs instead of t blocks each running a serial head-tile
     # loop. The inverse-RoPE rotation + rope-column pack is fused in (was a separate
     # "rope" spmd reading an attn_rope_stage GM round-trip): the head-tile's fp32 rope
     # segment is rotated in UB and packed straight into o_packed's rope columns.
     # with-form spmd so the dispatch TaskId (merge_tid) can be an explicit dep of
     # the manual-scope proj_a tasks below (which read merge_norm's o_packed cols).
-    with pl.spmd(T * (H // H_TILE), name_hint="merge_norm") as merge_tid:
+    with pl.spmd(t * (h // h_tile), name_hint="merge_norm") as merge_tid:
         m_idx = pl.tile.get_block_idx()
-        m_t = m_idx // (H // H_TILE)
-        m_h_idx = m_idx - m_t * (H // H_TILE)
-        m_h0 = m_h_idx * H_TILE
-        m_blk_base = m_idx * SPARSE_BLOCKS * H_TILE
-        m_mi = sparse_blk_mi[m_blk_base : m_blk_base + H_TILE, 0 : 1]
-        m_li = sparse_blk_li[m_blk_base : m_blk_base + H_TILE, 0 : 1]
-        m_oi = sparse_blk_oi[m_blk_base : m_blk_base + H_TILE, 0 : HEAD_DIM]
+        m_t = m_idx // (h // h_tile)
+        m_h_idx = m_idx - m_t * (h // h_tile)
+        m_h0 = m_h_idx * h_tile
+        m_blk_base = m_idx * sparse_blocks * h_tile
+        m_mi = sparse_blk_mi[m_blk_base : m_blk_base + h_tile, 0 : 1]
+        m_li = sparse_blk_li[m_blk_base : m_blk_base + h_tile, 0 : 1]
+        m_oi = sparse_blk_oi[m_blk_base : m_blk_base + h_tile, 0 : head_dim]
 
-        # Guarded so the SWA (SPARSE_BLOCKS == 1) specialization uses the
+        # Guarded so the SWA (sparse_blocks == 1) specialization uses the
         # single block's stats directly instead of an empty merge loop.
-        if SPARSE_BLOCKS > 1:
-            for m_sb in pl.range(1, SPARSE_BLOCKS):
-                m_row = m_blk_base + m_sb * H_TILE
-                m_cur_mi = sparse_blk_mi[m_row : m_row + H_TILE, 0 : 1]
-                m_cur_li = sparse_blk_li[m_row : m_row + H_TILE, 0 : 1]
-                m_cur_oi = sparse_blk_oi[m_row : m_row + H_TILE, 0 : HEAD_DIM]
+        if sparse_blocks > 1:
+            for m_sb in pl.range(1, sparse_blocks):
+                m_row = m_blk_base + m_sb * h_tile
+                m_cur_mi = sparse_blk_mi[m_row : m_row + h_tile, 0 : 1]
+                m_cur_li = sparse_blk_li[m_row : m_row + h_tile, 0 : 1]
+                m_cur_oi = sparse_blk_oi[m_row : m_row + h_tile, 0 : head_dim]
                 m_mi_new = pl.maximum(m_mi, m_cur_mi)
                 m_alpha = pl.exp(pl.sub(m_mi, m_mi_new))
                 m_beta = pl.exp(pl.sub(m_cur_mi, m_mi_new))
@@ -375,42 +428,42 @@ def sparse_attn_hca(
                 m_oi = pl.add(pl.row_expand_mul(m_oi, m_alpha), pl.row_expand_mul(m_cur_oi, m_beta))
                 m_mi = m_mi_new
 
-        n_sink_bias = pl.reshape(attn_sink[m_h0 : m_h0 + H_TILE], [H_TILE, 1])
+        n_sink_bias = pl.reshape(attn_sink[m_h0 : m_h0 + h_tile], [h_tile, 1])
         n_sink_tile = pl.add(pl.sub(m_mi, m_mi), n_sink_bias)
         n_denom = pl.add(m_li, pl.exp(pl.sub(n_sink_tile, m_mi)))
-        n_full = pl.row_expand_div(m_oi, n_denom)[0 : H_TILE, 0 : HEAD_DIM]
+        n_full = pl.row_expand_div(m_oi, n_denom)[0 : h_tile, 0 : head_dim]
         n_bf16 = pl.cast(n_full, target_type=pl.BF16, mode="rint")
 
         # Inverse RoPE on this head-tile's fp32 rope segment. cos_il / sign*sin are
-        # head-invariant for token m_t, so col_expand them over the H_TILE head rows;
+        # head-invariant for token m_t, so col_expand them over the h_tile head rows;
         # swap_idx (j^1) pairs the interleaved real/imag lanes. Rounded to bf16 (golden
         # also rounds inverse-RoPE to bf16) and packed into o_packed's rope columns.
         m_col = pl.col_expand_mul(
-            pl.full([H_TILE, ROPE_DIM], dtype=pl.FP32, value=1.0),
-            pl.cast(pl.arange(0, [1, ROPE_DIM], dtype=pl.INT32), target_type=pl.FP32))
+            pl.full([h_tile, rope_dim], dtype=pl.FP32, value=1.0),
+            pl.cast(pl.arange(0, [1, rope_dim], dtype=pl.INT32), target_type=pl.FP32))
         m_dup_f = pl.cast(pl.cast(pl.mul(m_col, 0.5), target_type=pl.INT32, mode="trunc"), target_type=pl.FP32)
         m_lane = pl.sub(m_col, pl.mul(m_dup_f, 2.0))                                              # j%2
         m_swap_idx = pl.cast(pl.sub(pl.add(m_col, 1.0), pl.mul(m_lane, 2.0)), target_type=pl.INT32)  # j^1
-        m_rope = n_full[0 : H_TILE, NOPE_DIM : HEAD_DIM]
-        m_cos_il = rope_cos_il[m_t : m_t + 1, 0 : ROPE_DIM]
-        m_sin_signed = rope_sin_signed[m_t : m_t + 1, 0 : ROPE_DIM]
+        m_rope = n_full[0 : h_tile, nope_dim : head_dim]
+        m_cos_il = rope_cos_il[m_t : m_t + 1, 0 : rope_dim]
+        m_sin_signed = rope_sin_signed[m_t : m_t + 1, 0 : rope_dim]
         m_swapped = pl.gather(m_rope, dim=-1, index=m_swap_idx)
         m_rot = pl.add(pl.col_expand_mul(m_rope, m_cos_il), pl.col_expand_mul(m_swapped, m_sin_signed))
         n_rope_bf16 = pl.cast(m_rot, target_type=pl.BF16, mode="rint")
 
-        for n_hi in pl.range(H_TILE):
+        for n_hi in pl.range(h_tile):
             n_gh = m_h0 + n_hi
-            n_g = n_gh // HEADS_PER_GROUP
-            n_hh = n_gh - n_g * HEADS_PER_GROUP
-            n_pack_row = n_g * T + m_t
-            n_col = n_hh * HEAD_DIM
-            o_packed[n_pack_row : n_pack_row + 1, n_col : n_col + NOPE_DIM] = n_bf16[n_hi : n_hi + 1, 0 : NOPE_DIM]
-            o_packed[n_pack_row : n_pack_row + 1, n_col + NOPE_DIM : n_col + HEAD_DIM] = n_rope_bf16[n_hi : n_hi + 1, 0 : ROPE_DIM]
+            n_g = n_gh // heads_per_group
+            n_hh = n_gh - n_g * heads_per_group
+            n_pack_row = n_g * t + m_t
+            n_col = n_hh * head_dim
+            o_packed[n_pack_row : n_pack_row + 1, n_col : n_col + nope_dim] = n_bf16[n_hi : n_hi + 1, 0 : nope_dim]
+            o_packed[n_pack_row : n_pack_row + 1, n_col + nope_dim : n_col + head_dim] = n_rope_bf16[n_hi : n_hi + 1, 0 : rope_dim]
 
     # ========================================================================
     # Back-to-back grouped output projection (manual scope, PER-GROUP INT8 quant).
     #
-    # Per-GROUP amax localizes the quant reduction to each O_LORA group (vs the
+    # Per-GROUP amax localizes the quant reduction to each o_lora group (vs the
     # per-ROW-amax form, where a full 8192-channel row reduction is a hard barrier between
     # proj_a and proj_b), so the three stages PIPELINE per group with qwen3-style
     # fine-grained deps: proj_b[*, g] waits only on quant[g], which waits only on
@@ -422,131 +475,131 @@ def sparse_attn_hca(
     # quant[g] and writes a disjoint group partial. proj_b_act combines those partials
     # and is the consolidated writer that registers attn_out's return tensormap edge.
     # ========================================================================
-    o_r_pad = pl.create_tensor([T_PAD, O_GROUPS * O_LORA], dtype=pl.FP32)
-    o_r_i8_pad = pl.create_tensor([T_PAD, O_GROUPS * O_LORA], dtype=pl.INT8)
-    act_scale_dq = pl.create_tensor([O_GROUPS, T], dtype=pl.FP32)   # [G, T] so each group's
+    o_r_pad = pl.create_tensor([t_pad, o_groups * o_lora], dtype=pl.FP32)
+    o_r_i8_pad = pl.create_tensor([t_pad, o_groups * o_lora], dtype=pl.INT8)
+    act_scale_dq = pl.create_tensor([o_groups, t], dtype=pl.FP32)   # [G, t] so each group's
                                                                      # per-row scale is a contiguous
                                                                      # row (column reads would be a
                                                                      # strided GM->VecTile load)
     # Per-group INT32 partials: proj_b_mm (pure cube) writes group g's contribution to
-    # output channel n at partials[:, g*D + n]; proj_b_act (pure vector) sums the
-    # O_GROUPS partials with their per-group act scales. No atomic-add -> no zero-seed.
-    partials = pl.create_tensor([T_PAD, O_GROUPS * D], dtype=pl.INT32)
-    proj_b_tids = pl.array.create(O_GROUPS, pl.TASK_ID)
+    # output channel n at partials[:, g*d + n]; proj_b_act (pure vector) sums the
+    # o_groups partials with their per-group act scales. No atomic-add -> no zero-seed.
+    partials = pl.create_tensor([t_pad, o_groups * d], dtype=pl.INT32)
+    proj_b_tids = pl.array.create(o_groups, pl.TASK_ID)
 
     with pl.manual_scope():
         # One proj_a SPMD grid per output group.
-        for g in pl.parallel(O_GROUPS):
-            row_base_o = g * T
-            out_col_g = g * O_LORA
+        for g in pl.parallel(o_groups):
+            row_base_o = g * t
+            out_col_g = g * o_lora
             with pl.spmd(
-                PA_NFRAGS,
+                pa_nfrags,
                 name_hint="proj_a_mm",
                 deps=[merge_tid],
                 allow_early_resolve=True,
             ) as pa_tid:
                 nf = pl.tile.get_block_idx()
-                n0 = nf * PROJ_A_MM_N_TILE
-                xa0_chunk = pl.slice(o_packed, [MM_T_TILE, A_K_TILE], [row_base_o, 0], valid_shape=[T, A_K_TILE])
-                wa0_chunk = wo_a[g : g + 1, n0 : n0 + PROJ_A_MM_N_TILE, 0:A_K_TILE]
+                n0 = nf * proj_a_mm_n_tile
+                xa0_chunk = pl.slice(o_packed, [mm_t_tile, a_k_tile], [row_base_o, 0], valid_shape=[t, a_k_tile])
+                wa0_chunk = o_proj.wo_a[g : g + 1, n0 : n0 + proj_a_mm_n_tile, 0:a_k_tile]
                 acc_a = pl.matmul(xa0_chunk, wa0_chunk, b_trans=True, out_dtype=pl.FP32)
-                for kb in pl.pipeline(1, O_GROUP_IN // A_K_TILE, stage=2):
-                    k0 = kb * A_K_TILE
-                    xa_k_chunk = pl.slice(o_packed, [MM_T_TILE, A_K_TILE], [row_base_o, k0], valid_shape=[T, A_K_TILE])
-                    wa_k_chunk = wo_a[g : g + 1, n0 : n0 + PROJ_A_MM_N_TILE, k0 : k0 + A_K_TILE]
+                for kb in pl.pipeline(1, o_group_in // a_k_tile, stage=2):
+                    k0 = kb * a_k_tile
+                    xa_k_chunk = pl.slice(o_packed, [mm_t_tile, a_k_tile], [row_base_o, k0], valid_shape=[t, a_k_tile])
+                    wa_k_chunk = o_proj.wo_a[g : g + 1, n0 : n0 + proj_a_mm_n_tile, k0 : k0 + a_k_tile]
                     acc_a = pl.matmul_acc(acc_a, xa_k_chunk, wa_k_chunk, b_trans=True)
                 o_r_pad = pl.assemble(o_r_pad, acc_a, [0, out_col_g + n0])
 
             # Per-group proj_a -> quant -> proj_b dependency chain.
-            col_g = g * O_LORA
+            col_g = g * o_lora
             with pl.at(
                 level=pl.Level.CORE_GROUP,
                 name_hint="quant",
                 deps=[pa_tid],
                 allow_early_resolve=True,
             ) as q_tid:
-                for qt in pl.pipeline(0, T, QUANT_TOKEN_TILE, stage=2):
-                    oc_amax = o_r_pad[qt : qt + QUANT_TOKEN_TILE, col_g : col_g + O_LORA]
+                for qt in pl.pipeline(0, t, quant_token_tile, stage=2):
+                    oc_amax = o_r_pad[qt : qt + quant_token_tile, col_g : col_g + o_lora]
                     g_abs = pl.abs(oc_amax)
                     g_row_max = pl.row_max(g_abs)
-                    g_row_max = pl.reshape(g_row_max, [1, QUANT_TOKEN_TILE])
-                    g_amax_floor = pl.full([1, QUANT_TOKEN_TILE], dtype=pl.FP32, value=INT8_AMAX_EPS)
+                    g_row_max = pl.reshape(g_row_max, [1, quant_token_tile])
+                    g_amax_floor = pl.full([1, quant_token_tile], dtype=pl.FP32, value=int8_amax_eps)
                     g_amax = pl.maximum(g_amax_floor, g_row_max)
-                    g_scale_num = pl.full([1, QUANT_TOKEN_TILE], dtype=pl.FP32, value=INT8_SCALE_MAX)
+                    g_scale_num = pl.full([1, quant_token_tile], dtype=pl.FP32, value=int8_scale_max)
                     g_sq_row = pl.div(g_scale_num, g_amax)
                     act_scale_dq = pl.assemble(act_scale_dq, pl.recip(g_sq_row), [g, qt])
-                    g_sq_col = pl.reshape(g_sq_row, [QUANT_TOKEN_TILE, 1])
-                    oc_q = o_r_pad[qt : qt + QUANT_TOKEN_TILE, col_g : col_g + O_LORA]
+                    g_sq_col = pl.reshape(g_sq_row, [quant_token_tile, 1])
+                    oc_q = o_r_pad[qt : qt + quant_token_tile, col_g : col_g + o_lora]
                     oq_scaled = pl.row_expand_mul(oc_q, g_sq_col)
                     oq_i32 = pl.cast(oq_scaled, target_type=pl.INT32, mode="rint")
                     oq_half = pl.cast(oq_i32, target_type=pl.FP16, mode="round")
                     oq_i8 = pl.cast(oq_half, target_type=pl.INT8, mode="trunc")
                     o_r_i8_pad = pl.assemble(o_r_i8_pad, oq_i8, [qt, col_g])
-                    if T_PAD > T:
-                        zero_half = pl.full([T_PAD - T, O_LORA], dtype=pl.FP16, value=0.0)
+                    if t_pad > t:
+                        zero_half = pl.full([t_pad - t, o_lora], dtype=pl.FP16, value=0.0)
                         zero_i8 = pl.cast(zero_half, target_type=pl.INT8, mode="trunc")
-                        o_r_i8_pad = pl.assemble(o_r_i8_pad, zero_i8, [T, col_g])
+                        o_r_i8_pad = pl.assemble(o_r_i8_pad, zero_i8, [t, col_g])
 
             # One proj_b SPMD grid per output group.
             with pl.spmd(
-                PB_DCHUNKS,
+                pb_dchunks,
                 name_hint="proj_b_mm",
                 deps=[q_tid],
                 allow_early_resolve=True,
             ) as pb_tid:
                 dc = pl.tile.get_block_idx()
-                d0 = dc * PROJ_B_D_CHUNK
-                for nf in pl.range(PROJ_B_D_CHUNK // PROJ_B_MM_N_TILE):
-                    n0 = d0 + nf * PROJ_B_MM_N_TILE
+                d0 = dc * proj_b_d_chunk
+                for nf in pl.range(proj_b_d_chunk // proj_b_mm_n_tile):
+                    n0 = d0 + nf * proj_b_mm_n_tile
                     acc_b = pl.matmul(
-                        o_r_i8_pad[:, col_g : col_g + B_K_TILE],
-                        wo_b[n0 : n0 + PROJ_B_MM_N_TILE, col_g : col_g + B_K_TILE],
+                        o_r_i8_pad[:, col_g : col_g + b_k_tile],
+                        o_proj.wo_b[n0 : n0 + proj_b_mm_n_tile, col_g : col_g + b_k_tile],
                         b_trans=True,
                         out_dtype=pl.INT32,
                     )
-                    for kb in pl.pipeline(1, O_LORA // B_K_TILE, stage=2):
-                        k0 = col_g + kb * B_K_TILE
+                    for kb in pl.pipeline(1, o_lora // b_k_tile, stage=2):
+                        k0 = col_g + kb * b_k_tile
                         acc_b = pl.matmul_acc(
                             acc_b,
-                            o_r_i8_pad[:, k0 : k0 + B_K_TILE],
-                            wo_b[n0 : n0 + PROJ_B_MM_N_TILE, k0 : k0 + B_K_TILE],
+                            o_r_i8_pad[:, k0 : k0 + b_k_tile],
+                            o_proj.wo_b[n0 : n0 + proj_b_mm_n_tile, k0 : k0 + b_k_tile],
                             b_trans=True,
                         )
-                    partials = pl.assemble(partials, acc_b, [0, g * D + n0])
+                    partials = pl.assemble(partials, acc_b, [0, g * d + n0])
             proj_b_tids[g] = pb_tid
 
-    # proj_b_act (PURE-VECTOR consolidated writer, auto region): sum the O_GROUPS INT32
+    # proj_b_act (PURE-VECTOR consolidated writer, auto region): sum the o_groups INT32
     # partials -- each dequantized by its group's per-row act scale -- then apply the
     # per-channel weight scale -> BF16. Explicit deps on the eight proj_b grids bridge
     # manual_scope -> the return's auto-dep (this auto-region write registers the edge).
     with pl.spmd(
-        PB_ACT_NREG * PB_ACT_TBLKS,
+        pb_act_nreg * pb_act_tblks,
         name_hint="proj_b_act",
-        deps=[proj_b_tids[i] for i in range(O_GROUPS)],
+        deps=[proj_b_tids[i] for i in range(o_groups)],
         allow_early_resolve=True,
     ) as _act_tid:
         act_idx = pl.tile.get_block_idx()
-        nreg = act_idx // PB_ACT_TBLKS
-        tblk = act_idx - nreg * PB_ACT_TBLKS
-        ob_n0 = nreg * PROJ_B_ACT_N_TILE
-        t0 = tblk * PROJ_B_ACT_TBLK
-        wb_scale = wo_b_scale[ob_n0 : ob_n0 + PROJ_B_ACT_N_TILE]
-        wb_scale_chunk = pl.reshape(wb_scale, [1, PROJ_B_ACT_N_TILE])
-        for b_tb in pl.range(t0, t0 + PROJ_B_ACT_TBLK, PROJ_B_ACT_T_TILE):
-            acc = pl.full([PROJ_B_ACT_T_TILE, PROJ_B_ACT_N_TILE], dtype=pl.FP32, value=0.0)
-            for act_g in pl.pipeline(O_GROUPS, stage=2):
-                p_col0 = act_g * D + ob_n0
-                p_g = partials[b_tb : b_tb + PROJ_B_ACT_T_TILE, p_col0 : p_col0 + PROJ_B_ACT_N_TILE]
-                g_scale_row = act_scale_dq[act_g : act_g + 1, b_tb : b_tb + PROJ_B_ACT_T_TILE]
-                g_scale = pl.reshape(g_scale_row, [PROJ_B_ACT_T_TILE, 1])
+        nreg = act_idx // pb_act_tblks
+        tblk = act_idx - nreg * pb_act_tblks
+        ob_n0 = nreg * proj_b_act_n_tile
+        t0 = tblk * proj_b_act_tblk
+        wb_scale = o_proj.wo_b_scale[ob_n0 : ob_n0 + proj_b_act_n_tile]
+        wb_scale_chunk = pl.reshape(wb_scale, [1, proj_b_act_n_tile])
+        for b_tb in pl.range(t0, t0 + proj_b_act_tblk, proj_b_act_t_tile):
+            acc = pl.full([proj_b_act_t_tile, proj_b_act_n_tile], dtype=pl.FP32, value=0.0)
+            for act_g in pl.pipeline(o_groups, stage=2):
+                p_col0 = act_g * d + ob_n0
+                p_g = partials[b_tb : b_tb + proj_b_act_t_tile, p_col0 : p_col0 + proj_b_act_n_tile]
+                g_scale_row = act_scale_dq[act_g : act_g + 1, b_tb : b_tb + proj_b_act_t_tile]
+                g_scale = pl.reshape(g_scale_row, [proj_b_act_t_tile, 1])
                 p_g_f32 = pl.cast(p_g, target_type=pl.FP32, mode="none")
                 p_g_scaled = pl.row_expand_mul(p_g_f32, g_scale)
                 acc = pl.add(acc, p_g_scaled)
             out_t = pl.col_expand_mul(acc, wb_scale_chunk)
             out_bf16 = pl.cast(out_t, target_type=pl.BF16, mode="rint")
-            attn_out[b_tb : b_tb + PROJ_B_ACT_T_TILE, ob_n0 : ob_n0 + PROJ_B_ACT_N_TILE] = out_bf16
+            attn_out[b_tb : b_tb + proj_b_act_t_tile, ob_n0 : ob_n0 + proj_b_act_n_tile] = out_bf16
 
-    return attn_out
+    return
 
 @pl.jit
 def sparse_attn_test(
@@ -564,19 +617,21 @@ def sparse_attn_test(
     wo_b_scale: pl.Tensor[[D], pl.FP32],
     attn_out: pl.Out[pl.Tensor[[T, D], pl.BF16]],
 ):
+    # Flatten the paged caches to rows: the sparse-attn block contracts over
+    # flat KV rows; pool capacity stays here with the cache owner.
+    ori_kv_flat = pl.reshape(ori_kv, [ORI_BLOCK_NUM * BLOCK_SIZE, HEAD_DIM])
+    cmp_kv_flat = pl.reshape(cmp_kv, [CMP_BLOCK_NUM * BLOCK_SIZE, HEAD_DIM])
     sparse_attn_hca(
         q,
-        ori_kv,
+        ori_kv_flat,
         window_swa_indices,
-        cmp_kv,
+        cmp_kv_flat,
         cmp_block_table,
         cmp_sparse_indices,
         attn_sink,
         freqs_cos,
         freqs_sin,
-        wo_a,
-        wo_b,
-        wo_b_scale,
+        OProj(wo_a, wo_b, wo_b_scale),
         attn_out,
     )
     return attn_out
