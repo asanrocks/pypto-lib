@@ -95,9 +95,7 @@ def sparse_attn_swa(
     window rides exactly one attention K tile (``sparse_blocks == 1``).
     """
     # geometry from the operands' static shapes
-    t = pl.tensor.static_dim(q, 0)
-    h = pl.tensor.static_dim(q, 1)
-    head_dim = pl.tensor.static_dim(q, 2)
+    t, h, head_dim = pl.tensor.static_shape(q)
     rope_dim = pl.tensor.static_dim(freqs_cos, 1)
     win = pl.tensor.static_dim(swa_indices, 1)
     d = pl.tensor.static_dim(o_proj.wo_b, 0)

@@ -79,8 +79,7 @@ def hc_head(x_hc, hc_head_fn, hc_head_scale, hc_head_base, y, eps=EPS, hc_eps=HC
     ``T`` and ``T <= t_max`` (the staging-buffer bound, a host knob). The
     tiling policy below is the block's own scheduling decision.
     """
-    hc_mult = pl.tensor.static_dim(x_hc, 1)
-    d = pl.tensor.static_dim(x_hc, 2)
+    _, hc_mult, d = pl.tensor.static_shape(x_hc)
     hc_dim = hc_mult * d
     hc_dim_inv = 1.0 / hc_dim
     # tiling

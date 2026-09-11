@@ -113,9 +113,7 @@ def attention_swa(
     knowledge). Staged contract: ``tokens == batch * seq``,
     ``tokens % 8 == 0``.
     """
-    tokens = pl.tensor.static_dim(x_hc, 0)
-    hc_mult = pl.tensor.static_dim(x_hc, 1)
-    d = pl.tensor.static_dim(x_hc, 2)
+    tokens, hc_mult, d = pl.tensor.static_shape(x_hc)
     h = pl.tensor.static_dim(attn_sink, 0)
     head_dim = pl.tensor.static_dim(qkv.wkv, 1)
     rope_dim = pl.tensor.static_dim(qkv.freqs_cos, 1)

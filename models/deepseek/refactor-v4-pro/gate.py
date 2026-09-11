@@ -70,8 +70,7 @@ def gate(
     ``d``, ``n_experts``, ``topk``, ``vocab``) is read from the operands'
     static shapes; the remaining parameters are algorithm scalars.
     """
-    t = pl.tensor.static_dim(x_mixed, 0)
-    d = pl.tensor.static_dim(x_mixed, 1)
+    t, d = pl.tensor.static_shape(x_mixed)
     n_experts = pl.tensor.static_dim(gate_w, 0)
     topk = pl.tensor.static_dim(indices, 1)
     vocab = pl.tensor.static_dim(tid2eid, 0)

@@ -170,8 +170,7 @@ def qkv_proj_rope(
     staging-buffer capacity (no operand carries it); the token extent is a
     staged runtime dim.
     """
-    d = pl.tensor.static_dim(w.wq_a, 0)
-    q_lora = pl.tensor.static_dim(w.wq_a, 1)
+    d, q_lora = pl.tensor.static_shape(w.wq_a)
     head_dim = pl.tensor.static_dim(w.wkv, 1)
     n_heads = pl.tensor.static_dim(out.q, 1)
     rope_dim = pl.tensor.static_dim(rope_cos, 1)

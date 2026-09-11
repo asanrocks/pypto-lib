@@ -72,7 +72,7 @@ def mtp_projection(
     binding).
     """
     hc_mult = pl.tensor.static_dim(prev_hidden_states, 1)
-    d = pl.tensor.static_dim(prev_hidden_states, 2)
+    d = pl.tensor.static_dim(prev_hidden_states, 2)  # dim 0 is runtime-dynamic (T_DYN)
     # derived geometry
     hc_dim = hc_mult * d
     d_inv = 1.0 / d

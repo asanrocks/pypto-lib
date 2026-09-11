@@ -145,9 +145,7 @@ def sparse_attn(
     are ``t = b * s``.
     """
     # geometry from the operands' static shapes
-    t = pl.tensor.static_dim(q, 0)
-    h = pl.tensor.static_dim(q, 1)
-    head_dim = pl.tensor.static_dim(q, 2)
+    t, h, head_dim = pl.tensor.static_shape(q)
     rope_dim = pl.tensor.static_dim(freqs_cos, 1)
     win = pl.tensor.static_dim(window_swa_indices, 1)
     d = pl.tensor.static_dim(o_proj.wo_b, 0)

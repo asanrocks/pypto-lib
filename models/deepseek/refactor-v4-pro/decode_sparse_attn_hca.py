@@ -131,9 +131,7 @@ def sparse_attn_hca(
     one attention K tile (``win == 128``).
     """
     # geometry from the operands' static shapes
-    t = pl.tensor.static_dim(q, 0)
-    h = pl.tensor.static_dim(q, 1)
-    head_dim = pl.tensor.static_dim(q, 2)
+    t, h, head_dim = pl.tensor.static_shape(q)
     rope_dim = pl.tensor.static_dim(freqs_cos, 1)
     win = pl.tensor.static_dim(window_swa_indices, 1)
     cmp_topk = pl.tensor.static_dim(cmp_sparse_indices, 1)

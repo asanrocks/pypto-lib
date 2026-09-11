@@ -61,8 +61,7 @@ def expert_shared(
     operands' static shapes. Staged contract: ``t <= 16`` (decode, one
     partial M-tile) or ``t % 16 == 0`` (prefill, fully valid M-tiles).
     """
-    t = pl.tensor.static_dim(x_local_i8, 0)
-    d = pl.tensor.static_dim(x_local_i8, 1)
+    t, d = pl.tensor.static_shape(x_local_i8)
     moe_inter = pl.tensor.static_dim(shared_w1, 0)
     # tiling policy (the block's own scheduling decision)
     sh_m_tile = 16
