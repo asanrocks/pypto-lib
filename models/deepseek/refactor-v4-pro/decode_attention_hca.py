@@ -14,6 +14,8 @@ Companion files: attention_swa.py (ratio=0)
                  attention_csa_draft.py (ratio=4)."""
 
 
+import dataclasses
+
 import pypto.language as pl
 
 from packs import (
@@ -23,6 +25,7 @@ from packs import (
     HcaSlots,
     KvPools,
     OProj,
+    Pack,
     QkvRope,
     SeqMeta,
 )
@@ -92,6 +95,32 @@ HCA_CMP_TOPK = HCA_SPARSE_CMP_TOPK
 # tiling
 HCA_TOPK_TOKEN_TILE = 8   # tokens per cache-window topk SPMD block
 HCA_WB_TOKEN_TILE = 8  # tokens per cache-writeback SPMD block
+
+
+# ---- the kind's per-layer operand contract (the kind view) ----
+#
+# One HCA kind-layer's operand groups, as the composition tier (decode_steps,
+# the FWD drivers) slices them off the stacked ABI or builds them from flat
+# operands. The block owns this geometry: these are the intermediate tensor
+# shapes the attention kind itself defines (see the module's constants above).
+
+
+@dataclasses.dataclass(frozen=True)
+class HcaMainCmp(Pack):
+    """One HCA kind-layer's compressor weights (concrete decode geometry)."""
+
+    wkv: pl.Tensor[[MAIN_OUT_DIM, D], pl.BF16]
+    wgate: pl.Tensor[[MAIN_OUT_DIM, D], pl.BF16]
+    ape: pl.Tensor[[COMPRESS_RATIO, MAIN_OUT_DIM], pl.FP32]
+    norm_w: pl.Tensor[[HEAD_DIM], pl.BF16]
+
+
+@dataclasses.dataclass(frozen=True)
+class HcaKindView(Pack):
+    """One HCA kind-layer's operand groups (block table joined at the call)."""
+
+    main_w: HcaMainCmp
+    main_state: pl.Tensor[[COMPRESS_STATE_BLOCK_NUM, COMPRESS_STATE_BLOCK_SIZE, COMPRESS_STATE_DIM], pl.FP32]
 
 
 @pl.expand

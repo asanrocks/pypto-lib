@@ -14,7 +14,9 @@ own scope — used both by the packed forward driver (``decode_fwd``, which
 feeds them per-layer views) and the single-layer kernel (``decode_layer``,
 which feeds them its flat per-layer operands wrapped in the same packs).
 ``StepCtx`` carries the cross-step operand groups (slot mappings, block
-tables, metadata scalars) built once per driver body.
+tables, metadata scalars) built once per driver body. The per-kind-layer
+operand groups (the kind views) are owned by the attention kind modules
+(``decode_attention_csa``/``_hca``); this module only wires them.
 
 The attention leaf arrives as a LEADING CALLABLE ARG — the flat
 jit-inline shim — because an expansion body cannot call another expansion
@@ -30,32 +32,7 @@ from typing import Any
 
 import pypto.language as pl
 
-from config import FLASH as M
-from decode_attention_csa import (
-    COMPRESS_RATIO as CSA_COMPRESS_RATIO,
-    HEAD_DIM as CSA_HEAD_DIM,
-    IDX_HEAD_DIM as CSA_IDX_HEAD_DIM,
-    IDX_N_HEADS as CSA_IDX_N_HEADS,
-    INNER_OUT_DIM as CSA_INNER_OUT_DIM,
-    INNER_STATE_BLOCK_NUM as CSA_INNER_STATE_BLOCK_NUM,
-    INNER_STATE_BLOCK_SIZE as CSA_INNER_STATE_BLOCK_SIZE,
-    INNER_STATE_DIM as CSA_INNER_STATE_DIM,
-    MAIN_OUT_DIM as CSA_MAIN_OUT_DIM,
-    MAIN_STATE_BLOCK_NUM as CSA_MAIN_STATE_BLOCK_NUM,
-    MAIN_STATE_BLOCK_SIZE as CSA_MAIN_STATE_BLOCK_SIZE,
-    MAIN_STATE_DIM as CSA_MAIN_STATE_DIM,
-)
-from decode_attention_hca import (
-    COMPRESS_RATIO as HCA_COMPRESS_RATIO,
-    COMPRESS_STATE_BLOCK_NUM as HCA_COMPRESS_STATE_BLOCK_NUM,
-    COMPRESS_STATE_BLOCK_SIZE as HCA_COMPRESS_STATE_BLOCK_SIZE,
-    COMPRESS_STATE_DIM as HCA_COMPRESS_STATE_DIM,
-    MAIN_OUT_DIM as HCA_MAIN_OUT_DIM,
-)
-from packs import CmpState, CsaSlots, HcaSlots, IdxKv, KvPools, MoeWindows, Pack, SeqMeta, SwaKv
-
-D = M.hidden_size
-Q_LORA = M.q_lora_rank
+from packs import CmpState, CsaSlots, HcaSlots, IdxKv, KvPools, MoeWindows, SeqMeta, SwaKv
 
 
 @dataclasses.dataclass(frozen=True)
@@ -153,55 +130,3 @@ def hca_step(attention, moe_fn, ctx, h, kv, o, c, cmp_kv, m, x_in, x_attn, x_hid
             layer_id, ctx.num_tokens, ctx.my_rank, epoch,
         )
 
-@dataclasses.dataclass(frozen=True)
-class CsaMainCmp(Pack):
-    """One CSA kind-layer's main compressor weights (concrete decode geometry)."""
-
-    wkv: pl.Tensor[[CSA_MAIN_OUT_DIM, D], pl.BF16]
-    wgate: pl.Tensor[[CSA_MAIN_OUT_DIM, D], pl.BF16]
-    ape: pl.Tensor[[CSA_COMPRESS_RATIO, CSA_MAIN_OUT_DIM], pl.FP32]
-    norm_w: pl.Tensor[[CSA_HEAD_DIM], pl.BF16]
-
-@dataclasses.dataclass(frozen=True)
-class CsaIdxW(Pack):
-    """One CSA kind-layer's indexer weights (concrete decode geometry)."""
-
-    wq_b: pl.Tensor[[Q_LORA, CSA_IDX_N_HEADS * CSA_IDX_HEAD_DIM], pl.INT8]
-    wq_b_scale: pl.Tensor[[CSA_IDX_N_HEADS * CSA_IDX_HEAD_DIM], pl.FP32]
-    weights_proj: pl.Tensor[[D, CSA_IDX_N_HEADS], pl.BF16]
-    hadamard_idx: pl.Tensor[[CSA_IDX_HEAD_DIM, CSA_IDX_HEAD_DIM], pl.BF16]
-
-@dataclasses.dataclass(frozen=True)
-class CsaInnerCmp(Pack):
-    """One CSA kind-layer's inner compressor weights (concrete decode geometry)."""
-
-    wkv: pl.Tensor[[CSA_INNER_OUT_DIM, D], pl.BF16]
-    wgate: pl.Tensor[[CSA_INNER_OUT_DIM, D], pl.BF16]
-    ape: pl.Tensor[[CSA_COMPRESS_RATIO, CSA_INNER_OUT_DIM], pl.FP32]
-    norm_w: pl.Tensor[[CSA_IDX_HEAD_DIM], pl.BF16]
-
-@dataclasses.dataclass(frozen=True)
-class CsaKindView(Pack):
-    """One CSA kind-layer's operand groups (block tables joined at the call)."""
-
-    main_w: CsaMainCmp
-    main_state: pl.Tensor[[CSA_MAIN_STATE_BLOCK_NUM, CSA_MAIN_STATE_BLOCK_SIZE, CSA_MAIN_STATE_DIM], pl.FP32]
-    idx_w: CsaIdxW
-    inner_w: CsaInnerCmp
-    inner_state: pl.Tensor[[CSA_INNER_STATE_BLOCK_NUM, CSA_INNER_STATE_BLOCK_SIZE, CSA_INNER_STATE_DIM], pl.FP32]
-
-@dataclasses.dataclass(frozen=True)
-class HcaMainCmp(Pack):
-    """One HCA kind-layer's compressor weights (concrete decode geometry)."""
-
-    wkv: pl.Tensor[[HCA_MAIN_OUT_DIM, D], pl.BF16]
-    wgate: pl.Tensor[[HCA_MAIN_OUT_DIM, D], pl.BF16]
-    ape: pl.Tensor[[HCA_COMPRESS_RATIO, HCA_MAIN_OUT_DIM], pl.FP32]
-    norm_w: pl.Tensor[[CSA_HEAD_DIM], pl.BF16]
-
-@dataclasses.dataclass(frozen=True)
-class HcaKindView(Pack):
-    """One HCA kind-layer's operand groups (block table joined at the call)."""
-
-    main_w: HcaMainCmp
-    main_state: pl.Tensor[[HCA_COMPRESS_STATE_BLOCK_NUM, HCA_COMPRESS_STATE_BLOCK_SIZE, HCA_COMPRESS_STATE_DIM], pl.FP32]

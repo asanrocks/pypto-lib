@@ -27,6 +27,8 @@ surface.
 """
 
 
+import dataclasses
+
 import pypto.language as pl
 
 from packs import (
@@ -38,6 +40,7 @@ from packs import (
     IdxWeights,
     KvPools,
     OProj,
+    Pack,
     QkvRope,
     SeqMeta,
 )
@@ -113,6 +116,56 @@ CMP_BLOCK_NUM = DECODE_CMP_BLOCK_NUM
 
 # tiling
 CSA_WB_TOKEN_TILE = 8
+
+
+# ---- the kind's per-layer operand contract (the kind view) ----
+#
+# One CSA kind-layer's operand groups, as the composition tier (decode_steps,
+# the FWD drivers) slices them off the stacked ABI or builds them from flat
+# operands. The block owns this geometry: these are the intermediate tensor
+# shapes the attention kind itself defines (see the module's constants above).
+
+
+@dataclasses.dataclass(frozen=True)
+class CsaMainCmp(Pack):
+    """One CSA kind-layer's main compressor weights (concrete decode geometry)."""
+
+    wkv: pl.Tensor[[MAIN_OUT_DIM, D], pl.BF16]
+    wgate: pl.Tensor[[MAIN_OUT_DIM, D], pl.BF16]
+    ape: pl.Tensor[[COMPRESS_RATIO, MAIN_OUT_DIM], pl.FP32]
+    norm_w: pl.Tensor[[HEAD_DIM], pl.BF16]
+
+
+@dataclasses.dataclass(frozen=True)
+class CsaIdxW(Pack):
+    """One CSA kind-layer's indexer weights (concrete decode geometry)."""
+
+    wq_b: pl.Tensor[[Q_LORA, IDX_N_HEADS * IDX_HEAD_DIM], pl.INT8]
+    wq_b_scale: pl.Tensor[[IDX_N_HEADS * IDX_HEAD_DIM], pl.FP32]
+    weights_proj: pl.Tensor[[D, IDX_N_HEADS], pl.BF16]
+    hadamard_idx: pl.Tensor[[IDX_HEAD_DIM, IDX_HEAD_DIM], pl.BF16]
+
+
+@dataclasses.dataclass(frozen=True)
+class CsaInnerCmp(Pack):
+    """One CSA kind-layer's inner compressor weights (concrete decode geometry)."""
+
+    wkv: pl.Tensor[[INNER_OUT_DIM, D], pl.BF16]
+    wgate: pl.Tensor[[INNER_OUT_DIM, D], pl.BF16]
+    ape: pl.Tensor[[COMPRESS_RATIO, INNER_OUT_DIM], pl.FP32]
+    norm_w: pl.Tensor[[IDX_HEAD_DIM], pl.BF16]
+
+
+@dataclasses.dataclass(frozen=True)
+class CsaKindView(Pack):
+    """One CSA kind-layer's operand groups (block tables joined at the call)."""
+
+    main_w: CsaMainCmp
+    main_state: pl.Tensor[[MAIN_STATE_BLOCK_NUM, MAIN_STATE_BLOCK_SIZE, MAIN_STATE_DIM], pl.FP32]
+    idx_w: CsaIdxW
+    inner_w: CsaInnerCmp
+    inner_state: pl.Tensor[[INNER_STATE_BLOCK_NUM, INNER_STATE_BLOCK_SIZE, INNER_STATE_DIM], pl.FP32]
+
 
 @pl.expand
 def attention_csa(

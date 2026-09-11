@@ -14,11 +14,12 @@ the layer owns the per-request loop and feeds this op one
 contiguous run of <=T tokens.
 """
 
+import dataclasses
 import functools
 
 import pypto.language as pl
 
-from packs import (CmpState, CmpWeights, HcMix, IdxKv, IdxWeights, OProj,
+from packs import (CmpState, CmpWeights, HcMix, IdxKv, IdxWeights, OProj, Pack,
                     PrefillCsaSlots, PrefillKvPools, QkvRope)
 from config import (
     FLASH as M,
@@ -119,6 +120,48 @@ MAX_CMP_WRITES = max(1, T // COMPRESS_RATIO)
 CSA_ORI_BLOCK_NUM = PREFILL_ORI_BLOCK_NUM
 CSA_CMP_BLOCK_NUM = CMP_BLOCK_NUM
 assert S == WIN, "packed CSA prefill currently assumes one static window page"
+
+
+# ---- the kind's per-layer operand contract (the kind view) ----
+#
+# One CSA kind-layer's operand groups, as the composition tier (prefill_steps,
+# the FWD drivers) slices them off the stacked ABI or builds them from flat
+# operands. The block owns this geometry: these are the intermediate tensor
+# shapes the attention kind itself defines (see the module's constants above).
+
+
+@dataclasses.dataclass(frozen=True)
+class CsaMainCmp(Pack):
+    """One CSA kind-layer's main compressor weights (concrete prefill geometry)."""
+
+    wkv: pl.Tensor[[MAIN_OUT_DIM, D], pl.BF16]
+    wgate: pl.Tensor[[MAIN_OUT_DIM, D], pl.BF16]
+    ape: pl.Tensor[[COMPRESS_RATIO, MAIN_OUT_DIM], pl.FP32]
+    norm_w: pl.Tensor[[HEAD_DIM], pl.BF16]
+
+
+@dataclasses.dataclass(frozen=True)
+class CsaInnerCmp(Pack):
+    """One CSA kind-layer's inner compressor weights (concrete prefill geometry)."""
+
+    wkv: pl.Tensor[[INNER_OUT_DIM, D], pl.BF16]
+    wgate: pl.Tensor[[INNER_OUT_DIM, D], pl.BF16]
+    ape: pl.Tensor[[COMPRESS_RATIO, INNER_OUT_DIM], pl.FP32]
+    norm_w: pl.Tensor[[IDX_HEAD_DIM], pl.BF16]
+
+
+@dataclasses.dataclass(frozen=True)
+class CsaKindView(Pack):
+    """One CSA kind-layer's operand groups (block tables joined at the call)."""
+
+    main_w: CsaMainCmp
+    main_state: pl.Tensor[[CSA_STATE_BLOCK_NUM, CSA_STATE_BLOCK_SIZE, MAIN_COMPRESS_STATE_DIM], pl.FP32]
+    hadamard: pl.Tensor[[IDX_HEAD_DIM, IDX_HEAD_DIM], pl.BF16]
+    idx_wq_b: pl.Tensor[[Q_LORA, IDX_N_HEADS * IDX_HEAD_DIM], pl.INT8]
+    idx_wq_b_scale: pl.Tensor[[IDX_N_HEADS * IDX_HEAD_DIM], pl.FP32]
+    weights_proj: pl.Tensor[[D, IDX_N_HEADS], pl.BF16]
+    inner_w: CsaInnerCmp
+    inner_state: pl.Tensor[[INNER_STATE_BLOCK_NUM, INNER_STATE_BLOCK_SIZE, INNER_COMPRESS_STATE_DIM], pl.FP32]
 
 
 @pl.expand

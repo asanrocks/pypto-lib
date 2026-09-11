@@ -15,11 +15,12 @@ consumes lowered metadata such as position_ids, dense slot mappings, and sparse
 indices.
 """
 
+import dataclasses
 import functools
 
 import pypto.language as pl
 
-from packs import CmpState, CmpWeights, HcMix, OProj, PrefillHcaSlots, PrefillKvPools, QkvRope
+from packs import CmpState, CmpWeights, HcMix, OProj, Pack, PrefillHcaSlots, PrefillKvPools, QkvRope
 from config import (
     BLOCK_SIZE,
     FLASH as M,
@@ -95,6 +96,32 @@ assert SPARSE_ORI_MAX_BLOCKS * BLOCK_SIZE >= S, "prefill HCA ori cache pool is t
 assert SPARSE_CMP_MAX_BLOCKS * BLOCK_SIZE >= PREFILL_MAX_COMPRESSED, "prefill HCA cmp table is too small"
 assert SPARSE_CMP_BLOCK_NUM >= SPARSE_CMP_MAX_BLOCKS, "prefill HCA cmp physical pool is too small"
 assert PREFILL_COMPRESSED_LEN == 1
+
+
+# ---- the kind's per-layer operand contract (the kind view) ----
+#
+# One HCA kind-layer's operand groups, as the composition tier (prefill_steps,
+# the FWD drivers) slices them off the stacked ABI or builds them from flat
+# operands. The block owns this geometry: these are the intermediate tensor
+# shapes the attention kind itself defines (see the module's constants above).
+
+
+@dataclasses.dataclass(frozen=True)
+class HcaMainCmp(Pack):
+    """One HCA kind-layer's compressor weights (concrete prefill geometry)."""
+
+    wkv: pl.Tensor[[MAIN_OUT_DIM, D], pl.BF16]
+    wgate: pl.Tensor[[MAIN_OUT_DIM, D], pl.BF16]
+    ape: pl.Tensor[[COMPRESS_RATIO, MAIN_OUT_DIM], pl.FP32]
+    norm_w: pl.Tensor[[HEAD_DIM], pl.BF16]
+
+
+@dataclasses.dataclass(frozen=True)
+class HcaKindView(Pack):
+    """One HCA kind-layer's operand groups (block table joined at the call)."""
+
+    main_w: HcaMainCmp
+    main_state: pl.Tensor[[HCA_STATE_BLOCK_NUM, HCA_STATE_BLOCK_SIZE, MAIN_COMPRESS_STATE_DIM], pl.FP32]
 
 
 @pl.expand

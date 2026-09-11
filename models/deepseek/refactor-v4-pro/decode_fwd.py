@@ -56,6 +56,8 @@ from decode_attention_hca import (
     COMPRESS_STATE_BLOCK_SIZE as HCA_COMPRESS_STATE_BLOCK_SIZE,
     COMPRESS_STATE_DIM as HCA_COMPRESS_STATE_DIM,
     COMPRESS_STATE_MAX_BLOCKS as HCA_COMPRESS_STATE_MAX_BLOCKS,
+    HcaKindView,
+    HcaMainCmp,  # noqa: F401 — re-exported for the generated hca_kind view body's env
     MAIN_OUT_DIM as HCA_MAIN_OUT_DIM,
     attention_hca_shim,
     build_tensor_specs as build_hca_tensor_specs,
@@ -64,6 +66,10 @@ from decode_attention_csa import (
     CMP_BLOCK_NUM as CSA_CMP_BLOCK_NUM,
     CMP_MAX_BLOCKS as CSA_CMP_MAX_BLOCKS,
     COMPRESS_RATIO as CSA_COMPRESS_RATIO,
+    CsaIdxW,  # noqa: F401 — re-exported for the generated csa_kind view body's env
+    CsaInnerCmp,  # noqa: F401 — re-exported for the generated csa_kind view body's env
+    CsaKindView,
+    CsaMainCmp,  # noqa: F401 — re-exported for the generated csa_kind view body's env
     IDX_CACHE_BLOCK_NUM as CSA_IDX_CACHE_BLOCK_NUM,
     IDX_CACHE_MAX_BLOCKS as CSA_IDX_CACHE_MAX_BLOCKS,
     IDX_HEAD_DIM as CSA_IDX_HEAD_DIM,
@@ -103,12 +109,6 @@ assert HCA_CMP_BLOCK_NUM == CSA_CMP_BLOCK_NUM, "unified host shares cmp_kv betwe
 assert HCA_CMP_MAX_BLOCKS == CSA_CMP_MAX_BLOCKS, "unified host shares cmp_block_table between HCA and CSA"
 
 from decode_steps import (
-    CsaIdxW,  # noqa: F401 — re-exported for the generated csa_kind view body's env
-    CsaInnerCmp,  # noqa: F401 — re-exported for the generated csa_kind view body's env
-    CsaKindView,
-    CsaMainCmp,  # noqa: F401 — re-exported for the generated csa_kind view body's env
-    HcaKindView,
-    HcaMainCmp,  # noqa: F401 — re-exported for the generated hca_kind view body's env
     StepCtx,
     csa_step,
     hca_step,

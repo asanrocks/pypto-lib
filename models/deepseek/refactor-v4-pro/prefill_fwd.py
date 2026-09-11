@@ -67,6 +67,8 @@ from prefill_attention_swa import (
     prefill_attention_swa_shim,
 )
 from prefill_attention_hca import (
+    HcaKindView,
+    HcaMainCmp,  # noqa: F401 — re-exported for the generated hca_kind view body's env
     COMPRESS_RATIO as HCA_COMPRESS_RATIO,
     HCA_STATE_BLOCK_NUM,
     HCA_STATE_BLOCK_SIZE,
@@ -76,6 +78,9 @@ from prefill_attention_hca import (
     prefill_attention_hca_shim,
 )
 from prefill_attention_csa import (
+    CsaInnerCmp,  # noqa: F401 — re-exported for the generated csa_kind view body's env
+    CsaKindView,
+    CsaMainCmp,  # noqa: F401 — re-exported for the generated csa_kind view body's env
     BLOCK_SIZE,
     COMPRESS_RATIO as CSA_COMPRESS_RATIO,
     CSA_CMP_BLOCK_NUM,
@@ -260,40 +265,6 @@ class CsaIdxPools(Pack):
 
 
 @dataclasses.dataclass(frozen=True)
-class CsaMainCmp(Pack):
-    """One CSA kind-layer's main compressor weights (concrete prefill geometry)."""
-
-    wkv: pl.Tensor[[CSA_MAIN_OUT_DIM, D], pl.BF16]
-    wgate: pl.Tensor[[CSA_MAIN_OUT_DIM, D], pl.BF16]
-    ape: pl.Tensor[[CSA_COMPRESS_RATIO, CSA_MAIN_OUT_DIM], pl.FP32]
-    norm_w: pl.Tensor[[HEAD_DIM], pl.BF16]
-
-
-@dataclasses.dataclass(frozen=True)
-class CsaInnerCmp(Pack):
-    """One CSA kind-layer's inner compressor weights (concrete prefill geometry)."""
-
-    wkv: pl.Tensor[[INNER_OUT_DIM, D], pl.BF16]
-    wgate: pl.Tensor[[INNER_OUT_DIM, D], pl.BF16]
-    ape: pl.Tensor[[CSA_COMPRESS_RATIO, INNER_OUT_DIM], pl.FP32]
-    norm_w: pl.Tensor[[IDX_HEAD_DIM], pl.BF16]
-
-
-@dataclasses.dataclass(frozen=True)
-class CsaKindView(Pack):
-    """One CSA kind-layer's operand groups (block tables joined at the call)."""
-
-    main_w: CsaMainCmp
-    main_state: pl.Tensor[[CSA_STATE_BLOCK_NUM, CSA_STATE_BLOCK_SIZE, CSA_COMPRESS_STATE_DIM], pl.FP32]
-    hadamard: pl.Tensor[[IDX_HEAD_DIM, IDX_HEAD_DIM], pl.BF16]
-    idx_wq_b: pl.Tensor[[Q_LORA, IDX_N_HEADS * IDX_HEAD_DIM], pl.INT8]
-    idx_wq_b_scale: pl.Tensor[[IDX_N_HEADS * IDX_HEAD_DIM], pl.FP32]
-    weights_proj: pl.Tensor[[D, IDX_N_HEADS], pl.BF16]
-    inner_w: CsaInnerCmp
-    inner_state: pl.Tensor[[INNER_STATE_BLOCK_NUM, INNER_STATE_BLOCK_SIZE, CSA_INNER_COMPRESS_STATE_DIM], pl.FP32]
-
-
-@dataclasses.dataclass(frozen=True)
 class HcaStacks(Pack):
     """The per-HCA-layer-stacked compressor weights (prefill_fwd's params)."""
 
@@ -304,22 +275,6 @@ class HcaStacks(Pack):
     hca_compress_state: pl.Tensor[[Any, HCA_STATE_BLOCK_SIZE, HCA_COMPRESS_STATE_DIM], pl.FP32]
 
 
-@dataclasses.dataclass(frozen=True)
-class HcaMainCmp(Pack):
-    """One HCA kind-layer's compressor weights (concrete prefill geometry)."""
-
-    wkv: pl.Tensor[[HCA_MAIN_OUT_DIM, D], pl.BF16]
-    wgate: pl.Tensor[[HCA_MAIN_OUT_DIM, D], pl.BF16]
-    ape: pl.Tensor[[HCA_COMPRESS_RATIO, HCA_MAIN_OUT_DIM], pl.FP32]
-    norm_w: pl.Tensor[[HEAD_DIM], pl.BF16]
-
-
-@dataclasses.dataclass(frozen=True)
-class HcaKindView(Pack):
-    """One HCA kind-layer's operand groups (block table joined at the call)."""
-
-    main_w: HcaMainCmp
-    main_state: pl.Tensor[[HCA_STATE_BLOCK_NUM, HCA_STATE_BLOCK_SIZE, HCA_COMPRESS_STATE_DIM], pl.FP32]
 
 
 csa_kind = layer_view(

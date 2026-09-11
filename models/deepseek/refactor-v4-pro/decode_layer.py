@@ -44,6 +44,7 @@ from decode_attention_swa import (
 )
 from decode_attention_hca import (
     attention_hca_shim,
+    HcaKindView,
     CMP_BLOCK_NUM as HCA_CMP_BLOCK_NUM,
     CMP_MAX_BLOCKS as HCA_CMP_MAX_BLOCKS,
     COMPRESS_RATIO as HCA_COMPRESS_RATIO,
@@ -57,6 +58,7 @@ from decode_attention_hca import (
 )
 from decode_attention_csa import (
     attention_csa_shim,
+    CsaKindView,
     CMP_BLOCK_NUM as CSA_CMP_BLOCK_NUM,
     CMP_MAX_BLOCKS as CSA_CMP_MAX_BLOCKS,
     COMPRESS_RATIO as CSA_COMPRESS_RATIO,
@@ -79,8 +81,6 @@ from decode_attention_csa import (
 )
 from config import DECODE_START_POS, FLASH as MODEL_CONFIG
 from decode_steps import (
-    CsaKindView,
-    HcaKindView,
     StepCtx,
     csa_step,
     hca_step,
