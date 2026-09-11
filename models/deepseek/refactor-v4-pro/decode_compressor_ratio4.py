@@ -246,7 +246,7 @@ def compressor_ratio4(
             kv_rms_rowsum = pl.reshape(pl.row_sum(kv_rms_sq), [1, rms_pad_tile])
             partial_sq = pl.add(partial_sq, kv_rms_rowsum)
 
-        variance = pl.reshape(pl.add(pl.mul(partial_sq, head_dim_inv), EPS), [rms_pad_tile, 1])
+        variance = pl.reshape(pl.add(pl.mul(partial_sq, head_dim_inv), eps), [rms_pad_tile, 1])
         inv_rms = pl.recip(pl.sqrt(variance))
         for k0 in pl.range(0, nope_dim, head_tile):
             kv_norm_chunk = pooled_kv[0 : rms_pad_tile, k0 : k0 + head_tile]
