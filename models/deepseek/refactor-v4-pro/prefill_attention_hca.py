@@ -187,11 +187,16 @@ def prefill_attention_hca(
                     write_row = pl.cast(write_row_raw, pl.INDEX)
                     kv_cache_flat[write_row : write_row + 1, :] = kv[write_t : write_t + 1, :]
 
-    prefill_compressor_ratio128(
-        x_normed, compress_state, compress_state_block_table,
-        cmp_wkv, cmp_wgate, cmp_ape, cmp_norm_w,
+    cmp_kv_flat, compress_state_flat = prefill_compressor_ratio128(
+        x_normed,
+        CmpState(compress_state, compress_state_block_table),
+        CmpWeights(cmp_wkv, cmp_wgate, cmp_ape, cmp_norm_w),
         freqs_cos, freqs_sin, cmp_kv,
         position_ids, num_tokens, cmp_slot_mapping, state_slot_mapping,
+    )
+    cmp_kv = pl.reshape(cmp_kv_flat, [PREFILL_CMP_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM])
+    compress_state = pl.reshape(
+        compress_state_flat, [HCA_STATE_BLOCK_NUM, HCA_STATE_BLOCK_SIZE, MAIN_COMPRESS_STATE_DIM]
     )
 
     swa_indices = pl.create_tensor([T, WIN], dtype=pl.INT32)
