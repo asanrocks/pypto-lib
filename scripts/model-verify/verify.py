@@ -16,10 +16,12 @@ Two sibling corpora, born identical:
 * the **baseline**   — trusted via on-device golden tests;
 * the **refactored** — accumulates source improvements, verified here.
 
-A refactor round: edit the refactored corpus, run this script.  The script
-traces the encoded entrance megakernels (one trace pulls every downstream
-callee — no per-module re-tracing), builds each side's ``ir.Program``, and
-compares them level by level, cheapest first:
+A refactor round: edit the refactored corpus, run this script.  The
+script traces the entrance megakernels — discovered from the corpus
+itself (the ``run_jit(fn=l3_*)`` bindings each module's main declares;
+no per-model table) — so one trace per entrance pulls every downstream
+callee, builds each side's ``ir.Program``, and compares them level by
+level, cheapest first:
 
 RAW    pre-pass structural IR equality per function
        (``ir.assert_structural_equal``, auto-mapping on).
@@ -47,11 +49,13 @@ Self-contained: stdlib + pypto (+ torch, which the corpus itself imports).
 No other repository scripts are imported — copy this file anywhere the
 corpora and a pypto install exist and it works.
 
-Usage (the pypto worktree's venv python):
+Usage (the pypto worktree's venv python; any same-shaped corpus pair —
+e.g. v4-flash — works via --baseline/--refactored):
 
     python verify.py                 # all entrances
     python verify.py moe             # the entrance(s) covering `moe`'s kernels
     python verify.py decode_fwd      # one entrance, by name
+    python verify.py --baseline <dir> --refactored <dir>   # another model
 
 Environment: PTOAS_ROOT may point at a ptoas install (default: the pinned
 /usr/local/ptoas/0.54 via a /tmp shim; ptoas 0.61 breaks this branch's
@@ -76,21 +80,18 @@ MODEL_ROOT = LIB_ROOT / "models" / "deepseek"
 BASELINE_DIR = MODEL_ROOT / "v4-pro-baseline"
 REFACTORED_DIR = MODEL_ROOT / "v4-pro-refactored"
 
-# The entrance ABI: module -> megakernel entry.  One eager trace of an
-# entrance pulls its whole downstream callee closure, so these five traces
-# cover every kernel in the corpus.
-ENTRANCE_FNS = {
-    "decode_fwd": "l3_decode_fwd",
-    "prefill_fwd": "l3_prefill_fwd",
-    "decode_mtp": "l3_mtp_decode_layer",
-    "prefill_mtp": "l3_mtp_prefill_fwd",
-    "lm_head": "l3_lm_head",
-}
-
+# Entrance megakernels are DISCOVERED from the corpus, not hardcoded: a
+# module's main() declares its entrances through the ``run_jit(fn=l3_*)``
+# bindings (the ``l3_`` prefix is the corpus's megakernel convention; leaf
+# tests pass non-l3 kernels and are not entrances).  One eager trace per
+# entrance pulls its whole downstream callee closure.
+#
 # moe.py parses sys.argv at import (EP world size); the EP-sensitive family
 # must re-import fresh before each entrance so config mutation compounds
 # exactly once per entrance, never across entrances.
 _EP_FAMILY = ("config", "moe", "gate", "expert_routed", "expert_shared")
+
+_SKIP_FILES = {"verify_parity.py", "config.py", "decode_metadata.py"}
 
 PTOAS_FLAGS = ("--enable-insert-sync", "--pto-level=level3", "--emit-pto-ir")
 
@@ -103,20 +104,42 @@ next steps:
 """
 
 
-def entrances_for(module: str) -> list[str]:
-    """The entrances whose trace covers `module`'s kernels."""
-    if module in ENTRANCE_FNS:
-        return [module]
+def discover_entrances(corpus_dir: pathlib.Path) -> dict[str, list[str]]:
+    """module -> its entrance megakernels, from the corpus's own declaration.
+
+    Scans each module's source for ``fn =`` bindings naming ``l3_*`` tokens
+    (comments stripped) — the same bindings its ``run_jit`` calls use.  A
+    module with no such binding has only leaf tests, no entrance.
+    """
+    import re
+
+    out: dict[str, list[str]] = {}
+    for p in sorted(corpus_dir.glob("*.py")):
+        if p.name in _SKIP_FILES:
+            continue
+        fns: set[str] = set()
+        for ln in p.read_text().splitlines():
+            ln = re.sub(r"#.*$", "", ln)
+            if re.search(r"\bfn\s*=", ln) and "golden_fn" not in ln:
+                fns |= set(re.findall(r"\bl3_\w+\b", ln))
+        if fns:
+            out[p.stem] = sorted(fns)
+    return out
+
+
+def entrances_for(module: str, disc: dict[str, list[str]]) -> list[tuple[str, str]]:
+    """The (module, fn) entrance pairs whose trace covers `module`'s kernels."""
+    if module in disc:
+        return [(module, f) for f in disc[module]]
     if "mtp" in module:
-        return ["decode_mtp", "prefill_mtp"]
-    if module.startswith("decode"):
-        return ["decode_fwd"]
-    if module.startswith("prefill"):
-        return ["prefill_fwd"]
-    if module == "lm_head":
-        return ["lm_head"]
-    # shared leaves (moe, gate, expert_*, hc_*, rmsnorm, qkv_proj_rope, ...)
-    return ["decode_fwd", "prefill_fwd"]
+        mods = [m for m in disc if "mtp" in m]
+    elif module.startswith("decode"):
+        mods = [m for m in disc if m.startswith("decode")]
+    elif module.startswith("prefill") or "lm_head" in module:
+        mods = [m for m in disc if m.startswith("prefill") or "lm_head" in m]
+    else:  # shared leaf (moe, gate, expert_*, hc_*, rmsnorm, ...) — fwd drivers
+        mods = [m for m in disc if m in ("decode_fwd", "prefill_fwd")]
+    return [(m, f) for m in mods for f in disc.get(m, [])]
 
 
 # ---------------------------------------------------------------------------
@@ -134,9 +157,9 @@ def _purge(corpus_dir: pathlib.Path) -> None:
     sys.path[:] = [p for p in sys.path if p != d]
 
 
-def build_side(corpus_dir: pathlib.Path, entrances: list[str]) -> tuple[dict[str, Any], dict[str, str]]:
-    """Trace every entrance from corpus_dir; returns ({entrance: Program},
-    {function name: owning module stem}) for diagnostics."""
+def build_side(corpus_dir: pathlib.Path, pairs: list[tuple[str, str]]) -> tuple[dict[str, Any], dict[str, str]]:
+    """Trace every entrance from corpus_dir.  ``pairs`` are (module, fn)
+    names.  Returns ({fn: Program}, {function name: owning module stem})."""
     import pypto.language.tracer.decorators.jit as J
     from pypto.pypto_core import ir
 
@@ -145,21 +168,21 @@ def build_side(corpus_dir: pathlib.Path, entrances: list[str]) -> tuple[dict[str
     sys.path.insert(0, str(corpus_dir))
     sys.path.insert(0, str(LIB_ROOT))
     progs: dict[str, Any] = {}
-    for m in entrances:
+    for m, fn_name in pairs:
         for name in _EP_FAMILY:
             sys.modules.pop(name, None)
         sys.argv = [str(corpus_dir / f"{m}.py")]  # moe reads argv at import
         mod = importlib.import_module(m)
-        entry = getattr(mod, ENTRANCE_FNS[m])
+        entry = getattr(mod, fn_name)
         if not isinstance(entry, ir.Function):
             raise SystemExit(
-                f"error: {corpus_dir.name}/{m}.py {ENTRANCE_FNS[m]} is not an eagerly traced "
+                f"error: {corpus_dir.name}/{m}.py {fn_name} is not an eagerly traced "
                 f"ir.Function (got {type(entry).__name__}) — lazy entrances are not wired up"
             )
         record = J._eager_trace_record(entry)
         if record is None:
-            raise SystemExit(f"error: {ENTRANCE_FNS[m]} has no jit eager-trace record")
-        progs[m] = ir.Program([entry, *record.assembly.functions], entry.name, ir.Span.unknown())
+            raise SystemExit(f"error: {fn_name} has no jit eager-trace record")
+        progs[fn_name] = ir.Program([entry, *record.assembly.functions], entry.name, ir.Span.unknown())
 
     owners: dict[str, str] = {}
     for f in progs.values():
@@ -371,22 +394,28 @@ def main() -> int:
     for m in args.modules:
         if not (args.baseline / f"{m}.py").exists():
             raise SystemExit(f"error: no module {m}.py in {args.baseline}")
-    entrances = sorted({e for m in args.modules for e in entrances_for(m)}) or sorted(ENTRANCE_FNS)
+    disc = discover_entrances(args.baseline)
+    if not disc:
+        raise SystemExit(f"error: no entrances discovered in {args.baseline}")
+    if args.modules:
+        pairs = sorted({p for m in args.modules for p in entrances_for(m, disc)})
+    else:
+        pairs = sorted((m, f) for m, fns in disc.items() for f in fns)
 
     print(f"[verify] baseline={args.baseline.name}  refactored={args.refactored.name}")
-    print(f"[verify] entrances: {', '.join(entrances)}")
+    print(f"[verify] entrances: {', '.join(f for _, f in pairs)}")
 
-    base_progs, owners = build_side(args.baseline, entrances)
-    ref_progs, owners2 = build_side(args.refactored, entrances)
+    base_progs, owners = build_side(args.baseline, pairs)
+    ref_progs, owners2 = build_side(args.refactored, pairs)
     owners.update(owners2)
 
     failed = False
     statuses: list[str] = []
     all_diff_fns: dict[str, str] = {}  # function -> owning module
-    for m in entrances:
-        status, report, diff_fns = ladder(base_progs[m], ref_progs[m], owners)
+    for fn_name in (f for _, f in pairs):
+        status, report, diff_fns = ladder(base_progs[fn_name], ref_progs[fn_name], owners)
         statuses.append(status)
-        print(f"\n{m}  =>  {status}")
+        print(f"\n{fn_name}  =>  {status}")
         for line in report:
             print(f"  {line}")
         if status == "FAIL":

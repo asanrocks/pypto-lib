@@ -24,9 +24,13 @@ contortions were artifacts of the retired verifier, not taste).
 
     <pypto-worktree>/.venv/bin/python verify.py [modules...] [--baseline DIR] [--refactored DIR]
 
-One eager trace per encoded entrance megakernel pulls the whole downstream
-callee closure. Comparison levels, cheapest first — `PASS@<level>` at the
-first match, every level equally green:
+One eager trace per entrance megakernel pulls the whole downstream
+callee closure. Entrances are **discovered from the corpus itself** — the
+``run_jit(fn=l3_*)`` bindings each module's main declares — so the method
+is model-agnostic: the same script verifies any same-shaped corpus pair
+(``--baseline``/``--refactored``), e.g. a future `v4-flash` redo.
+Comparison levels, cheapest first — `PASS@<level>` at the first match,
+every level equally green:
 
 | Level | Compares | Canonicalizer |
 |---|---|---|
@@ -70,5 +74,7 @@ invocation shape.
   ptoas version and memory-planner pairing. The PTOAS level reports them as
   *skipped* and refuses to claim PASS over them. Root cause chain: the
   traced-lane `fn.compile` port (pypto-2), then the kernels themselves.
-- **Coverage**: the five encoded entrances cover every kernel (verified by
-  fixpoint at birth); a module argument maps to its covering entrances.
+- **Coverage**: the discovered entrance set (the corpus's own
+  ``run_jit(fn=l3_*)`` declarations) covers every kernel — each entrance
+  pulls its whole downstream closure; a module argument maps to its
+  covering entrances.
