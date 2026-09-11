@@ -371,11 +371,13 @@ def lm_head_tp(
     # scalars trailing — runtime TaskArgs requires all tensor args before any
     # scalar args (#1603-adjacent constraint).
     my_rank: pl.Scalar[pl.INT32],
-    tp_size: int = TP_SIZE,
     t_max: int = T,
-    vocab_per_tp: int = VOCAB_PER_TP,
-    d: int = D,
 ) -> pl.Tensor[[T_DYN, VOCAB], pl.FP32]:
+    # geometry from the operands (static extents): tp_size from the done
+    # flags, vocab_per_tp/d from the weight shard; t_max stays a knob — the
+    # token axis is dynamic, so no operand carries the live-token bound
+    tp_size = pl.tensor.static_dim(hidden_done, 0)
+    vocab_per_tp, d = pl.tensor.static_shape(lm_head_weight)
     t_dim = pl.tensor.dim(hidden_states, 0)
     publish_hidden_step(hidden_states, hidden_window, hidden_done, my_rank)
 
@@ -414,7 +416,7 @@ def l3_lm_head(
             pld.window(logits_window_buf, [T, VOCAB], dtype=pl.FP32),
             pld.window(logits_done_buf, [TP_SIZE, 1], dtype=pl.INT32),
             r,
-            TP_SIZE, T, VOCAB_PER_TP, D,
+            T,
             device=r,
         )
     )

@@ -155,13 +155,13 @@ def mtp_prefill_fwd(
     combine_arrived: pld.DistributedTensor[[N_RANKS, 1], pl.INT32],
     my_rank: pl.Scalar[pl.INT32],
     num_tokens: pl.Scalar[pl.INT32],
-    t: int = T,
-    hc_mult: int = HC_MULT,
-    d: int = D,
     layer_id: int = MTP_LAYER_ID,
     moe_epoch: int = MTP_MOE_EPOCH,
 ) -> pl.Tensor[[T, D], pl.BF16]:
     nt: pl.Scalar[pl.INT32] = num_tokens
+    # geometry from the hc-stack operand (static extents): tokens, hc width,
+    # hidden — no duplicated knobs; layer_id/moe_epoch stay baked scalars
+    t, hc_mult, d = pl.tensor.static_shape(prev_hidden_states)
     projected = pl.create_tensor([t, hc_mult, d], dtype=pl.FP32)
     x_attn = pl.create_tensor([t, hc_mult, d], dtype=pl.FP32)
 
@@ -307,7 +307,7 @@ def l3_mtp_prefill_fwd(
             *ring.views(),
             r,
             num_tokens,
-            T, HC_MULT, D, MTP_LAYER_ID, MTP_MOE_EPOCH,
+            MTP_LAYER_ID, MTP_MOE_EPOCH,
             device=r,
         )
     )

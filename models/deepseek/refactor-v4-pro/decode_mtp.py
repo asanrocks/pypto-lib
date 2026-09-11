@@ -156,12 +156,12 @@ def mtp_decode_layer(
     combine_arrived: pld.DistributedTensor[[N_RANKS, 1], pl.INT32],
     my_rank: pl.Scalar[pl.INT32],
     num_tokens: pl.Scalar[pl.INT32],
-    t: int = T,
-    hc_mult: int = HC_MULT,
-    d: int = D,
     layer_id: int = MTP_LAYER_ID,
     moe_epoch: int = MTP_MOE_EPOCH,
 ) -> pl.Tensor[[T, HC_MULT, D], pl.BF16]:
+    # geometry from the hc-stack operand (static extents): tokens, hc width,
+    # hidden — no duplicated knobs; layer_id/moe_epoch stay baked scalars
+    t, hc_mult, d = pl.tensor.static_shape(prev_pre_hc_hidden)
     projected_hidden = pl.create_tensor([t, hc_mult, d], dtype=pl.FP32)
     mtp_projection(
         hidden_states,
@@ -312,7 +312,7 @@ def l3_mtp_decode_layer(
             next_pre_hc_hidden[r],
             *ring.views(),
             r, num_tokens,
-            T, HC_MULT, D, MTP_LAYER_ID, MTP_MOE_EPOCH,
+            MTP_LAYER_ID, MTP_MOE_EPOCH,
             device=r,
         )
     )

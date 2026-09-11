@@ -233,14 +233,14 @@ def decode_layer(
     combine_arrived: pld.DistributedTensor[[N_RANKS, 1], pl.INT32],
     layer_id: pl.Scalar[pl.INT32],
     my_rank: pl.Scalar[pl.INT32],
-    t: int = T,
-    hc_mult: int = HC_MULT,
-    d: int = D,
 ) -> pl.Tensor[[T, HC_MULT, D], pl.FP32]:
     # The layer composition is the shared step vocabulary (decode_steps):
     # per-kind attention (via the flat shim hops) then MoE, each in its own
     # scope. The operand groups below are the same packs the packed forward
     # driver slices from its stacked weights — one composition, two hosts.
+    # Geometry (tokens / hc width / hidden) is read from the hc stack operand
+    # (static extents in the decode world) — no duplicated knobs.
+    t, hc_mult, d = pl.tensor.static_shape(x_hc)
     hc = HcMix(hc_attn_fn, hc_attn_scale, hc_attn_base)
     qkv_proj = QkvProj(attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv)
     o = OProj(wo_a, wo_b, wo_b_scale)
@@ -454,7 +454,6 @@ def l3_decode_layer(
             *ring.views(),
             layer_id,
             r,
-            T, HC_MULT, D,
             device=r,
         )
     )
