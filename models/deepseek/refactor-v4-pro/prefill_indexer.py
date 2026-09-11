@@ -145,6 +145,27 @@ def prefill_indexer(
     topk_cap=PREFILL_TOPK_CAP,
     weights_scale=WEIGHTS_SCALE,
     max_seq_len=MAX_SEQ_LEN,
+    cache_tile=CACHE_TILE,
+    topk_tile=TOPK_TILE,
+    q_tile=Q_TILE,
+    q_out_tile=Q_OUT_TILE,
+    qr_proj_row_tile=QR_PROJ_ROW_TILE,
+    head_dim_tile=HEAD_DIM_TILE,
+    d_tile=D_TILE,
+    weights_row_tile=WEIGHTS_ROW_TILE,
+    qh_quant_block=QH_QUANT_BLOCK,
+    qh_quant_row_tile=QH_QUANT_ROW_TILE,
+    rope_row_block=ROPE_ROW_BLOCK,
+    rope_row_tile=ROPE_ROW_TILE,
+    mrg_topk_run=MRG_TOPK_RUN,
+    score_init_tile=SCORE_INIT_TILE,
+    fp32_neg_inf=FP32_NEG_INF,
+    int8_scale_max=INT8_SCALE_MAX,
+    int8_amax_eps=INT8_AMAX_EPS,
+    idx_cache_block_num=PREFILL_IDX_BLOCK_NUM,
+    block_size=BLOCK_SIZE,
+    inner_state_block_num=INNER_STATE_BLOCK_NUM,
+    inner_state_block_size=INNER_STATE_BLOCK_SIZE,
 ):
     """The prefill lightning indexer, as an expansion entrance (the
     jit-shim hop over its nested compressor callee).
@@ -170,95 +191,95 @@ def prefill_indexer(
 
     # === Q projection: int8 qr x int8 wq_b -> dequant (mirrors decode_indexer qr_proj) ===
     qr_proj = pl.create_tensor([tokens, idx_n_heads * idx_head_dim], dtype=pl.FP32)
-    for idx in pl.spmd(idx_n_heads * idx_head_dim // Q_OUT_TILE, name_hint="prefill_idx_qr_proj"):
-        o0 = idx * Q_OUT_TILE
-        qr_acc = pl.create_tensor([tokens, Q_OUT_TILE], dtype=pl.INT32)
-        for kb in pl.pipeline(0, q_lora // Q_TILE, stage=2):
-            q0 = kb * Q_TILE
-            qr_tile = qr[:, q0 : q0 + Q_TILE]
-            wq_tile = wq_b[q0 : q0 + Q_TILE, o0 : o0 + Q_OUT_TILE]
+    for idx in pl.spmd(idx_n_heads * idx_head_dim // q_out_tile, name_hint="prefill_idx_qr_proj"):
+        o0 = idx * q_out_tile
+        qr_acc = pl.create_tensor([tokens, q_out_tile], dtype=pl.INT32)
+        for kb in pl.pipeline(0, q_lora // q_tile, stage=2):
+            q0 = kb * q_tile
+            qr_tile = qr[:, q0 : q0 + q_tile]
+            wq_tile = wq_b[q0 : q0 + q_tile, o0 : o0 + q_out_tile]
             if q0 == 0:
                 qr_acc = pl.matmul(qr_tile, wq_tile, out_dtype=pl.INT32)
             else:
                 qr_acc = pl.matmul_acc(qr_acc, qr_tile, wq_tile)
-        wq_scale = pl.reshape(wq_b_scale[o0 : o0 + Q_OUT_TILE], [1, Q_OUT_TILE])
-        for r0 in pl.range(0, tokens, QR_PROJ_ROW_TILE):
-            acc_fp32 = pl.cast(qr_acc[r0 : r0 + QR_PROJ_ROW_TILE, :], target_type=pl.FP32, mode="none")
-            scale_dq = qr_scale[r0 : r0 + QR_PROJ_ROW_TILE, :]
+        wq_scale = pl.reshape(wq_b_scale[o0 : o0 + q_out_tile], [1, q_out_tile])
+        for r0 in pl.range(0, tokens, qr_proj_row_tile):
+            acc_fp32 = pl.cast(qr_acc[r0 : r0 + qr_proj_row_tile, :], target_type=pl.FP32, mode="none")
+            scale_dq = qr_scale[r0 : r0 + qr_proj_row_tile, :]
             qr_dequant = pl.col_expand_mul(pl.row_expand_mul(acc_fp32, scale_dq), wq_scale)
-            qr_proj[r0 : r0 + QR_PROJ_ROW_TILE, o0 : o0 + Q_OUT_TILE] = qr_dequant
+            qr_proj[r0 : r0 + qr_proj_row_tile, o0 : o0 + q_out_tile] = qr_dequant
 
     # === Q RoPE (A3 interleaved swap-gather), one task per token (its idx_n_heads rows + cos/sin) ===
     qr_proj_flat = pl.reshape(qr_proj, [tokens * idx_n_heads, idx_head_dim])
     qr_rope_out = pl.create_tensor([tokens * idx_n_heads, rope_dim], dtype=pl.BF16)
-    for idx in pl.spmd(tokens * idx_n_heads // ROPE_ROW_BLOCK, name_hint="prefill_idx_qr_rope"):
-        o0 = idx * ROPE_ROW_BLOCK
-        token_idx = idx  # ROPE_ROW_BLOCK == idx_n_heads, so one task == one token
+    for idx in pl.spmd(tokens * idx_n_heads // rope_row_block, name_hint="prefill_idx_qr_rope"):
+        o0 = idx * rope_row_block
+        token_idx = idx  # rope_row_block == idx_n_heads, so one task == one token
         cos_b = cos[token_idx : token_idx + 1, 0 : rope_dim // 2]
         sin_b = sin[token_idx : token_idx + 1, 0 : rope_dim // 2]
-        rope_ones = pl.full([ROPE_ROW_TILE, rope_dim], dtype=pl.FP32, value=1.0)
+        rope_ones = pl.full([rope_row_tile, rope_dim], dtype=pl.FP32, value=1.0)
         rope_col = pl.col_expand_mul(rope_ones, pl.cast(pl.arange(0, [1, rope_dim], dtype=pl.INT32), target_type=pl.FP32))
         rope_dup_f = pl.cast(pl.cast(pl.mul(rope_col, 0.5), target_type=pl.INT32, mode="trunc"), target_type=pl.FP32)
         rope_dup_idx = pl.cast(rope_dup_f, target_type=pl.INT32)                                       # j>>1
         rope_lane = pl.sub(rope_col, pl.mul(rope_dup_f, 2.0))                                          # j%2
         rope_swap_idx = pl.cast(pl.sub(pl.add(rope_col, 1.0), pl.mul(rope_lane, 2.0)), target_type=pl.INT32)  # j^1
         rope_sign = pl.sub(pl.mul(rope_lane, 2.0), 1.0)                                                # [-1,+1,...]
-        cos_b32 = pl.col_expand_mul(pl.full([ROPE_ROW_TILE, rope_dim // 2], dtype=pl.FP32, value=1.0), cos_b)
-        sin_b32 = pl.col_expand_mul(pl.full([ROPE_ROW_TILE, rope_dim // 2], dtype=pl.FP32, value=1.0), sin_b)
+        cos_b32 = pl.col_expand_mul(pl.full([rope_row_tile, rope_dim // 2], dtype=pl.FP32, value=1.0), cos_b)
+        sin_b32 = pl.col_expand_mul(pl.full([rope_row_tile, rope_dim // 2], dtype=pl.FP32, value=1.0), sin_b)
         cos_il = pl.gather(cos_b32, dim=-1, index=rope_dup_idx)
         sin_il = pl.gather(sin_b32, dim=-1, index=rope_dup_idx)
-        for ro in pl.range(0, ROPE_ROW_BLOCK, ROPE_ROW_TILE):
+        for ro in pl.range(0, rope_row_block, rope_row_tile):
             r0 = o0 + ro
-            qr_rope_slice = qr_proj_flat[r0 : r0 + ROPE_ROW_TILE, idx_nope_dim : idx_head_dim]
+            qr_rope_slice = qr_proj_flat[r0 : r0 + rope_row_tile, idx_nope_dim : idx_head_dim]
             qr_swapped = pl.gather(qr_rope_slice, dim=-1, index=rope_swap_idx)
             rope_rot = pl.add(pl.mul(qr_rope_slice, cos_il), pl.mul(pl.mul(qr_swapped, rope_sign), sin_il))
-            qr_rope_out[r0 : r0 + ROPE_ROW_TILE, :] = pl.cast(rope_rot, target_type=pl.BF16, mode="rint")
+            qr_rope_out[r0 : r0 + rope_row_tile, :] = pl.cast(rope_rot, target_type=pl.BF16, mode="rint")
 
     # === Q Hadamard rotation + per-row INT8 quant (mirrors decode_indexer qr_hadamard_quant) ===
     qr_hadamard_i8 = pl.create_tensor([tokens * idx_n_heads, idx_head_dim], dtype=pl.INT8)
     qr_hadamard_scale_dq = pl.create_tensor([tokens * idx_n_heads, 1], dtype=pl.FP32)
-    for idx in pl.spmd(tokens * idx_n_heads // QH_QUANT_BLOCK, name_hint="prefill_idx_qr_hadamard_quant"):
-        o0 = idx * QH_QUANT_BLOCK
-        for ro in pl.range(0, QH_QUANT_BLOCK, QH_QUANT_ROW_TILE):
+    for idx in pl.spmd(tokens * idx_n_heads // qh_quant_block, name_hint="prefill_idx_qr_hadamard_quant"):
+        o0 = idx * qh_quant_block
+        for ro in pl.range(0, qh_quant_block, qh_quant_row_tile):
             qh_nope = pl.cast(
-                qr_proj_flat[o0 + ro : o0 + ro + QH_QUANT_ROW_TILE, 0 : idx_nope_dim],
+                qr_proj_flat[o0 + ro : o0 + ro + qh_quant_row_tile, 0 : idx_nope_dim],
                 target_type=pl.BF16, mode="rint",
             )
-            qh_rope = qr_rope_out[o0 + ro : o0 + ro + QH_QUANT_ROW_TILE, :]
+            qh_rope = qr_rope_out[o0 + ro : o0 + ro + qh_quant_row_tile, :]
             qh_acc = pl.matmul(qh_nope, hadamard[0 : idx_nope_dim, :], out_dtype=pl.FP32)
             qh_acc = pl.matmul_acc(qh_acc, qh_rope, hadamard[idx_nope_dim : idx_head_dim, :])
-            qh_amax = pl.full([1, QH_QUANT_ROW_TILE], dtype=pl.FP32, value=INT8_AMAX_EPS)
-            for h0 in pl.range(0, idx_head_dim, HEAD_DIM_TILE):
-                qh_a_f32 = qh_acc[0 : QH_QUANT_ROW_TILE, h0 : h0 + HEAD_DIM_TILE]
+            qh_amax = pl.full([1, qh_quant_row_tile], dtype=pl.FP32, value=int8_amax_eps)
+            for h0 in pl.range(0, idx_head_dim, head_dim_tile):
+                qh_a_f32 = qh_acc[0 : qh_quant_row_tile, h0 : h0 + head_dim_tile]
                 qh_a_abs = pl.maximum(qh_a_f32, pl.neg(qh_a_f32))
-                qh_a_max = pl.reshape(pl.row_max(qh_a_abs), [1, QH_QUANT_ROW_TILE])
+                qh_a_max = pl.reshape(pl.row_max(qh_a_abs), [1, qh_quant_row_tile])
                 qh_amax = pl.maximum(qh_amax, qh_a_max)
-            qh_scale_quant_row = pl.div(pl.full([1, QH_QUANT_ROW_TILE], dtype=pl.FP32, value=INT8_SCALE_MAX), qh_amax)
-            qh_scale_dq = pl.reshape(pl.recip(qh_scale_quant_row), [QH_QUANT_ROW_TILE, 1])
-            qr_hadamard_scale_dq[o0 + ro : o0 + ro + QH_QUANT_ROW_TILE, :] = qh_scale_dq
-            qh_scale_quant = pl.reshape(qh_scale_quant_row, [QH_QUANT_ROW_TILE, 1])
-            for h1 in pl.range(0, idx_head_dim, HEAD_DIM_TILE):
-                qh_q_f32 = qh_acc[0 : QH_QUANT_ROW_TILE, h1 : h1 + HEAD_DIM_TILE]
+            qh_scale_quant_row = pl.div(pl.full([1, qh_quant_row_tile], dtype=pl.FP32, value=int8_scale_max), qh_amax)
+            qh_scale_dq = pl.reshape(pl.recip(qh_scale_quant_row), [qh_quant_row_tile, 1])
+            qr_hadamard_scale_dq[o0 + ro : o0 + ro + qh_quant_row_tile, :] = qh_scale_dq
+            qh_scale_quant = pl.reshape(qh_scale_quant_row, [qh_quant_row_tile, 1])
+            for h1 in pl.range(0, idx_head_dim, head_dim_tile):
+                qh_q_f32 = qh_acc[0 : qh_quant_row_tile, h1 : h1 + head_dim_tile]
                 qh_q_scaled = pl.row_expand_mul(qh_q_f32, qh_scale_quant)
                 qh_q_i32 = pl.cast(qh_q_scaled, target_type=pl.INT32, mode="rint")
                 qh_q_half = pl.cast(qh_q_i32, target_type=pl.FP16, mode="round")
                 qh_i8 = pl.cast(qh_q_half, target_type=pl.INT8, mode="trunc")
-                qr_hadamard_i8[o0 + ro : o0 + ro + QH_QUANT_ROW_TILE, h1 : h1 + HEAD_DIM_TILE] = qh_i8
+                qr_hadamard_i8[o0 + ro : o0 + ro + qh_quant_row_tile, h1 : h1 + head_dim_tile] = qh_i8
 
     # === weights projection: (x @ weights_proj) * weights_scale ===
     weights = pl.create_tensor([tokens, idx_n_heads], dtype=pl.FP32)
-    for idx in pl.spmd(tokens // WEIGHTS_ROW_TILE, name_hint="prefill_idx_weights_proj"):
-        wrow0 = idx * WEIGHTS_ROW_TILE
-        weights_acc = pl.create_tensor([WEIGHTS_ROW_TILE, idx_n_heads], dtype=pl.FP32)
-        for db in pl.pipeline(0, d // D_TILE, stage=2):
-            d0 = db * D_TILE
-            x_tile = x[wrow0 : wrow0 + WEIGHTS_ROW_TILE, d0 : d0 + D_TILE]
-            wp_tile = weights_proj[d0 : d0 + D_TILE, :]
+    for idx in pl.spmd(tokens // weights_row_tile, name_hint="prefill_idx_weights_proj"):
+        wrow0 = idx * weights_row_tile
+        weights_acc = pl.create_tensor([weights_row_tile, idx_n_heads], dtype=pl.FP32)
+        for db in pl.pipeline(0, d // d_tile, stage=2):
+            d0 = db * d_tile
+            x_tile = x[wrow0 : wrow0 + weights_row_tile, d0 : d0 + d_tile]
+            wp_tile = weights_proj[d0 : d0 + d_tile, :]
             if d0 == 0:
                 weights_acc = pl.matmul(x_tile, wp_tile, out_dtype=pl.FP32)
             else:
                 weights_acc = pl.matmul_acc(weights_acc, x_tile, wp_tile)
-        weights[wrow0 : wrow0 + WEIGHTS_ROW_TILE, :] = pl.mul(weights_acc, weights_scale)
+        weights[wrow0 : wrow0 + weights_row_tile, :] = pl.mul(weights_acc, weights_scale)
 
     # === inner compressor: build the paged compressed index KV cache ===
     idx_kv_cache_flat, idx_kv_scale_flat, compress_state_flat = compressor_fn(
@@ -270,36 +291,37 @@ def prefill_indexer(
         position_ids, num_tokens,
         idx_slot_mapping, inner_state_slot_mapping,
     )
-    idx_kv_cache = pl.reshape(idx_kv_cache_flat, [PREFILL_IDX_BLOCK_NUM, BLOCK_SIZE, 1, idx_head_dim])
-    idx_kv_scale = pl.reshape(idx_kv_scale_flat, [PREFILL_IDX_BLOCK_NUM, BLOCK_SIZE, 1, 1])
+    idx_kv_cache = pl.reshape(idx_kv_cache_flat, [idx_cache_block_num, block_size, 1, idx_head_dim])
+    idx_kv_scale = pl.reshape(idx_kv_scale_flat, [idx_cache_block_num, block_size, 1, 1])
     inner_compress_state = pl.reshape(
-        compress_state_flat, [INNER_STATE_BLOCK_NUM, INNER_STATE_BLOCK_SIZE, INNER_COMPRESS_STATE_DIM]
+        compress_state_flat,
+        [inner_state_block_num, inner_state_block_size, 2 * (1 + int(compress_ratio == 4)) * idx_head_dim],
     )
 
     # === score: decode-style W8A8C16 scoring over the packed paged cache. The compressor already
     # stored each compressed row as INT8 + a per-position dequant scale (C8), so the score reads the
     # paged INT8 block and its scale directly, multiplies by the INT8 Hadamard Q tile with INT32
     # accumulation, then dequantizes and reduces in FP32. Runtime guards skip blocks beyond context.
-    kv_cache_i8_flat = pl.reshape(idx_kv_cache, [PREFILL_IDX_BLOCK_NUM * BLOCK_SIZE, idx_head_dim])
-    kv_scale_flat = pl.reshape(idx_kv_scale, [PREFILL_IDX_BLOCK_NUM * BLOCK_SIZE, 1])
+    kv_cache_i8_flat = pl.reshape(idx_kv_cache, [idx_cache_block_num * block_size, idx_head_dim])
+    kv_scale_flat = pl.reshape(idx_kv_scale, [idx_cache_block_num * block_size, 1])
     score_wide = pl.create_tensor([tokens, sort_len], dtype=pl.FP32)                                  # wide sort scratch
 
-    for si in pl.parallel(0, tokens, SCORE_INIT_TILE):
+    for si in pl.parallel(0, tokens, score_init_tile):
         with pl.at(level=pl.Level.CORE_GROUP, name_hint="prefill_idx_score_init"):
-            score_wide[si : si + SCORE_INIT_TILE, :] = pl.full([SCORE_INIT_TILE, sort_len], dtype=pl.FP32, value=FP32_NEG_INF)
+            score_wide[si : si + score_init_tile, :] = pl.full([score_init_tile, sort_len], dtype=pl.FP32, value=fp32_neg_inf)
 
     with pl.at(level=pl.Level.CORE_GROUP, name_hint="prefill_idx_score"):
         last_pos = pl.read(position_ids, [num_tokens - 1])
         max_visible = pl.min((last_pos + 1) // compress_ratio, score_cap)
         for cb in pl.range(score_blocks):
-            cache0 = cb * CACHE_TILE
+            cache0 = cb * cache_tile
             if max_visible > cache0:
-                idx_blk_id = pl.cast(pl.read(idx_block_table, [cache0 // BLOCK_SIZE]), pl.INDEX)
-                kv_row0 = idx_blk_id * BLOCK_SIZE + (cache0 % BLOCK_SIZE)
+                idx_blk_id = pl.cast(pl.read(idx_block_table, [cache0 // block_size]), pl.INDEX)
+                kv_row0 = idx_blk_id * block_size + (cache0 % block_size)
                 # C8: the compressor stored this block as INT8 + a per-position dequant scale; read
                 # both from the paged cache directly (no score-time re-quant).
-                kv_q_i8_full = kv_cache_i8_flat[kv_row0 : kv_row0 + CACHE_TILE, 0 : idx_head_dim]
-                kv_cache_scale_dq = kv_scale_flat[kv_row0 : kv_row0 + CACHE_TILE, :]
+                kv_q_i8_full = kv_cache_i8_flat[kv_row0 : kv_row0 + cache_tile, 0 : idx_head_dim]
+                kv_cache_scale_dq = kv_scale_flat[kv_row0 : kv_row0 + cache_tile, :]
                 for t in pl.range(tokens):
                     if t < num_tokens:
                         q_s0 = t * idx_n_heads
@@ -309,18 +331,18 @@ def prefill_indexer(
                         score_tile_s = pl.cast(score_acc_s, target_type=pl.FP32, mode="none")
                         score_tile_s = pl.col_expand_mul(pl.row_expand_mul(score_tile_s, kv_cache_scale_dq), qh_scale_s)
                         relu_score_s = pl.maximum(score_tile_s, pl.mul(score_tile_s, 0.0))
-                        weighted_score_s = pl.reshape(pl.row_sum(pl.col_expand_mul(relu_score_s, weights[t : t + 1, :])), [1, CACHE_TILE])
+                        weighted_score_s = pl.reshape(pl.row_sum(pl.col_expand_mul(relu_score_s, weights[t : t + 1, :])), [1, cache_tile])
                         pos = pl.read(position_ids, [t])
                         visible_t = pl.min((pos + 1) // compress_ratio, score_cap)
                         if visible_t > cache0:
-                            valid_len_t = pl.min(CACHE_TILE, visible_t - cache0)
+                            valid_len_t = pl.min(cache_tile, visible_t - cache0)
                         else:
                             # staged Scalar, not a host int: a bare 0 is a type lie that
                             # folds the else value into every consumer at the if merge
                             valid_len_t = pl.const(0, pl.INDEX)
                         weighted_valid_t = pl.fillpad(pl.set_validshape(weighted_score_s, 1, valid_len_t), pad_value=pl.PadValue.min)
-                        weighted_valid_t = pl.maximum(weighted_valid_t, pl.full([1, CACHE_TILE], dtype=pl.FP32, value=FP32_NEG_INF))
-                        score_wide[t : t + 1, cache0 : cache0 + CACHE_TILE] = weighted_valid_t
+                        weighted_valid_t = pl.maximum(weighted_valid_t, pl.full([1, cache_tile], dtype=pl.FP32, value=fp32_neg_inf))
+                        score_wide[t : t + 1, cache0 : cache0 + cache_tile] = weighted_valid_t
 
     # Expose the real per-key scores (first score_cap cols of the wide sort scratch).
     score_out_flat = pl.reshape(score, [tokens, score_cap])
@@ -328,9 +350,9 @@ def prefill_indexer(
         score_out_flat[0:tokens, :] = score_wide[0:tokens, 0:score_cap]
 
     # === top-k per token over the visible (causally reachable) compressed positions ===
-    for topk_idx in pl.spmd(tokens // TOPK_TILE, name_hint="prefill_idx_topk"):
-        t0 = topk_idx * TOPK_TILE
-        for ti in pl.range(TOPK_TILE):
+    for topk_idx in pl.spmd(tokens // topk_tile, name_hint="prefill_idx_topk"):
+        t0 = topk_idx * topk_tile
+        for ti in pl.range(topk_tile):
             t = t0 + ti
             cmp_topk_indices[t : t + 1, 0:idx_topk] = pl.full([1, idx_topk], dtype=pl.INT32, value=-1)
             if t < num_tokens:
@@ -344,7 +366,7 @@ def prefill_indexer(
                     sorted_tile = pl.sort32(score_row, idx_init)
                     sorted_tile = pl.mrgsort(sorted_tile, block_len=64)
                     sorted_tile = pl.mrgsort(sorted_tile, block_len=256)
-                    sorted_tile = pl.mrgsort(sorted_tile, block_len=MRG_TOPK_RUN)
+                    sorted_tile = pl.mrgsort(sorted_tile, block_len=mrg_topk_run)
                     topk_pairs = sorted_tile[:, 0 : 2 * topk_cap]
                     topk_idxs_tile = pl.gather(topk_pairs, mask_pattern=pl.tile.MaskPattern.P1010, output_dtype=pl.INT32)
                     valid_topk = pl.min(topk_cap, visible_t)
@@ -363,8 +385,8 @@ def _int8_quant_per_row(x):
     import torch
 
     rows = x.float().reshape(-1, x.shape[-1])
-    amax = rows.abs().amax(dim=-1, keepdim=True).clamp_min(INT8_AMAX_EPS)
-    scale_quant = INT8_SCALE_MAX / amax
+    amax = rows.abs().amax(dim=-1, keepdim=True).clamp_min(int8_amax_eps)
+    scale_quant = int8_scale_max / amax
     out_i8 = torch.round(rows * scale_quant).to(torch.int32).to(torch.float16).to(torch.int8)
     scale_dequant = 1.0 / scale_quant
     return out_i8.reshape_as(x), scale_dequant.reshape(*x.shape[:-1], 1)
@@ -407,7 +429,7 @@ def golden_prefill_indexer_core(tensors):
     position_ids = tensors["position_ids"].long()
     rd = ROPE_HEAD_DIM
     cmp_topk_indices = torch.full((T, IDX_TOPK), -1, dtype=torch.int32)
-    score_full = torch.full((T, INDEXER_SCORE_CAP), FP32_NEG_INF, dtype=torch.float32)
+    score_full = torch.full((T, INDEXER_SCORE_CAP), fp32_neg_inf, dtype=torch.float32)
     visible = ((position_ids + 1) // COMPRESS_RATIO).clamp(max=INDEXER_SCORE_CAP)
     max_visible = int(visible[:num_tokens].max().item()) if num_tokens > 0 else 0
     if max_visible == 0:
@@ -434,11 +456,11 @@ def golden_prefill_indexer_core(tensors):
 
     # C8: the compressor already stored INT8 KV + a per-position dequant scale. Gather both in
     # compressed-position order through the paged block table (no score-time re-quant).
-    cache_flat_i8 = tensors["idx_kv_cache"].reshape(PREFILL_IDX_BLOCK_NUM * BLOCK_SIZE, IDX_HEAD_DIM)
-    scale_flat = tensors["idx_kv_scale"].float().reshape(PREFILL_IDX_BLOCK_NUM * BLOCK_SIZE, 1)
+    cache_flat_i8 = tensors["idx_kv_cache"].reshape(idx_cache_block_num * block_size, IDX_HEAD_DIM)
+    scale_flat = tensors["idx_kv_scale"].float().reshape(idx_cache_block_num * block_size, 1)
     idx_block_table = tensors["idx_block_table"]
     rows = [
-        int(idx_block_table[c // BLOCK_SIZE].item()) * BLOCK_SIZE + (c % BLOCK_SIZE)
+        int(idx_block_table[c // block_size].item()) * block_size + (c % block_size)
         for c in range(max_visible)
     ]
     kv_i8 = torch.stack([cache_flat_i8[r] for r in rows], dim=0).to(torch.int32)  # [max_visible, dim]
@@ -455,7 +477,7 @@ def golden_prefill_indexer_core(tensors):
 
     # Per-token causal mask, then top-k over the visible compressed positions.
     col = torch.arange(max_visible).unsqueeze(0)
-    score = score.masked_fill(col >= visible.unsqueeze(1), FP32_NEG_INF)
+    score = score.masked_fill(col >= visible.unsqueeze(1), fp32_neg_inf)
     score_full[:, :max_visible] = score
     for t in range(num_tokens):
         k = int(min(INDEXER_TOPK_CAP, int(visible[t].item())))
