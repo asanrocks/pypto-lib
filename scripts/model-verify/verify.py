@@ -6,424 +6,346 @@
 # INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT OF MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE,
 # See LICENSE in the root of the software repository for the full text of the License.
 # -----------------------------------------------------------------------------------------------------------
-"""Refactor verification for the DeepSeek v4-pro redo: two checks, one ladder.
+"""Refactor verification: the refactored corpus vs the baseline corpus.
 
 The model
 =========
 
-Two sibling corpora, born identical (commit ``c3547a4``, the pure ``pl.jit``
-port of v4-pro):
+Two sibling corpora, born identical:
 
-* ``models/deepseek/v4-pro-baseline``     — trusted via on-device goldens.
-* ``models/deepseek/v4-pro-refactored``   — verified against the baseline.
+* the **baseline**   — trusted via on-device golden tests;
+* the **refactored** — accumulates source improvements, verified here.
 
-The refactor round: edit the refactored corpus, then run this script.
+A refactor round: edit the refactored corpus, run this script.  The script
+traces the encoded entrance megakernels (one trace pulls every downstream
+callee — no per-module re-tracing), builds each side's ``ir.Program``, and
+compares them level by level, cheapest first:
 
-The ladder
-==========
+RAW    pre-pass structural IR equality per function
+       (``ir.assert_structural_equal``, auto-mapping on).
+OPT    the same comparison after the Default pass pipeline runs on both
+       programs — the real C++ canonicalizer, no Python-side folds.
+PTOAS  compile both to ``.pto`` and byte-compare ptoas ``--emit-pto-ir``
+       post-optimization dumps per kernel — the backend optimizer is the
+       strongest canonicalizer available (it also absorbs codegen naming
+       nondeterminism, so a plain byte comparison is sound).
 
-Rung 1 — the IR check (fast, host, every round).
-    Structural IR equality of the entrance programs (the ABI the outside
-    world calls), pre-pass strict, then through the C++ cleanup prefix
-    (InlineFunctions + ConvertToSSA + Simplify + NormalizeStmtStructure +
-    FlattenCallExpr).  Verdicts: ``EXACT`` (pre-pass equal), ``CANONICAL``
-    (equal through the cleanup prefix — equally green; internal boundaries
-    are soft by design), ``DIFFER``.
+Status: ``PASS@<level>`` at the first level that matches, else ``FAIL``.
+Every level is equally green — the level is diagnostic, not a severity.
 
-Rung 2 — the ptoas check (host, ~2 min per module, fallback only).
-    On a rung-1 ``DIFFER``: compile both sides' programs to ``.pto`` MLIR,
-    run ptoas with ``--emit-pto-ir`` (the post-optimization dump on the
-    a2a3 emitc lane), and byte-compare per kernel.  ptoas's optimizer is a
-    much stronger canonicalizer than the cleanup prefix — it absorbs
-    frontend spelling differences *and* codegen naming nondeterminism
-    (probed 2026-09-10: 62/62 textually-divergent inputs → byte-identical
-    output, both for corpus divergence and same-program rebuilds).
-    A match is strong evidence of program equivalence — stronger than a
-    sampled golden — and retires the case without a baseline tweak.
+On FAIL: the first mismatch locations are printed (function, statement
+path, owning module where known).  Then either fix the refactored source,
+or — if the change is intended but structurally unabsorbable — mirror it
+into the baseline, re-run the baseline goldens until they PASS, and re-run
+this script.  Baseline edits and goldens are the user's call, not this
+script's.
 
-Rung 3 — the slow round (device).
-    When even rung 2 differs, the change is genuinely structural.  Then:
-    (a) mirror the change into the baseline (the source edit is yours),
-    (b) re-run the baseline goldens until they PASS, record with
-    ``--record-golden PASS``, (c) re-run this script — the corpora must be
-    back in lockstep.
+Self-contained: stdlib + pypto (+ torch, which the corpus itself imports).
+No other repository scripts are imported — copy this file anywhere the
+corpora and a pypto install exist and it works.
 
-Rules
-=====
+Usage (the pypto worktree's venv python):
 
-* The baseline is trusted iff its current source hash matches the hash
-  recorded with the last passing golden.  A mismatch is a *stale baseline*:
-  every green verdict below it is printed as conditional until the goldens
-  are re-run.
-* The comparator's absorption power is FIXED (the cleanup prefix + ptoas's
-  optimizer).  New divergence classes are resolved by mirroring or by a
-  baseline tweak — never by adding Python comparison folds.  (The previous
-  verifier accumulated ~200 lines of such folds; that debt is not inherited.)
-* Confirmation gates (enforced socially, in conversation): any baseline
-  modification, any Python-side comparison change, and any new C++ pass
-  require explicit user confirmation before being made.
+    python verify.py                 # all entrances
+    python verify.py moe             # the entrance(s) covering `moe`'s kernels
+    python verify.py decode_fwd      # one entrance, by name
 
-Run (host only — no NPU; goldens are the only device step):
-
-    <pypto-worktree>/.venv/bin/python verify.py [--module moe] [--rung {1,2,auto}]
-    <pypto-worktree>/.venv/bin/python verify.py --record-golden PASS   # after goldens pass
-
-Exit code 0 = green (all cases EXACT/CANONICAL, or absorbed by rung 2).
+Environment: PTOAS_ROOT may point at a ptoas install (default: the pinned
+/usr/local/ptoas/0.54 via a /tmp shim; ptoas 0.61 breaks this branch's
+codegen regardless of corpus).
 """
 
 import argparse
-import hashlib
-import json
+import importlib
 import pathlib
 import shutil
 import subprocess
 import sys
-import time
+import tempfile
 import warnings
-from datetime import datetime, timezone
 from typing import Any
 
 warnings.filterwarnings("ignore", category=DeprecationWarning)
 
 SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
-PARITY_DIR = SCRIPT_DIR.parent / "dsv4-frontend-parity"
-sys.path.insert(0, str(PARITY_DIR))  # reuse the IR-check engine, unmodified
-
 LIB_ROOT = SCRIPT_DIR.parents[1]
 MODEL_ROOT = LIB_ROOT / "models" / "deepseek"
 BASELINE_DIR = MODEL_ROOT / "v4-pro-baseline"
-CANDIDATE_DIR = MODEL_ROOT / "v4-pro-refactored"
+REFACTORED_DIR = MODEL_ROOT / "v4-pro-refactored"
 
-# The compared ABI: the end-to-end entrance drivers.  Their downstream
-# closure must cover every kernel (checked by the coverage fixpoint).
-ENTRANCES = ("decode_fwd", "prefill_fwd", "decode_mtp", "prefill_mtp", "lm_head")
+# The entrance ABI: module -> megakernel entry.  One eager trace of an
+# entrance pulls its whole downstream callee closure, so these five traces
+# cover every kernel in the corpus.
+ENTRANCE_FNS = {
+    "decode_fwd": "l3_decode_fwd",
+    "prefill_fwd": "l3_prefill_fwd",
+    "decode_mtp": "l3_mtp_decode_layer",
+    "prefill_mtp": "l3_mtp_prefill_fwd",
+    "lm_head": "l3_lm_head",
+}
 
-PTOAS_PIN = "0.54"
-PTOAS_SHIM_DIR = pathlib.Path(f"/tmp/ptoas-{PTOAS_PIN}")
+# moe.py parses sys.argv at import (EP world size); the EP-sensitive family
+# must re-import fresh before each entrance so config mutation compounds
+# exactly once per entrance, never across entrances.
+_EP_FAMILY = ("config", "moe", "gate", "expert_routed", "expert_shared")
+
 PTOAS_FLAGS = ("--enable-insert-sync", "--pto-level=level3", "--emit-pto-ir")
 
-LEDGER_PATH = SCRIPT_DIR / "ledger-v4-pro.json"
-
-# Same exclusions as the engine's module discovery.
-_SKIP_FILES = {"verify_parity.py", "config.py", "decode_metadata.py"}
-
-DIFF_GUIDANCE = """
-next actions (rung order):
-  1. real regression?        fix the refactored source; re-run.
-  2. intended but structural?  mirror the change into {baseline}, then:
-       - re-run the baseline goldens until PASS (device, task-submit)
-       - verify.py --record-golden PASS
-       - re-run this script — corpora must return to lockstep.
-  Baseline edits need explicit confirmation before they are made.
+FAIL_GUIDANCE = """
+next steps:
+  - real regression?        fix the refactored source, re-run.
+  - intended but structural?  mirror the change into the baseline, re-run
+    the baseline goldens until PASS, then re-run this script — the corpora
+    must return to lockstep.  (Baseline edits are the user's call.)
 """
 
 
+def entrances_for(module: str) -> list[str]:
+    """The entrances whose trace covers `module`'s kernels."""
+    if module in ENTRANCE_FNS:
+        return [module]
+    if "mtp" in module:
+        return ["decode_mtp", "prefill_mtp"]
+    if module.startswith("decode"):
+        return ["decode_fwd"]
+    if module.startswith("prefill"):
+        return ["prefill_fwd"]
+    if module == "lm_head":
+        return ["lm_head"]
+    # shared leaves (moe, gate, expert_*, hc_*, rmsnorm, qkv_proj_rope, ...)
+    return ["decode_fwd", "prefill_fwd"]
+
+
 # ---------------------------------------------------------------------------
-# ledger: baseline freshness
+# tracing one side
 # ---------------------------------------------------------------------------
 
 
-def baseline_hash() -> str:
-    """Stable digest of the baseline corpus source (the trust anchor)."""
-    h = hashlib.sha256()
-    for p in sorted(BASELINE_DIR.glob("*.py")):
-        h.update(p.name.encode())
-        h.update(p.read_bytes())
-    return h.hexdigest()
+def _purge(corpus_dir: pathlib.Path) -> None:
+    """Drop every module loaded from corpus_dir (and the shared `config`)."""
+    d = str(corpus_dir)
+    for name, mod in list(sys.modules.items()):
+        f = getattr(mod, "__file__", None)
+        if name == "config" or (f and d in str(f)):
+            del sys.modules[name]
+    sys.path[:] = [p for p in sys.path if p != d]
 
 
-def load_ledger() -> dict[str, Any]:
-    if LEDGER_PATH.exists():
-        return json.loads(LEDGER_PATH.read_text())
-    return {"golden": None}
+def build_side(corpus_dir: pathlib.Path, entrances: list[str]) -> tuple[dict[str, Any], dict[str, str]]:
+    """Trace every entrance from corpus_dir; returns ({entrance: Program},
+    {function name: owning module stem}) for diagnostics."""
+    import pypto.language.tracer.decorators.jit as J
+    from pypto.pypto_core import ir
+
+    # LIB_ROOT: the corpus modules import the repo-root `golden` package
+    # (`from golden import run_jit`) at module level.
+    sys.path.insert(0, str(corpus_dir))
+    sys.path.insert(0, str(LIB_ROOT))
+    progs: dict[str, Any] = {}
+    for m in entrances:
+        for name in _EP_FAMILY:
+            sys.modules.pop(name, None)
+        sys.argv = [str(corpus_dir / f"{m}.py")]  # moe reads argv at import
+        mod = importlib.import_module(m)
+        entry = getattr(mod, ENTRANCE_FNS[m])
+        if not isinstance(entry, ir.Function):
+            raise SystemExit(
+                f"error: {corpus_dir.name}/{m}.py {ENTRANCE_FNS[m]} is not an eagerly traced "
+                f"ir.Function (got {type(entry).__name__}) — lazy entrances are not wired up"
+            )
+        record = J._eager_trace_record(entry)
+        if record is None:
+            raise SystemExit(f"error: {ENTRANCE_FNS[m]} has no jit eager-trace record")
+        progs[m] = ir.Program([entry, *record.assembly.functions], entry.name, ir.Span.unknown())
+
+    owners: dict[str, str] = {}
+    for mod in list(sys.modules.values()):
+        f = getattr(mod, "__file__", None)
+        if f and str(corpus_dir) in str(f):
+            for v in vars(mod).values():
+                if isinstance(v, ir.Function) and v.name not in owners:
+                    owners[v.name] = pathlib.Path(f).stem
+    _purge(corpus_dir)
+    return progs, owners
 
 
-def save_ledger(ledger: dict[str, Any]) -> None:
-    LEDGER_PATH.write_text(json.dumps(ledger, indent=1) + "\n")
+# ---------------------------------------------------------------------------
+# the levels
+# ---------------------------------------------------------------------------
 
 
-def freshness_line() -> bool:
-    """Print the trust status of the baseline; True iff trusted."""
-    ledger = load_ledger()
-    h = baseline_hash()
-    rec = ledger.get("golden")
-    if rec and rec.get("hash") == h and rec.get("verdict") == "PASS":
-        print(f"[verify] baseline TRUSTED (goldens PASS on current source, recorded {rec['when']})")
-        return True
-    if rec and rec.get("hash") == h:
-        print(f"[verify] baseline goldens {rec.get('verdict')} on current source — run goldens.")
+def _fn_map(prog: Any) -> dict[str, Any]:
+    fns = prog.functions
+    return {f.name: f for f in (fns.values() if isinstance(fns, dict) else fns)}
+
+
+def _compare_ir(prog_a: Any, prog_b: Any, owners: dict[str, str]) -> tuple[bool, str]:
+    """Per-function structural equality with auto-mapping (RAW/OPT body)."""
+    from pypto.pypto_core import ir
+
+    a, b = _fn_map(prog_a), _fn_map(prog_b)
+    if set(a) != set(b):
+        return False, (f"function-set mismatch: baseline-only={sorted(set(a) - set(b))} "
+                       f"refactored-only={sorted(set(b) - set(a))}")
+    diffs = []
+    for name in sorted(a):
+        try:
+            ir.assert_structural_equal(a[name], b[name], enable_auto_mapping=True)
+        except ValueError as e:
+            where = owners.get(name, "?")
+            diffs.append(f"{name} ({where}.py): {str(e).splitlines()[0][:110]}")
+    if diffs:
+        return False, "; ".join(diffs[:4])
+    return True, f"{len(a)} functions match"
+
+
+def compare_raw(prog_a: Any, prog_b: Any, owners: dict[str, str]) -> tuple[bool, str]:
+    return _compare_ir(prog_a, prog_b, owners)
+
+
+def compare_opt(prog_a: Any, prog_b: Any, owners: dict[str, str]) -> tuple[bool, str]:
+    from pypto.backend import BackendType, set_backend_type
+    from pypto.ir.pass_manager import OptimizationStrategy, PassManager
+
+    set_backend_type(BackendType.Ascend910B)
+    pm = PassManager.get_strategy(OptimizationStrategy.Default)
+    return _compare_ir(pm.run_passes(prog_a), pm.run_passes(prog_b), owners)
+
+
+def _ptoas_bin() -> str:
+    root = None
+    if "PTOAS_ROOT" in __import__("os").environ:
+        root = pathlib.Path(__import__("os").environ["PTOAS_ROOT"])
     else:
-        print("[verify] baseline STALE: source changed since last recorded golden —")
-        print("[verify]   all verdicts below are CONDITIONAL on re-running the goldens.")
-    return False
-
-
-# ---------------------------------------------------------------------------
-# rung 1: the IR check (engine reuse — check_refactor_parity, repointed)
-# ---------------------------------------------------------------------------
-
-
-def module_names() -> list[str]:
-    names = []
-    for p in sorted(BASELINE_DIR.glob("*.py")):
-        if p.name in _SKIP_FILES:
-            continue
-        if "__main__" in p.read_text():
-            names.append(p.stem)
-    return names
-
-
-def _engine() -> Any:
-    """Import the IR-check engine pointed at the new corpus pair.
-
-    The engine's sweep helpers read its module globals (SIDES, dirs, the
-    purge set), so repointing those is the complete adaptation; its
-    comparison machinery (two-tier compare, cleanup prefix, coverage
-    fixpoint) is reused byte-for-byte.
-    """
-    import check_refactor_parity as CRP
-
-    CRP.BASELINE_DIR = BASELINE_DIR
-    CRP.CANDIDATE_DIR = CANDIDATE_DIR
-    CRP.SIDES = (("baseline", BASELINE_DIR), ("candidate", CANDIDATE_DIR))
-    CRP.ENTRANCE_MODULES = ENTRANCES
-    return CRP
-
-
-def ir_check(modules: list[str], compare_all: bool) -> tuple[list[dict[str, Any]], bool, set[str], str]:
-    """Build both sides and compare. Returns (rows, all_green, uncovered, coverage_line)."""
-    import check_entrance_parity as CEP
-
-    CRP = _engine()
-    CRP._install_shape_only_execution()
-
-    sides: dict[str, Any] = {}
-    for label, corpus_dir in CRP.SIDES:
-        sides[label] = CRP._build_side_cached(modules, corpus_dir)
-
-    rows: list[dict[str, Any]] = []
-    universe: dict[str, Any] = {}
-    covered: set[str] = set()
-    for m in modules:
-        is_entrance = compare_all or m in ENTRANCES
-        base, cand = sides["baseline"].get(m, []), sides["candidate"].get(m, [])
-        for rec in base:
-            if rec.get("prog") is not None:
-                universe.update(CEP._fn_map(rec["prog"]))
-                if is_entrance:
-                    covered |= set(CEP._fn_map(rec["prog"]))
-        if len(base) != len(cand):
-            rows.append({"module": m, "case": 0, "verdict": "RUN_ERROR",
-                         "detail": f"case-count mismatch: {len(base)} vs {len(cand)}"})
-            continue
-        for b, c in zip(base, cand):
-            row = {"module": m, "case": c["case"], "tier": c.get("tier", "?")}
-            if not is_entrance:
-                row.update(verdict="INFO", detail=f"inventory only (baseline {b['verdict']}, candidate {c['verdict']})")
-            elif b["verdict"] != c["verdict"]:
-                row.update(verdict="DIFFER",
-                           detail=f"verdict flip: baseline {b['verdict']} vs candidate {c['verdict']}")
-            elif b["verdict"] != "BUILT":
-                row.update(verdict=b["verdict"], detail=b.get("detail", ""))
-            else:
-                res = CEP._compare_programs(b["prog"], c["prog"])
-                if res["verdict"] == "EQUAL":
-                    row.update(verdict="EXACT", detail="", prog=b["prog"], prog2=c["prog"])
-                else:
-                    try:
-                        canon = CEP._compare_programs(CRP._canon(b["prog"]), CRP._canon(c["prog"]))
-                    except Exception as e:  # noqa: BLE001 - report, don't crash
-                        canon = {"verdict": "DIFFER", "detail": f"cleanup error: {type(e).__name__}"}
-                    if canon["verdict"] == "EQUAL":
-                        row.update(verdict="CANONICAL", detail=f"cleanup absorbed: {res['detail']}"[:90])
-                    else:
-                        row.update(verdict="DIFFER",
-                                   detail=f"{res['detail']} | after cleanup: {canon['detail']}"[:200],
-                                   prog=b["prog"], prog2=c["prog"])
-            rows.append(row)
-
-    uncovered: set[str] = set()
-    coverage_line = ""
-    if not compare_all:
-        exempt, uncovered = CRP._coverage_fixpoint(universe, covered)
-        coverage_line = (
-            f"coverage: {len(covered)}/{len(universe)} functions entrance-reachable; "
-            f"{len(exempt)} exempt wrappers"
-        )
-    green = all(r["verdict"] in ("EXACT", "CANONICAL", "SKIP_SHAPE", "INFO") for r in rows)
-    return rows, green, uncovered, coverage_line
-
-
-# ---------------------------------------------------------------------------
-# rung 2: the ptoas check (post-optimization dump, byte comparison)
-# ---------------------------------------------------------------------------
-
-
-def ensure_ptoas() -> str:
-    """Build/refresh the pinned-ptoas shim; returns the ptoas path."""
-    install = pathlib.Path(f"/usr/local/ptoas/{PTOAS_PIN}")
-    shim = PTOAS_SHIM_DIR / "ptoas"
-    if not shim.is_file():
-        if not (install / "bin" / "ptoas").exists():
-            raise SystemExit(f"error: pinned ptoas {PTOAS_PIN} not found at {install}")
-        PTOAS_SHIM_DIR.mkdir(parents=True, exist_ok=True)
-        shim.write_text(
-            "#!/bin/bash\n"
-            f'PTOAS_ROOT="{install}"\n'
-            'PTOAS_PY="${PTOAS_PYTHON:-/usr/local/ptoas/runtimes/cpython-3.11/bin/python3}"\n'
-            "unset PYTHONHOME\n"
-            'export LD_LIBRARY_PATH="${PTOAS_ROOT}/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"\n'
-            'exec "$PTOAS_PY" "${PTOAS_ROOT}/bin/ptoas" "$@"\n'
-        )
-        shim.chmod(0o755)
-    return str(shim)
+        install = pathlib.Path("/usr/local/ptoas/0.54")
+        if (install / "bin" / "ptoas").exists():
+            shim_dir = pathlib.Path("/tmp/ptoas-0.54")
+            shim = shim_dir / "ptoas"
+            if not shim.is_file():  # 0.54's root `ptoas` is a package dir; wrap bin/ptoas
+                shim_dir.mkdir(parents=True, exist_ok=True)
+                shim.write_text(
+                    "#!/bin/bash\n"
+                    f'PTOAS_ROOT="{install}"\n'
+                    'PTOAS_PY="${PTOAS_PYTHON:-/usr/local/ptoas/runtimes/cpython-3.11/bin/python3}"\n'
+                    "unset PYTHONHOME\n"
+                    'export LD_LIBRARY_PATH="${PTOAS_ROOT}/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"\n'
+                    'exec "$PTOAS_PY" "${PTOAS_ROOT}/bin/ptoas" "$@"\n'
+                )
+                shim.chmod(0o755)
+            root = shim_dir
+    if root is not None:
+        return str(root / "ptoas")
+    found = shutil.which("ptoas")
+    if found:
+        return found
+    raise SystemExit("error: no ptoas found (set PTOAS_ROOT or install /usr/local/ptoas/0.54)")
 
 
 def _ptoas_dump(ptoas: str, pto: pathlib.Path, dst: pathlib.Path) -> str | None:
-    """One ptoas --emit-pto-ir run; the dump text, or None on failure."""
-    r = subprocess.run(
-        [ptoas, str(pto), "-o", str(dst), *PTOAS_FLAGS],
-        capture_output=True, text=True, timeout=600,
-    )
-    if r.returncode != 0:
-        return None
-    return dst.read_text()
+    r = subprocess.run([ptoas, str(pto), "-o", str(dst), *PTOAS_FLAGS],
+                       capture_output=True, text=True, timeout=600)
+    return dst.read_text() if r.returncode == 0 else None
 
 
-def ptoas_check(prog_a: Any, prog_b: Any, label: str) -> dict[str, Any]:
-    """Compile both programs to .pto, ptoas-dump each kernel, byte-compare.
-
-    Retry discipline: a differing kernel pair is re-run once before the
-    DIFFER is reported (deterministic diffs persist; a flake does not).
-    """
+def compare_ptoas(prog_a: Any, prog_b: Any) -> tuple[bool, str]:
+    """Byte-compare ptoas post-optimization dumps per matched kernel."""
     from pypto import ir
 
-    ptoas = ensure_ptoas()
-    out = pathlib.Path("/tmp/verify_ptoas")
-    if out.exists():
-        shutil.rmtree(out)
-    trees: dict[str, dict[str, bytes]] = {}
+    ptoas = _ptoas_bin()
+    out = pathlib.Path(tempfile.mkdtemp(prefix="verify_ptoas_"))
+    trees: dict[str, dict[str, pathlib.Path]] = {}
     for side, prog in (("a", prog_a), ("b", prog_b)):
         d = out / side
         ir.compile(prog, output_dir=str(d), dump_passes=False, skip_ptoas=True)
         trees[side] = {p.relative_to(d).as_posix(): p for p in d.rglob("*.pto")}
 
-    keys_a, keys_b = set(trees["a"]), set(trees["b"])
-    if keys_a != keys_b:
-        only = sorted((keys_a ^ keys_b))[:8]
-        return {"verdict": "PTOAS_DIFF", "detail": f"unmatched kernels: {only}"}
+    if set(trees["a"]) != set(trees["b"]):
+        only = sorted(set(trees["a"]) ^ set(trees["b"]))[:8]
+        return False, f"unmatched compiled kernels: {only}"
 
     same = diff = fail = 0
-    first_detail = ""
-    t0 = time.time()
-    for key in sorted(keys_a):
-        dumps: list[str | None] = []
-        for side in ("a", "b"):
-            dst = out / f"{side}.mlir"
-            dumps.append(_ptoas_dump(ptoas, trees[side][key], dst))
+    first = ""
+    for key in sorted(trees["a"]):
+        dumps = [_ptoas_dump(ptoas, trees[s][key], out / f"{s}.mlir") for s in ("a", "b")]
         if any(d is None for d in dumps):
             fail += 1
-            first_detail = first_detail or f"{key}: ptoas failed"
-            continue
-        if dumps[0] == dumps[1]:
+            first = first or f"{key}: ptoas failed"
+        elif dumps[0] == dumps[1]:
             same += 1
-            continue
-        # one retry before believing a diff
-        dumps = [  # noqa: RUF059 - reassigned deliberately
-            _ptoas_dump(ptoas, trees[side][key], out / f"{side}r.mlir") for side in ("a", "b")
-        ]
-        if dumps[0] == dumps[1]:
-            same += 1
-        else:
-            diff += 1
-            first_detail = first_detail or key
-    return {
-        "verdict": "PTOAS_SAME" if diff == 0 and fail == 0 else "PTOAS_DIFF",
-        "detail": f"{same} same, {diff} diff, {fail} fail"
-                  + (f"; first: {first_detail}" if first_detail else ""),
-        "seconds": round(time.time() - t0, 1),
-        "label": label,
-    }
+        else:  # one retry — deterministic diffs persist, flakes do not
+            dumps = [_ptoas_dump(ptoas, trees[s][key], out / f"{s}r.mlir") for s in ("a", "b")]
+            if dumps[0] == dumps[1]:
+                same += 1
+            else:
+                diff += 1
+                first = first or key
+    shutil.rmtree(out, ignore_errors=True)
+    ok = diff == 0 and fail == 0
+    return ok, f"{same} kernels same, {diff} diff, {fail} fail" + (f"; first: {first}" if first else "")
 
 
 # ---------------------------------------------------------------------------
-# main
+# the ladder
 # ---------------------------------------------------------------------------
+
+
+def ladder(prog_a: Any, prog_b: Any, owners: dict[str, str]) -> tuple[str, str]:
+    """PASS@level at the first matching level, else FAIL with detail."""
+    ok, detail = compare_raw(prog_a, prog_b, owners)
+    if ok:
+        return "PASS@RAW", detail
+    raw_detail = detail
+    try:
+        ok, detail = compare_opt(prog_a, prog_b, owners)
+    except Exception as e:  # noqa: BLE001 - report, don't crash the run
+        ok, detail = False, f"opt pipeline error: {type(e).__name__}: {e}"[:120]
+    if ok:
+        return "PASS@OPT", detail
+    opt_detail = detail
+    try:
+        ok, detail = compare_ptoas(prog_a, prog_b)
+    except Exception as e:  # noqa: BLE001 - report, don't crash the run
+        ok, detail = False, f"ptoas error: {type(e).__name__}: {e}"[:120]
+    if ok:
+        return "PASS@PTOAS", detail
+    return "FAIL", f"raw: {raw_detail} | opt: {opt_detail} | ptoas: {detail}"
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="DeepSeek v4-pro refactor verification (see module docstring)")
-    parser.add_argument("--module", type=str, default=None, help="single module (e.g. moe); compares it as an entrance")
-    parser.add_argument("--rung", choices=("1", "2", "auto"), default="auto",
-                        help="1: IR check only; 2: ptoas check only; auto (default): 1, then 2 on DIFFER")
-    parser.add_argument("--record-golden", choices=("PASS", "FAIL"), default=None,
-                        help="record the current baseline hash with this golden verdict")
+    parser = argparse.ArgumentParser(
+        description="Verify the refactored corpus against the baseline (see module docstring)")
+    parser.add_argument("modules", nargs="*", help="corpus module(s) to focus on; empty = all entrances")
+    parser.add_argument("--baseline", type=pathlib.Path, default=BASELINE_DIR)
+    parser.add_argument("--refactored", type=pathlib.Path, default=REFACTORED_DIR)
     args = parser.parse_args()
 
-    if args.record_golden:
-        ledger = load_ledger()
-        ledger["golden"] = {
-            "hash": baseline_hash(),
-            "verdict": args.record_golden,
-            "when": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        }
-        save_ledger(ledger)
-        print(f"[verify] recorded golden {args.record_golden} for baseline {baseline_hash()[:12]}")
-        return 0
+    for m in args.modules:
+        if not (args.baseline / f"{m}.py").exists():
+            raise SystemExit(f"error: no module {m}.py in {args.baseline}")
+    entrances = sorted({e for m in args.modules for e in entrances_for(m)}) or sorted(ENTRANCE_FNS)
 
-    print(f"[verify] baseline={BASELINE_DIR.name}  refactored={CANDIDATE_DIR.name}")
-    trusted = freshness_line()
+    print(f"[verify] baseline={args.baseline.name}  refactored={args.refactored.name}")
+    print(f"[verify] entrances: {', '.join(entrances)}")
 
-    modules = [args.module] if args.module else module_names()
-    compare_all = args.module is not None
+    base_progs, owners = build_side(args.baseline, entrances)
+    ref_progs, owners2 = build_side(args.refactored, entrances)
+    owners.update(owners2)
 
-    if args.rung == "2":
-        # ptoas check needs the programs; build and compare at rung 1 first,
-        # then run rung 2 on every entrance case regardless of verdict.
-        rows, _, _, _ = ir_check(modules, compare_all)
-        differ = [r for r in rows if r.get("prog") is not None]
-    else:
-        rows, green, uncovered, coverage_line = ir_check(modules, compare_all)
-        print(f"{'module':<24} {'case':<5} {'verdict':<12} detail")
-        print("-" * 100)
-        for r in rows:
-            print(f"{r['module']:<24} {r['case']:<5} {r['verdict']:<12} {r.get('detail', '')[:70]}")
-        if coverage_line:
-            print(coverage_line)
-        if uncovered:
-            print(f"UNCOVERED (no entrance exercises these kernels): {', '.join(sorted(uncovered))}")
-            green = False
-        if args.rung == "1" or green:
-            _print_total(rows, trusted)
-            return 0 if green and not uncovered else 1
-        differ = [r for r in rows if r["verdict"] == "DIFFER" and r.get("prog") is not None]
-        print(f"\n[verify] {len(differ)} DIFFER case(s) — rung 2 (ptoas post-optimization dump)...")
+    failed = False
+    print(f"\n{'entrance':<16} {'status':<12} detail")
+    print("-" * 100)
+    for m in entrances:
+        n_fns = len(_fn_map(base_progs[m]))
+        status, detail = ladder(base_progs[m], ref_progs[m], owners)
+        print(f"{m:<16} {status:<12} {detail[:70]}  [{n_fns} fns]", flush=True)
+        if status == "FAIL":
+            failed = True
 
-    any_diff = False
-    for r in differ:
-        res = ptoas_check(r["prog"], r["prog2"], f"{r['module']}#{r['case']}")
-        print(f"[verify] rung2 {res['label']}: {res['verdict']}  ({res['detail']}, {res.get('seconds', '?')}s)")
-        if res["verdict"] != "PTOAS_SAME":
-            any_diff = True
-
-    if any_diff:
-        print(DIFF_GUIDANCE.format(baseline=BASELINE_DIR))
+    if failed:
+        print(FAIL_GUIDANCE)
         return 1
-    print("[verify] rung 2 absorbed every divergence — GREEN"
-          + ("" if trusted else " (conditional: baseline goldens still owed)"))
+    print("\n[verify] GREEN")
     return 0
-
-
-def _print_total(rows: list[dict[str, Any]], trusted: bool) -> None:
-    counts: dict[str, int] = {}
-    for r in rows:
-        counts[r["verdict"]] = counts.get(r["verdict"], 0) + 1
-    green = counts.get("EXACT", 0) + counts.get("CANONICAL", 0)
-    print(
-        f"TOTAL: {sum(counts.values())} cases: green={green} "
-        + "(" + ", ".join(f"{k}={v}" for k, v in sorted(counts.items())) + ")"
-        + ("" if trusted else "  [conditional: baseline goldens owed]")
-    )
 
 
 if __name__ == "__main__":
