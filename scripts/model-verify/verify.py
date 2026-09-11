@@ -32,6 +32,9 @@ PTOAS  compile both to ``.pto`` and byte-compare ptoas ``--emit-pto-ir``
 
 Status: ``PASS@<level>`` at the first level that matches, else ``FAIL``.
 Every level is equally green — the level is diagnostic, not a severity.
+The report is per function at each level (RAW/OPT compare same-named
+functions; PTOAS compares compiled kernels), with a module rollup of the
+differing functions at the end.
 
 On FAIL: the first mismatch locations are printed (function, statement
 path, owning module where known).  Then either fix the refactored source,
@@ -159,12 +162,12 @@ def build_side(corpus_dir: pathlib.Path, entrances: list[str]) -> tuple[dict[str
         progs[m] = ir.Program([entry, *record.assembly.functions], entry.name, ir.Span.unknown())
 
     owners: dict[str, str] = {}
-    for mod in list(sys.modules.values()):
-        f = getattr(mod, "__file__", None)
-        if f and str(corpus_dir) in str(f):
-            for v in vars(mod).values():
-                if isinstance(v, ir.Function) and v.name not in owners:
-                    owners[v.name] = pathlib.Path(f).stem
+    for f in progs.values():
+        for fn in _fn_map(f).values():
+            # the function's span names its defining file — exact attribution
+            fname = getattr(fn.span, "filename", None)
+            if fname:
+                owners[fn.name] = pathlib.Path(fname).stem
     _purge(corpus_dir)
     return progs, owners
 
@@ -179,31 +182,40 @@ def _fn_map(prog: Any) -> dict[str, Any]:
     return {f.name: f for f in (fns.values() if isinstance(fns, dict) else fns)}
 
 
-def _compare_ir(prog_a: Any, prog_b: Any, owners: dict[str, str]) -> tuple[bool, str]:
-    """Per-function structural equality with auto-mapping (RAW/OPT body)."""
+def _compare_ir(prog_a: Any, prog_b: Any, owners: dict[str, str]) -> tuple[bool, str, list[str]]:
+    """Per-function structural equality.  Returns (all_match, summary,
+    per-function detail lines).  A function only in one corpus's program is
+    boundary structure (a standalone callee on one side, inlined on the
+    other) — reported under `set:`, resolved (or not) by the next level."""
     from pypto.pypto_core import ir
 
     a, b = _fn_map(prog_a), _fn_map(prog_b)
+    lines: list[str] = []
     if set(a) != set(b):
-        return False, (f"function-set mismatch: baseline-only={sorted(set(a) - set(b))} "
-                       f"refactored-only={sorted(set(b) - set(a))}")
-    diffs = []
-    for name in sorted(a):
+        bo = sorted(set(a) - set(b))
+        ro = sorted(set(b) - set(a))
+        lines.append(f"set: baseline-only={_trunc(bo)}  refactored-only={_trunc(ro)}")
+    diffs = 0
+    for name in sorted(set(a) & set(b)):
         try:
             ir.assert_structural_equal(a[name], b[name], enable_auto_mapping=True)
         except ValueError as e:
-            where = owners.get(name, "?")
-            diffs.append(f"{name} ({where}.py): {str(e).splitlines()[0][:110]}")
-    if diffs:
-        return False, "; ".join(diffs[:4])
-    return True, f"{len(a)} functions match"
+            diffs += 1
+            lines.append(f"{name} ({owners.get(name, '?')}.py): {str(e).splitlines()[0][:110]}")
+    common = len(set(a) & set(b))
+    summary = f"{common - diffs}/{len(set(a) | set(b))} functions match"
+    return not lines, summary, lines
 
 
-def compare_raw(prog_a: Any, prog_b: Any, owners: dict[str, str]) -> tuple[bool, str]:
+def _trunc(names: list[str], n: int = 6) -> str:
+    return "[" + ", ".join(names[:n]) + (f", ...+{len(names) - n}" if len(names) > n else "") + "]"
+
+
+def compare_raw(prog_a: Any, prog_b: Any, owners: dict[str, str]) -> tuple[bool, str, list[str]]:
     return _compare_ir(prog_a, prog_b, owners)
 
 
-def compare_opt(prog_a: Any, prog_b: Any, owners: dict[str, str]) -> tuple[bool, str]:
+def compare_opt(prog_a: Any, prog_b: Any, owners: dict[str, str]) -> tuple[bool, str, list[str]]:
     from pypto.backend import BackendType, set_backend_type
     from pypto.ir.pass_manager import OptimizationStrategy, PassManager
 
@@ -307,26 +319,45 @@ def compare_ptoas(prog_a: Any, prog_b: Any) -> tuple[bool, str]:
 # ---------------------------------------------------------------------------
 
 
-def ladder(prog_a: Any, prog_b: Any, owners: dict[str, str]) -> tuple[str, str]:
-    """PASS@level at the first matching level, else FAIL with detail."""
-    ok, detail = compare_raw(prog_a, prog_b, owners)
+def ladder(prog_a: Any, prog_b: Any, owners: dict[str, str]) -> tuple[str, list[str], list[str]]:
+    """PASS@level at the first matching level.
+
+    Returns (status, report lines, differing functions) — the report lines
+    enumerate every level's per-function results, the differing functions
+    (name, owner module) come from the deepest level that ran and feed the
+    module rollup.
+    """
+    report: list[str] = []
+    ok, summary, lines = compare_raw(prog_a, prog_b, owners)
+    report.append(f"RAW    {summary}")
     if ok:
-        return "PASS@RAW", detail
-    raw_detail = detail
+        return "PASS@RAW", report, []
+    report += [f"       {l}" for l in lines[:10]]
+    if len(lines) > 10:
+        report.append(f"       ... +{len(lines) - 10} more")
+    diff_fns = [l.split(" (")[0] for l in lines if not l.startswith("set:")]
+
     try:
-        ok, detail = compare_opt(prog_a, prog_b, owners)
+        ok, summary, lines = compare_opt(prog_a, prog_b, owners)
     except Exception as e:  # noqa: BLE001 - report, don't crash the run
-        ok, detail = False, f"opt pipeline error: {type(e).__name__}: {e}"[:120]
+        ok, summary, lines = False, f"opt pipeline error: {type(e).__name__}: {e}"[:120], []
+    report.append(f"OPT    {summary}")
     if ok:
-        return "PASS@OPT", detail
-    opt_detail = detail
+        return "PASS@OPT", report, diff_fns
+    report += [f"       {l}" for l in lines[:10]]
+    if len(lines) > 10:
+        report.append(f"       ... +{len(lines) - 10} more")
+    if lines:
+        diff_fns = [l.split(" (")[0] for l in lines if not l.startswith("set:")]
+
     try:
-        ok, detail = compare_ptoas(prog_a, prog_b)
+        ok, summary = compare_ptoas(prog_a, prog_b)
     except Exception as e:  # noqa: BLE001 - report, don't crash the run
-        ok, detail = False, f"ptoas error: {type(e).__name__}: {e}"[:120]
+        ok, summary = False, f"ptoas error: {type(e).__name__}: {e}"[:120]
+    report.append(f"PTOAS  {summary}")
     if ok:
-        return "PASS@PTOAS", detail
-    return "FAIL", f"raw: {raw_detail} | opt: {opt_detail} | ptoas: {detail}"
+        return "PASS@PTOAS", report, diff_fns
+    return "FAIL", report, diff_fns
 
 
 def main() -> int:
@@ -350,21 +381,36 @@ def main() -> int:
     owners.update(owners2)
 
     failed = False
-    print(f"\n{'entrance':<16} {'status':<12} detail")
-    print("-" * 100)
+    statuses: list[str] = []
+    all_diff_fns: dict[str, str] = {}  # function -> owning module
     for m in entrances:
-        n_fns = len(_fn_map(base_progs[m]))
-        status, detail = ladder(base_progs[m], ref_progs[m], owners)
-        print(f"{m:<16} {status:<12} {detail[:70]}  [{n_fns} fns]", flush=True)
+        status, report, diff_fns = ladder(base_progs[m], ref_progs[m], owners)
+        statuses.append(status)
+        print(f"\n{m}  =>  {status}")
+        for line in report:
+            print(f"  {line}")
         if status == "FAIL":
             failed = True
-            for part in detail.split(" | "):
-                print(f"    {part}")
+        for name in diff_fns:
+            all_diff_fns.setdefault(name, owners.get(name, "?"))
+
+    print("\n" + "=" * 72)
+    counts: dict[str, int] = {}
+    for s in statuses:
+        counts[s] = counts.get(s, 0) + 1
+    print("entrances: " + ", ".join(f"{k}={v}" for k, v in sorted(counts.items())))
+    if all_diff_fns:
+        by_mod: dict[str, list[str]] = {}
+        for name, mod in all_diff_fns.items():
+            by_mod.setdefault(mod, []).append(name)
+        print("functions differing (deepest level):")
+        for mod in sorted(by_mod):
+            print(f"  {mod}.py: {', '.join(sorted(by_mod[mod]))}")
 
     if failed:
         print(FAIL_GUIDANCE)
         return 1
-    print("\n[verify] GREEN")
+    print("[verify] GREEN")
     return 0
 
 
