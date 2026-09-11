@@ -95,10 +95,14 @@ baseline edit re-goldens the entrance closure of what it touched. See
 - **`l3_prefill_fwd` device run fails** (AICore 507018, stream-sync
   timeout) under the current runtime at `--ep 2` — verified identical
   before and after the RAW-lockstep restoration, so it is a pre-existing
-  condition of the full 42-layer prefill smoke, not a refactor regression.
-  The entrance remains verified at RAW/OPT/PTOAS; its device validation is
-  an open item (decode-side entrances and every covered leaf golden run
-  green).
+  condition, not a refactor regression. The failing component is
+  `simpler_aicpu_exec` (the simpler runtime's own AICPU orchestration —
+  errcode 21008 on both ranks ~400s in, after the SDMA handshakes), not
+  a model kernel; the AST corpus cannot adjudicate either (its
+  prefill_fwd fails earlier, in ptoas codegen). The entrance remains
+  verified at RAW/OPT/PTOAS; device validation is an open item for the
+  runtime, not the corpus. Decode-side entrances and every covered leaf
+  golden run green.
 - **Unassemblable kernels** block PTOAS evidence: fp8-quant-family kernels
   with dynamic `tile_buf` shapes fail to assemble on both sides under every
   ptoas version and memory-planner pairing. The PTOAS level reports them as
