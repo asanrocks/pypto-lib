@@ -70,7 +70,7 @@ from prefill_attention_hca import (
     HCA_STATE_MAX_BLOCKS,
     MAIN_OUT_DIM as HCA_MAIN_OUT_DIM,
     build_tensor_specs as build_hca_attention_tensor_specs,
-    prefill_attention_hca,
+    prefill_attention_hca_shim,
 )
 from hc_post import hc_post_prefill_shim
 from hc_pre import hc_pre
@@ -594,7 +594,7 @@ def prefill_fwd(
         shared_w2_scale_hca: pl.Tensor[[D], pl.FP32] = pl.slice(shared_w2_scale, [D], [hca_layer * D])
         x_attn_hca: pl.Tensor[[T, HC_MULT, D], pl.FP32] = pl.create_tensor([T, HC_MULT, D], dtype=pl.FP32)
         with pl.scope():
-            prefill_attention_hca(
+            prefill_attention_hca_shim(
                 hidden_mid,
                 hc_attn_fn_hca, hc_attn_scale_hca, hc_attn_base_hca, attn_norm_w_hca,
                 wq_a_hca, wq_b_hca, wq_b_scale_hca, wkv_hca, gamma_cq_hca, gamma_ckv_hca,

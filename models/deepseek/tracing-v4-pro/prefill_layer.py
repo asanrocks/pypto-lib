@@ -70,6 +70,7 @@ from prefill_attention_swa import (
 )
 from hc_post import hc_post_prefill_shim
 from hc_pre import hc_pre
+from prefill_compressor_ratio128 import prefill_compressor_ratio128_shim
 from prefill_compressor_ratio4 import prefill_compressor_ratio4_shim
 from prefill_indexer import prefill_indexer_shim
 from prefill_sparse_attn import prefill_sparse_attn_shim
@@ -83,6 +84,7 @@ from packs import (
     IdxWeights,
     OProj,
     PrefillCsaSlots,
+    PrefillHcaSlots,
     PrefillKvPools,
     PrefillSwaKv,
     QkvRope,
@@ -373,15 +375,15 @@ def prefill_layer_core(
                 )
             elif layer_id % 2 == 1:
                 prefill_attention_hca(
-                    x_hc_tile, hc_attn_fn, hc_attn_scale, hc_attn_base,
-                    attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv,
-                    freqs_cos, freqs_sin,
-                    hca_cmp_wkv, hca_cmp_wgate, hca_cmp_ape, hca_cmp_norm_w,
-                    hca_compress_state_req, hca_state_table_req,
-                    kv_cache_req, ori_slot_tile, ori_block_table_req,
-                    cmp_kv_req, cmp_block_table_req,
-                    position_ids_tile, hca_cmp_slot_tile, hca_state_slot_tile,
-                    attn_sink, wo_a, wo_b, wo_b_scale,
+                    hc_pre, rms_norm_shim, materialize_rope_rows_shim, qkv_proj_rope_shim, prefill_compressor_ratio128_shim, prefill_sparse_attn_shim, hc_post_prefill_shim,
+                    x_hc_tile,
+                    HcMix(hc_attn_fn, hc_attn_scale, hc_attn_base),
+                    QkvRope(attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv, freqs_cos, freqs_sin),
+                    CmpWeights(hca_cmp_wkv, hca_cmp_wgate, hca_cmp_ape, hca_cmp_norm_w),
+                    CmpState(hca_compress_state_req, hca_state_table_req),
+                    PrefillKvPools(kv_cache_req, ori_slot_tile, ori_block_table_req, cmp_kv_req, cmp_block_table_req),
+                    PrefillHcaSlots(position_ids_tile, hca_cmp_slot_tile, hca_state_slot_tile),
+                    attn_sink, OProj(wo_a, wo_b, wo_b_scale),
                     x_attn_tile, valid_n,
                 )
             else:
