@@ -60,7 +60,7 @@ from config import (
 from decode_compressor_ratio4 import compressor_ratio4
 from hc_post import hc_post
 from hc_pre import hc_pre
-from decode_indexer import indexer
+from decode_indexer import _compressor_shim, indexer
 from qkv_proj_rope import QkvOut, QkvWeights, qkv_proj_rope
 from rmsnorm import rms_norm
 from decode_sparse_attn import sparse_attn
@@ -253,6 +253,7 @@ def attention_csa(
     idx_score_unused = pl.create_tensor([B, S, INDEXER_SCORE_LEN], dtype=pl.FP32)
     idx_topk_full = pl.create_tensor([B, S, INDEXER_SCORE_LEN], dtype=pl.INT32)
     indexer(
+        _compressor_shim,
         x_normed, qr, qr_scale, idx_wq_b, idx_wq_b_scale,
         weights_proj, step_cos, step_sin, hadamard_idx,
         idx_kv_unused, inner_compress_state, inner_compress_state_block_table,
