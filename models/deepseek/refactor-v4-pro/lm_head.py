@@ -173,42 +173,53 @@ def publish_hidden_step(
     hidden_done: pld.DistributedTensor[[TP_SIZE, 1], pl.INT32],
     my_rank: pl.Scalar[pl.INT32],
 ):
-    t_dim = pl.tensor.dim(hidden_states, 0)
-    row_base = my_rank * T_MAX
+    # geometry from the operands' static shapes (the ABI annotations state it;
+    # the body never reads module config)
+    d = pl.tensor.static_dim(hidden_states, 1)
+    tp_size = pl.tensor.static_dim(hidden_done, 0)
+    t_max = pl.tensor.static_dim(hidden_window, 0) // tp_size
+    # tiling policy (the block's own scheduling decision)
+    t_tile = 8  # token tile height
+    hidden_comm_chunk = 512  # hidden publish tile width; d / 512 copy blocks
+    hidden_comm_blocks = d // hidden_comm_chunk
+    done_value = 1
 
-    for peer in pl.range(TP_SIZE):
+    t_dim = pl.tensor.dim(hidden_states, 0)
+    row_base = my_rank * t_max
+
+    for peer in pl.range(tp_size):
         if peer != my_rank:
             # Use the communication-level put primitive for hidden publish.
             # Tile remote_store lowers to a plain remote TSTORE and can expose
             # a short-publish visibility window before the peer sees notify.
-            for t0 in pl.range(0, t_dim, T_TILE):
-                for kb in pl.range(HIDDEN_COMM_BLOCKS):
-                    k0 = kb * HIDDEN_COMM_CHUNK
+            for t0 in pl.range(0, t_dim, t_tile):
+                for kb in pl.range(hidden_comm_blocks):
+                    k0 = kb * hidden_comm_chunk
                     pld.tensor.put(
                         dst=hidden_window,
                         peer=peer,
                         src=hidden_states,
                         dst_offsets=[row_base + t0, k0],
                         src_offsets=[t0, k0],
-                        shape=[T_TILE, HIDDEN_COMM_CHUNK],
+                        shape=[t_tile, hidden_comm_chunk],
                     )
 
-    for peer in pl.range(TP_SIZE):
+    for peer in pl.range(tp_size):
         if peer != my_rank:
             pld.system.notify(
                 target=hidden_done,
                 peer=peer,
                 offsets=[my_rank, 0],
-                value=DONE_VALUE,
+                value=done_value,
                 op=pld.NotifyOp.Set,
             )
 
-    for src in pl.range(TP_SIZE):
+    for src in pl.range(tp_size):
         if src != my_rank:
             pld.system.wait(
                 signal=hidden_done,
                 offsets=[src, 0],
-                expected=DONE_VALUE,
+                expected=done_value,
                 cmp=pld.WaitCmp.Ge,
             )
 
@@ -218,14 +229,24 @@ def load_owner_hidden_step(
     owner_hidden: pl.Out[pl.Tensor[[T_DYN, D], pl.BF16]],
     hidden_window: pld.DistributedTensor[[TP_SIZE * T_MAX, D], pl.BF16],
     owner_rank: pl.Scalar[pl.INT32],
+    # trailing host knob: the window's row-block bound (not derivable from
+    # this step's operands alone — hidden_window folds tp_size * t_max)
+    t_max: int = T_MAX,
 ) -> pl.Tensor[[T_DYN, D], pl.BF16]:
-    t_dim = pl.tensor.dim(owner_hidden, 0)
-    row_base = owner_rank * T_MAX
+    # geometry from the operands' static shapes
+    d = pl.tensor.static_dim(owner_hidden, 1)
+    # tiling policy (shared with publish_hidden_step)
+    t_tile = 8
+    hidden_comm_chunk = 512
+    hidden_comm_blocks = d // hidden_comm_chunk
 
-    for t0 in pl.range(0, t_dim, T_TILE):
-        for kb in pl.range(HIDDEN_COMM_BLOCKS):
-            k0 = kb * HIDDEN_COMM_CHUNK
-            tile = pl.load(hidden_window, [row_base + t0, k0], [T_TILE, HIDDEN_COMM_CHUNK])
+    t_dim = pl.tensor.dim(owner_hidden, 0)
+    row_base = owner_rank * t_max
+
+    for t0 in pl.range(0, t_dim, t_tile):
+        for kb in pl.range(hidden_comm_blocks):
+            k0 = kb * hidden_comm_chunk
+            tile = pl.load(hidden_window, [row_base + t0, k0], [t_tile, hidden_comm_chunk])
             pl.store(tile, [t0, k0], owner_hidden)
     return owner_hidden
 
@@ -238,13 +259,21 @@ def route_logits_shard_step(
     owner_rank: pl.Scalar[pl.INT32],
     my_rank: pl.Scalar[pl.INT32],
 ) -> pl.Tensor[[T_DYN, VOCAB], pl.FP32]:
-    t_dim = pl.tensor.dim(logits, 0)
-    vocab_base = my_rank * VOCAB_PER_TP
+    # geometry from the operands' static shapes
+    vocab_per_tp = pl.tensor.static_dim(logits_shard, 1)
+    # tiling policy (shared with finish_logits_step)
+    t_tile = 8
+    vocab_chunk = 256  # main vocab tile width; tail handled separately
+    vocab_full_blocks = vocab_per_tp // vocab_chunk
+    vocab_tail = vocab_per_tp % vocab_chunk
 
-    for t0 in pl.range(0, t_dim, T_TILE):
-        for ob in pl.range(VOCAB_FULL_BLOCKS_PER_TP):
-            o0 = ob * VOCAB_CHUNK
-            tile = pl.load(logits_shard, [t0, o0], [T_TILE, VOCAB_CHUNK])
+    t_dim = pl.tensor.dim(logits, 0)
+    vocab_base = my_rank * vocab_per_tp
+
+    for t0 in pl.range(0, t_dim, t_tile):
+        for ob in pl.range(vocab_full_blocks):
+            o0 = ob * vocab_chunk
+            tile = pl.load(logits_shard, [t0, o0], [t_tile, vocab_chunk])
             if owner_rank == my_rank:
                 pl.store(tile, [t0, vocab_base + o0], logits)
             else:
@@ -255,9 +284,9 @@ def route_logits_shard_step(
                     offsets=[t0, vocab_base + o0],
                 )
 
-        if VOCAB_TAIL != 0:
-            tail_o0 = VOCAB_FULL_BLOCKS_PER_TP * VOCAB_CHUNK
-            tile = pl.load(logits_shard, [t0, tail_o0], [T_TILE, VOCAB_TAIL])
+        if vocab_tail != 0:
+            tail_o0 = vocab_full_blocks * vocab_chunk
+            tile = pl.load(logits_shard, [t0, tail_o0], [t_tile, vocab_tail])
             if owner_rank == my_rank:
                 pl.store(tile, [t0, vocab_base + tail_o0], logits)
             else:
@@ -277,45 +306,56 @@ def finish_logits_step(
     logits_done: pld.DistributedTensor[[TP_SIZE, 1], pl.INT32],
     my_rank: pl.Scalar[pl.INT32],
 ) -> pl.Tensor[[T_DYN, VOCAB], pl.FP32]:
+    # geometry from the operands' static shapes
+    tp_size = pl.tensor.static_dim(logits_done, 0)
+    vocab = pl.tensor.static_dim(logits, 1)
+    vocab_per_tp = vocab // tp_size
+    # tiling policy (shared with route_logits_shard_step)
+    t_tile = 8
+    vocab_chunk = 256
+    vocab_full_blocks = vocab_per_tp // vocab_chunk
+    vocab_tail = vocab_per_tp % vocab_chunk
+    done_value = 1
+
     t_dim = pl.tensor.dim(logits, 0)
-    for peer in pl.range(TP_SIZE):
+    for peer in pl.range(tp_size):
         if peer != my_rank:
             pld.system.notify(
                 target=logits_done,
                 peer=peer,
                 offsets=[my_rank, 0],
-                value=DONE_VALUE,
+                value=done_value,
                 op=pld.NotifyOp.Set,
             )
 
-    for src in pl.range(TP_SIZE):
+    for src in pl.range(tp_size):
         if src != my_rank:
             pld.system.wait(
                 signal=logits_done,
                 offsets=[src, 0],
-                expected=DONE_VALUE,
+                expected=done_value,
                 cmp=pld.WaitCmp.Ge,
             )
 
-    for t0 in pl.range(0, t_dim, T_TILE):
-        for src in pl.range(TP_SIZE):
+    for t0 in pl.range(0, t_dim, t_tile):
+        for src in pl.range(tp_size):
             if src != my_rank:
-                src_vocab_base = src * VOCAB_PER_TP
-                for ob in pl.range(VOCAB_FULL_BLOCKS_PER_TP):
-                    o0 = ob * VOCAB_CHUNK
+                src_vocab_base = src * vocab_per_tp
+                for ob in pl.range(vocab_full_blocks):
+                    o0 = ob * vocab_chunk
                     tile = pl.load(
                         logits_window,
                         [t0, src_vocab_base + o0],
-                        [T_TILE, VOCAB_CHUNK],
+                        [t_tile, vocab_chunk],
                     )
                     pl.store(tile, [t0, src_vocab_base + o0], logits)
 
-                if VOCAB_TAIL != 0:
-                    tail_o0 = VOCAB_FULL_BLOCKS_PER_TP * VOCAB_CHUNK
+                if vocab_tail != 0:
+                    tail_o0 = vocab_full_blocks * vocab_chunk
                     tile = pl.load(
                         logits_window,
                         [t0, src_vocab_base + tail_o0],
-                        [T_TILE, VOCAB_TAIL],
+                        [t_tile, vocab_tail],
                     )
                     pl.store(tile, [t0, src_vocab_base + tail_o0], logits)
     return logits
@@ -348,7 +388,7 @@ def lm_head_tp(
             logits = route_logits_shard_step(logits_shard, logits, logits_window, owner_rank, my_rank)
         else:
             owner_hidden = pl.create_tensor([t_dim, d], dtype=pl.BF16)
-            owner_hidden = load_owner_hidden_step(owner_hidden, hidden_window, owner_rank)
+            owner_hidden = load_owner_hidden_step(owner_hidden, hidden_window, owner_rank, t_max)
             logits_shard = lm_head(owner_hidden, lm_head_weight, logits_shard)
             logits = route_logits_shard_step(logits_shard, logits, logits_window, owner_rank, my_rank)
     logits = finish_logits_step(logits, logits_window, logits_done, my_rank)
