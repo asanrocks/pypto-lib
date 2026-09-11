@@ -241,14 +241,24 @@ def _ptoas_bin() -> str:
     raise SystemExit("error: no ptoas found (set PTOAS_ROOT or install /usr/local/ptoas/0.54)")
 
 
-def _ptoas_dump(ptoas: str, pto: pathlib.Path, dst: pathlib.Path) -> str | None:
-    r = subprocess.run([ptoas, str(pto), "-o", str(dst), *PTOAS_FLAGS],
+def _ptoas_run(ptoas: str, pto: pathlib.Path, out: pathlib.Path, tag: str) -> tuple[str | None, str]:
+    """One ptoas run; (dump text | None, normalized stderr)."""
+    r = subprocess.run([ptoas, str(pto), "-o", str(out / f"{tag}.out"), *PTOAS_FLAGS],
                        capture_output=True, text=True, timeout=600)
-    return dst.read_text() if r.returncode == 0 else None
+    if r.returncode != 0:
+        return None, r.stderr.replace(str(out), "")
+    return (out / f"{tag}.out").read_text(), ""
 
 
 def compare_ptoas(prog_a: Any, prog_b: Any) -> tuple[bool, str]:
-    """Byte-compare ptoas post-optimization dumps per matched kernel."""
+    """Byte-compare ptoas post-optimization dumps per matched kernel.
+
+    A kernel that fails to assemble on BOTH sides is *skipped*: it carries
+    no comparison evidence (the traced lane has known unassemblable kernel
+    classes), but its failure is not divergence either.  Any skip blocks a
+    PASS — equality of the differing region cannot be proven without it.
+    A kernel failing on one side only is a genuine difference.
+    """
     from pypto import ir
 
     ptoas = _ptoas_bin()
@@ -263,25 +273,33 @@ def compare_ptoas(prog_a: Any, prog_b: Any) -> tuple[bool, str]:
         only = sorted(set(trees["a"]) ^ set(trees["b"]))[:8]
         return False, f"unmatched compiled kernels: {only}"
 
-    same = diff = fail = 0
-    first = ""
+    same = diff = skipped = 0
+    first_diff = first_skip = ""
     for key in sorted(trees["a"]):
-        dumps = [_ptoas_dump(ptoas, trees[s][key], out / f"{s}.mlir") for s in ("a", "b")]
-        if any(d is None for d in dumps):
-            fail += 1
-            first = first or f"{key}: ptoas failed"
-        elif dumps[0] == dumps[1]:
+        dump_a, err_a = _ptoas_run(ptoas, trees["a"][key], out, "a")
+        dump_b, err_b = _ptoas_run(ptoas, trees["b"][key], out, "b")
+        if dump_a is None and dump_b is None:
+            skipped += 1
+            first_skip = first_skip or key
+        elif dump_a is None or dump_b is None:
+            diff += 1
+            first_diff = first_diff or f"{key} (one side fails to assemble)"
+        elif dump_a == dump_b:
             same += 1
         else:  # one retry — deterministic diffs persist, flakes do not
-            dumps = [_ptoas_dump(ptoas, trees[s][key], out / f"{s}r.mlir") for s in ("a", "b")]
-            if dumps[0] == dumps[1]:
+            dump_a, _ = _ptoas_run(ptoas, trees["a"][key], out, "ar")
+            dump_b, _ = _ptoas_run(ptoas, trees["b"][key], out, "br")
+            if dump_a == dump_b:
                 same += 1
             else:
                 diff += 1
-                first = first or key
+                first_diff = first_diff or key
     shutil.rmtree(out, ignore_errors=True)
-    ok = diff == 0 and fail == 0
-    return ok, f"{same} kernels same, {diff} diff, {fail} fail" + (f"; first: {first}" if first else "")
+    detail = (f"{same} kernels same, {diff} diff, {skipped} skipped(fail both sides)"
+              + (f"; first diff: {first_diff}" if first_diff else "")
+              + (f"; first skip: {first_skip}" if first_skip else ""))
+    ok = diff == 0 and skipped == 0
+    return ok, detail
 
 
 # ---------------------------------------------------------------------------
@@ -340,6 +358,8 @@ def main() -> int:
         print(f"{m:<16} {status:<12} {detail[:70]}  [{n_fns} fns]", flush=True)
         if status == "FAIL":
             failed = True
+            for part in detail.split(" | "):
+                print(f"    {part}")
 
     if failed:
         print(FAIL_GUIDANCE)
