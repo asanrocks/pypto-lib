@@ -43,7 +43,7 @@ from decode_attention_swa import (
     ROPE_HEAD_DIM,
     T,
     WIN as SWA_WIN,
-    attention_swa,
+    attention_swa_shim,
     build_tensor_specs as build_attention_tensor_specs,
 )
 from decode_attention_hca import (
@@ -332,7 +332,7 @@ def decode_fwd(
     x_attn1: pl.Tensor[[T, HC_MULT, D], pl.FP32] = pl.create_tensor([T, HC_MULT, D], dtype=pl.FP32)
     hidden: pl.Tensor[[T, HC_MULT, D], pl.FP32] = pl.create_tensor([T, HC_MULT, D], dtype=pl.FP32)
     with pl.scope():
-        attention_swa(
+        attention_swa_shim(
             x_hc,
             hc_attn_fn_l0, hc_attn_scale_l0, hc_attn_base_l0,
             attn_norm_w_l0, wq_a_l0, wq_b_l0, wq_b_scale_l0,
@@ -357,7 +357,7 @@ def decode_fwd(
             pl.cast(0, pl.INT32), num_tokens, my_rank, pl.cast(1, pl.INT32),
         )
     with pl.scope():
-        attention_swa(
+        attention_swa_shim(
             hidden,
             hc_attn_fn_l1, hc_attn_scale_l1, hc_attn_base_l1,
             attn_norm_w_l1, wq_a_l1, wq_b_l1, wq_b_scale_l1,

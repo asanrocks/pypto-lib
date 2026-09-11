@@ -51,6 +51,12 @@ from decode_attention_swa import (
     build_tensor_specs as build_swa_tensor_specs,
     golden_attention_swa,
 )
+from decode_attention_swa import sparse_attn_swa_shim
+from hc_pre import hc_pre
+from hc_post import hc_post_shim
+from qkv_proj_rope import qkv_proj_rope_shim
+from rmsnorm import rms_norm_shim
+from packs import HcMix, OProj, QkvRope, SwaKv
 from hc_head import golden_hc_head, hc_head
 from moe import (
     AUX_PAD,
@@ -168,28 +174,12 @@ def mtp_decode_layer(
     )
     x_attn = pl.create_tensor([T, HC_MULT, D], dtype=pl.FP32)
     attention_swa(
+        hc_pre, rms_norm_shim, qkv_proj_rope_shim, sparse_attn_swa_shim, hc_post_shim,
         projected_hidden,
-        hc_attn_fn,
-        hc_attn_scale,
-        hc_attn_base,
-        attn_norm_w,
-        wq_a,
-        wq_b,
-        wq_b_scale,
-        wkv,
-        gamma_cq,
-        gamma_ckv,
-        freqs_cos,
-        freqs_sin,
-        kv_cache,
-        swa_slot_mapping,
-        swa_indices,
-        swa_lens,
-        position_ids,
-        attn_sink,
-        wo_a,
-        wo_b,
-        wo_b_scale,
+        HcMix(hc_attn_fn, hc_attn_scale, hc_attn_base),
+        QkvRope(attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv, freqs_cos, freqs_sin),
+        SwaKv(kv_cache, swa_slot_mapping, swa_indices, swa_lens, position_ids),
+        attn_sink, OProj(wo_a, wo_b, wo_b_scale),
         x_attn,
     )
     moe(
