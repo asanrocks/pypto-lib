@@ -247,13 +247,13 @@ def decode_layer(
     elif layer_id % 2 == 1:
         attention_hca(
             hc_pre, rms_norm_shim, qkv_proj_rope_shim, compressor_ratio128_shim, sparse_attn_hca_shim, hc_post_shim,
-            x_hc, *hc, *qkv,
-            *CmpWeights(hca_cmp_wkv, hca_cmp_wgate, hca_cmp_ape, hca_cmp_norm_w),
-            *CmpState(hca_compress_state, hca_compress_state_block_table),
-            *pools,
-            *HcaSlots(ori_slot_mapping, window_swa_indices, window_swa_lens, hca_cmp_slot_mapping, hca_state_slot_mapping),
-            *seq,
-            attn_sink, *o, x_attn,
+            x_hc, hc, qkv,
+            CmpWeights(hca_cmp_wkv, hca_cmp_wgate, hca_cmp_ape, hca_cmp_norm_w),
+            CmpState(hca_compress_state, hca_compress_state_block_table),
+            pools,
+            HcaSlots(ori_slot_mapping, window_swa_indices, window_swa_lens, hca_cmp_slot_mapping, hca_state_slot_mapping),
+            seq,
+            attn_sink, o, x_attn,
         )
     else:
         attention_csa(

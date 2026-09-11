@@ -109,43 +109,15 @@ def attention_hca(
     sparse_attn_fn,
     hc_post_fn,
     x_hc,
-    hc_attn_fn,
-    hc_attn_scale,
-    hc_attn_base,
-    attn_norm_w,
-    wq_a,
-    wq_b,
-    wq_b_scale,
-    wkv,
-    gamma_cq,
-    gamma_ckv,
-    freqs_cos,
-    freqs_sin,
-    # main compressor (head_dim=HEAD_DIM, ratio=128, overlap=False)
-    cmp_wkv,
-    cmp_wgate,
-    cmp_ape,
-    cmp_norm_w,
-    compress_state,
-    compress_state_block_table,
-    # KV cache split into ori (sliding window) and cmp (compressed) pools to match sparse_attn's contract.
-    # cmp_kv is shared with the compressor: it writes the compressed row directly into this pool.
-    kv_cache,
-    cmp_kv,
-    cmp_block_table,
-    ori_slot_mapping,
-    window_swa_indices,
-    window_swa_lens,
-    cmp_slot_mapping,
-    state_slot_mapping,
-    position_ids,
-    kv_seq_lens,
-    # sparse_attn
+    hc,
+    qkv,
+    cmp_w,
+    cmp_state,
+    pools,
+    slots,
+    meta,
     attn_sink,
-    # o_proj (fused into sparse_attn)
-    wo_a,
-    wo_b,
-    wo_b_scale,
+    o,
     x_out,
     tokens=T,
     batch=B,
@@ -171,21 +143,23 @@ def attention_hca(
     ARGS — jit-inline hops whose own sub-kernel traces get fresh expansion
     contexts (the ``decode_indexer`` pattern). The tier-2 cleanup prefix
     inlines every hop away, so the net inlined program is the fully
-    flattened block. The value parameters keep the historical flat ABI
-    order (the pack unpacking at call sites binds unchanged); geometry is
-    host knobs lifted at the operand boundary.
+    flattened block. The value parameters are the block's operand groups
+    — ``HcMix``/``QkvRope``/``CmpWeights``/``CmpState``/``KvPools``/
+    ``HcaSlots``/``SeqMeta``/``OProj`` — packs cross the expansion edge
+    and the body references fields directly; geometry is host knobs
+    lifted at the operand boundary.
 
-    Contract: ``x_hc``/``x_out`` are ``[tokens, hc_mult, d]`` FP32; the
-    ``hc_attn_*``/qkv/o_proj groups are the ``HcMix``/``QkvRope``/
-    ``OProj`` vocabularies; ``cmp_*``/``compress_state*`` the ``CmpWeights``/
-    ``CmpState`` groups of the ratio-128 main compressor; the pools and
-    slots follow ``KvPools``/``HcaSlots``/``SeqMeta``. Staged contract:
-    ``tokens == batch * seq``, ``tokens % 8 == 0``.
+    Contract: ``x_hc``/``x_out`` are ``[tokens, hc_mult, d]`` FP32;
+    ``cmp_w`` is the ratio-128 main compressor (head_dim=HEAD_DIM,
+    overlap=False); ``pools`` splits the cache into ori (sliding window)
+    and cmp (compressed) pools — ``pools.cmp_kv`` is shared with the
+    compressor, which writes the compressed row directly into it.
+    Staged contract: ``tokens == batch * seq``, ``tokens % 8 == 0``.
     """
     x_mixed = pl.create_tensor([tokens, d], dtype=pl.BF16)
     post_t = pl.create_tensor([tokens, hc_mult], dtype=pl.FP32)
     comb_t = pl.create_tensor([tokens, hc_mult * hc_mult], dtype=pl.FP32)
-    hc_pre_fn(x_hc, hc_attn_fn, hc_attn_scale, hc_attn_base, x_mixed, post_t, comb_t)
+    hc_pre_fn(x_hc, hc.fn, hc.scale, hc.base, x_mixed, post_t, comb_t)
 
     rope_cos_t = pl.create_tensor([tokens, rope_dim], dtype=pl.BF16)
     rope_sin_t = pl.create_tensor([tokens, rope_dim], dtype=pl.BF16)
@@ -194,23 +168,23 @@ def attention_hca(
     with pl.at(level=pl.Level.CORE_GROUP, name_hint="hca_rope"):
         for b in pl.range(batch):
             first_t = b * seq
-            first_pos_b = pl.read(position_ids, [first_t])
+            first_pos_b = pl.read(meta.position_ids, [first_t])
             cmp_offset_b = compress_ratio - (first_pos_b % compress_ratio)
             cmp_pos_b = pl.cast(first_pos_b + cmp_offset_b - compress_ratio, pl.INDEX)
-            cmp_cos_row = freqs_cos[cmp_pos_b : cmp_pos_b + 1, 0 : rope_dim // 2]
-            cmp_sin_row = freqs_sin[cmp_pos_b : cmp_pos_b + 1, 0 : rope_dim // 2]
+            cmp_cos_row = qkv.freqs_cos[cmp_pos_b : cmp_pos_b + 1, 0 : rope_dim // 2]
+            cmp_sin_row = qkv.freqs_sin[cmp_pos_b : cmp_pos_b + 1, 0 : rope_dim // 2]
             cmp_cos[b : b + 1, 0 : rope_dim // 2] = pl.cast(cmp_cos_row, target_type=pl.FP32)
             cmp_sin[b : b + 1, 0 : rope_dim // 2] = pl.cast(cmp_sin_row, target_type=pl.FP32)
             for s in pl.range(seq):
                 t = b * seq + s
-                pos_b = pl.cast(pl.read(position_ids, [t]), pl.INDEX)
-                step_cos_row = pl.cast(freqs_cos[pos_b : pos_b + 1, 0 : rope_dim], target_type=pl.FP32)
-                step_sin_row = pl.cast(freqs_sin[pos_b : pos_b + 1, 0 : rope_dim], target_type=pl.FP32)
+                pos_b = pl.cast(pl.read(meta.position_ids, [t]), pl.INDEX)
+                step_cos_row = pl.cast(qkv.freqs_cos[pos_b : pos_b + 1, 0 : rope_dim], target_type=pl.FP32)
+                step_sin_row = pl.cast(qkv.freqs_sin[pos_b : pos_b + 1, 0 : rope_dim], target_type=pl.FP32)
                 rope_cos_t[t : t + 1, 0 : rope_dim] = pl.cast(step_cos_row, target_type=pl.BF16, mode="rint")
                 rope_sin_t[t : t + 1, 0 : rope_dim] = pl.cast(step_sin_row, target_type=pl.BF16, mode="rint")
 
     x_normed = pl.create_tensor([tokens, d], dtype=pl.BF16)
-    rms_tid = rms_fn(x_mixed, attn_norm_w, x_normed)
+    rms_tid = rms_fn(x_mixed, qkv.attn_norm_w, x_normed)
     # Defers kv_proj_matmul one hop behind rms_norm so qr_proj_matmul dispatches first.
     late_dep = pl.system.task_dummy(deps=[rms_tid])
     q = pl.create_tensor([tokens, h, head_dim], dtype=pl.BF16)
@@ -218,33 +192,33 @@ def attention_hca(
     qr = pl.create_tensor([tokens, q_lora], dtype=pl.INT8)        # unused on HCA path
     qr_scale = pl.create_tensor([tokens, 1], dtype=pl.FP32)
     qkv_fn(
-        x_normed, wq_a, wq_b, wq_b_scale, wkv,
+        x_normed, qkv.wq_a, qkv.wq_b, qkv.wq_b_scale, qkv.wkv,
         rope_cos_t, rope_sin_t,
-        gamma_cq, gamma_ckv,
+        qkv.gamma_cq, qkv.gamma_ckv,
         q, kv, qr, qr_scale,
         late_dep,
     )
 
-    kv_cache_flat = pl.reshape(kv_cache, [block_num * block_size, head_dim])
+    kv_cache_flat = pl.reshape(pools.kv_cache, [block_num * block_size, head_dim])
     for wb_blk in pl.spmd(tokens // HCA_WB_TOKEN_TILE, name_hint="hca_cache_writeback"):
         wb_t0 = wb_blk * HCA_WB_TOKEN_TILE
         for write_dt in pl.range(HCA_WB_TOKEN_TILE):
             write_t = wb_t0 + write_dt
-            write_row_i64 = pl.read(ori_slot_mapping, [write_t])
+            write_row_i64 = pl.read(slots.ori_slot_mapping, [write_t])
             if write_row_i64 >= 0:
                 write_row = pl.cast(write_row_i64, pl.INDEX)
                 kv_cache_flat[write_row : write_row + 1, 0 : head_dim] = kv[write_t : write_t + 1, 0 : head_dim]
 
     x_normed_bsd = pl.reshape(x_normed, [batch, seq, d])
     cmp_kv_proj = pl.create_tensor([batch, seq, head_dim], dtype=pl.FP32)
-    position_ids_bsd = pl.reshape(position_ids, [batch, seq])
-    cmp_slot_mapping_bsd = pl.reshape(cmp_slot_mapping, [batch, seq])
-    state_slot_mapping_bsd = pl.reshape(state_slot_mapping, [batch, seq])
+    position_ids_bsd = pl.reshape(meta.position_ids, [batch, seq])
+    cmp_slot_mapping_bsd = pl.reshape(slots.cmp_slot_mapping, [batch, seq])
+    state_slot_mapping_bsd = pl.reshape(slots.state_slot_mapping, [batch, seq])
     compressor_fn(
         x_normed_bsd, cmp_kv_proj,
-        compress_state, compress_state_block_table,
-        cmp_wkv, cmp_wgate, cmp_ape, cmp_norm_w,
-        cmp_cos, cmp_sin, cmp_kv,
+        cmp_state.state, cmp_state.block_table,
+        cmp_w.wkv, cmp_w.wgate, cmp_w.ape, cmp_w.norm_w,
+        cmp_cos, cmp_sin, pools.cmp_kv,
         position_ids_bsd, cmp_slot_mapping_bsd, state_slot_mapping_bsd,
         late_dep,
     )
@@ -262,11 +236,11 @@ def attention_hca(
             topk_t = topk_t0 + topk_dt
             if topk_t < tokens:
                 topk_b = topk_t // seq
-                topk_abs_pos = pl.read(position_ids, [topk_t])
+                topk_abs_pos = pl.read(meta.position_ids, [topk_t])
 
                 topk_cmp_valid = pl.min(
                     topk_limit,
-                    pl.min((topk_abs_pos + 1) // compress_ratio, pl.read(kv_seq_lens, [topk_b]) // compress_ratio),
+                    pl.min((topk_abs_pos + 1) // compress_ratio, pl.read(meta.kv_seq_lens, [topk_b]) // compress_ratio),
                 )
                 for topk_ck in pl.range(cmp_topk):
                     if topk_ck < topk_cmp_valid:
@@ -276,13 +250,13 @@ def attention_hca(
 
     # Flatten the paged caches to rows: the sparse-attn block contracts over flat
     # KV rows; pool capacity stays here with the cache owner.
-    kv_cache_flat = pl.reshape(kv_cache, [block_num * block_size, head_dim])
-    cmp_kv_flat = pl.reshape(cmp_kv, [cmp_block_num * block_size, head_dim])
+    kv_cache_flat = pl.reshape(pools.kv_cache, [block_num * block_size, head_dim])
+    cmp_kv_flat = pl.reshape(pools.cmp_kv, [cmp_block_num * block_size, head_dim])
     sparse_attn_fn(
-        q, kv_cache_flat, window_swa_indices,
-        cmp_kv_flat, cmp_block_table, topk_all,
+        q, kv_cache_flat, slots.window_swa_indices,
+        cmp_kv_flat, pools.cmp_block_table, topk_all,
         attn_sink, rope_cos_t, rope_sin_t,
-        wo_a, wo_b, wo_b_scale, attn_out,
+        o.wo_a, o.wo_b, o.wo_b_scale, attn_out,
     )
 
     hc_post_fn(attn_out, x_hc, post_t, comb_t, x_out)
@@ -337,20 +311,21 @@ def attention_hca_shim(
     cannot call another expansion, but it can call this jit-inline hop,
     whose own sub-kernel trace gets a fresh expansion context. The
     tier-2 cleanup prefix inlines the hop away. The flat parameters are
-    the historical jit-inline ABI verbatim.
+    the historical jit-inline ABI verbatim; the packs are built here —
+    the hop's flat ABI cannot carry them, the expansion edge can.
     """
     attention_hca(
         hc_pre, rms_norm_shim, qkv_proj_rope_shim, compressor_ratio128_shim, sparse_attn_hca_shim, hc_post_shim,
         x_hc,
-        hc_attn_fn, hc_attn_scale, hc_attn_base,
-        attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv, freqs_cos, freqs_sin,
-        cmp_wkv, cmp_wgate, cmp_ape, cmp_norm_w,
-        compress_state, compress_state_block_table,
-        kv_cache, cmp_kv, cmp_block_table,
-        ori_slot_mapping, window_swa_indices, window_swa_lens, cmp_slot_mapping, state_slot_mapping,
-        position_ids, kv_seq_lens,
+        HcMix(hc_attn_fn, hc_attn_scale, hc_attn_base),
+        QkvRope(attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv, freqs_cos, freqs_sin),
+        CmpWeights(cmp_wkv, cmp_wgate, cmp_ape, cmp_norm_w),
+        CmpState(compress_state, compress_state_block_table),
+        KvPools(kv_cache, cmp_kv, cmp_block_table),
+        HcaSlots(ori_slot_mapping, window_swa_indices, window_swa_lens, cmp_slot_mapping, state_slot_mapping),
+        SeqMeta(position_ids, kv_seq_lens),
         attn_sink,
-        wo_a, wo_b, wo_b_scale,
+        OProj(wo_a, wo_b, wo_b_scale),
         x_out,
     )
     return x_out
@@ -396,15 +371,15 @@ def attention_hca_test(
     attention_hca(
         hc_pre, rms_norm_shim, qkv_proj_rope_shim, compressor_ratio128_shim, sparse_attn_hca_shim, hc_post_shim,
         x_hc,
-        *HcMix(hc_attn_fn, hc_attn_scale, hc_attn_base),
-        *QkvRope(attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv, freqs_cos, freqs_sin),
-        *CmpWeights(cmp_wkv, cmp_wgate, cmp_ape, cmp_norm_w),
-        *CmpState(compress_state, compress_state_block_table),
-        *KvPools(kv_cache, cmp_kv, cmp_block_table),
-        *HcaSlots(ori_slot_mapping, window_swa_indices, window_swa_lens, cmp_slot_mapping, state_slot_mapping),
-        *SeqMeta(position_ids, kv_seq_lens),
+        HcMix(hc_attn_fn, hc_attn_scale, hc_attn_base),
+        QkvRope(attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv, freqs_cos, freqs_sin),
+        CmpWeights(cmp_wkv, cmp_wgate, cmp_ape, cmp_norm_w),
+        CmpState(compress_state, compress_state_block_table),
+        KvPools(kv_cache, cmp_kv, cmp_block_table),
+        HcaSlots(ori_slot_mapping, window_swa_indices, window_swa_lens, cmp_slot_mapping, state_slot_mapping),
+        SeqMeta(position_ids, kv_seq_lens),
         attn_sink,
-        *OProj(wo_a, wo_b, wo_b_scale),
+        OProj(wo_a, wo_b, wo_b_scale),
         x_out,
     )
     return x_out
