@@ -50,12 +50,33 @@ enforced or checkable by tooling in `scripts/model-verify/`:
 
 - **Knob-only bodies.** A kernel body reads only its own contract:
   parameters, body locals, callee references, and `pl.dynamic` extent
-  symbols. Module constants, config imports, and geometry derivations
-  never appear in a body — they are trailing defaulted host knobs whose
-  defaults bind once at module scope (the single-instantiation pattern),
-  threaded positionally by the composing layer. `scan_config_leaks.py`
-  AST-checks this and exits nonzero on a violation; run it on every
-  refactor commit.
+  symbols. Module constants and config imports never appear in a body.
+  `scan_config_leaks.py` AST-checks this and exits nonzero on a violation;
+  run it on every refactor commit.
+
+  **Geometry flows from operands, not defaults.** Where an operand carries
+  a dimension, the body reads it with the stdlib host-side queries —
+  `pl.tensor.static_shape(x)` unpacked when the operand is fully static,
+  per-axis `pl.tensor.static_dim(x, i)` on a static axis of a mixed tensor
+  (never `pl.tensor.dim`, which builds a staged IR extent and defeats the
+  unroller). Only what no operand carries stays a trailing defaulted host
+  knob: staging capacities (`t_max`, pool extents in the dynamic world),
+  factorizations the caller owns (`tokens = batch * seq`), selection
+  widths whose buffers the body creates (`idx_topk`, `cmp_topk`), and
+  algorithm scalars. Two world rules decide inferability:
+
+  - the **decode world is static-extent** — every operand dim is
+    inferable;
+  - the **prefill layer core is dynamic-extent** (`PREFILL_TOKENS_DYN`;
+    jit-inline shims specialize per caller arg types, so cache pools
+    arrive with dynamic extents) — there, capacities stay parameters but
+    *weight-derived* dims stay inferable (weights are static in both
+    worlds; `x_hc`'s trailing dims too).
+
+  One sharp edge: a body-top host binding must not share a name with a
+  loop-local rebinding in the same body — the staged-rebinding guardrail
+  fires and reads before the loop go unbound (rename the geometry local,
+  e.g. `n_heads`/`tokens`, as `qkv_proj_rope`/`decode_indexer` do).
 - **View-only per-layer slicing.** The FWD drivers contain no hand-written
   `pl.slice` — every per-layer weight/pool view goes through the
   `layer_view` vocabulary (`attn_head`/`attn_kv`/`attn_cmp_kv`/`attn_out`/
