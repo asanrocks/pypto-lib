@@ -43,9 +43,6 @@ def expert_shared(
     shared_w2,
     shared_w2_scale,
     sh,
-    t=T,
-    d=D,
-    moe_inter=MOE_INTER,
     swiglu_limit=SWIGLU_LIMIT,
     int8_scale_max=INT8_SCALE_MAX,
     int8_amax_eps=INT8_AMAX_EPS,
@@ -60,9 +57,13 @@ def expert_shared(
     ``[t, 1]`` FP32), the weight groups are ``[moe_inter, d]`` /
     ``[moe_inter]`` w1/w3 pairs and ``[d, moe_inter]`` / ``[d]`` w2 (all
     INT8/FP32), and ``sh`` is the ``[t, d]`` BF16 output buffer, written
-    whole. Staged contract: ``t <= 16`` (decode, one partial M-tile) or
-    ``t % 16 == 0`` (prefill, fully valid M-tiles).
+    whole. The geometry (``t``, ``d``, ``moe_inter``) is read from the
+    operands' static shapes. Staged contract: ``t <= 16`` (decode, one
+    partial M-tile) or ``t % 16 == 0`` (prefill, fully valid M-tiles).
     """
+    t = pl.tensor.static_dim(x_local_i8, 0)
+    d = pl.tensor.static_dim(x_local_i8, 1)
+    moe_inter = pl.tensor.static_dim(shared_w1, 0)
     # tiling policy (the block's own scheduling decision)
     sh_m_tile = 16
     sh_row_pad = 8

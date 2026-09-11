@@ -44,11 +44,7 @@ def expert_routed(
     routed_w2,
     routed_w2_scale,
     recv_y,
-    d=D,
-    moe_inter=MOE_INTER,
     swiglu_limit=SWIGLU_LIMIT,
-    n_local_experts=N_LOCAL_EXPERTS,
-    recv_max=RECV_MAX,
     int8_scale_max=INT8_SCALE_MAX,
     int8_amax_eps=INT8_AMAX_EPS,
 ):
@@ -65,8 +61,14 @@ def expert_routed(
     moe_inter]`` scales; w2 ``[n_local_experts, d, moe_inter]`` INT8 +
     ``[n_local_experts, d]`` scales), and ``recv_y`` the
     ``[n_local_experts, recv_max, d]`` BF16 output buffer, written whole.
-    Staged contract: ``recv_max`` a whole number of 16-row tiles.
+    The geometry (``d``, ``moe_inter``, ``n_local_experts``, ``recv_max``)
+    is read from ``recv_x``'s and ``routed_w1``'s static shapes. Staged
+    contract: ``recv_max`` a whole number of 16-row tiles.
     """
+    n_local_experts = pl.tensor.static_dim(recv_x, 0)
+    recv_max = pl.tensor.static_dim(recv_x, 1)
+    d = pl.tensor.static_dim(recv_x, 2)
+    moe_inter = pl.tensor.static_dim(routed_w1, 1)
     # tiling policy (the block's own scheduling decision)
     recv_tile = 16
     k_tile = 512
