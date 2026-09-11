@@ -32,6 +32,32 @@ retired verifier's constraints, several of which no longer bind):
   orchestrator is window allocs once, then `rank_loop(body)` running
   `body(r)` per rank.
 
+## The kernel-body contract discipline
+
+Two invariants hold across every traced kernel in this corpus, both
+enforced or checkable by tooling in `scripts/model-verify/`:
+
+- **Knob-only bodies.** A kernel body reads only its own contract:
+  parameters, body locals, callee references, and `pl.dynamic` extent
+  symbols. Module constants, config imports, and geometry derivations
+  never appear in a body — they are trailing defaulted host knobs whose
+  defaults bind once at module scope (the single-instantiation pattern),
+  threaded positionally by the composing layer. `scan_config_leaks.py`
+  AST-checks this and exits nonzero on a violation; run it on every
+  refactor commit.
+- **View-only per-layer slicing.** The FWD drivers contain no hand-written
+  `pl.slice` — every per-layer weight/pool view goes through the
+  `layer_view` vocabulary (`attn_head`/`attn_kv`/`attn_cmp_kv`/`attn_out`/
+  `layer_moe` in `layering.py`, the kind views driver-locally), emitted at
+  each call's statement position so the IR statement order is preserved.
+
+One sharp edge learned the hard way: moving a stacked pool into a pack
+that a driver splats (`*attn_stacks[r]`) reorders the driver's flat ABI —
+arg types shift position, and the Default pipeline does **not** absorb
+the reorder (RAW *and* OPT both fail). Pools that need a view without an
+ABI change get a standalone single-field pool pack (`CmpKvPool`) bound
+once in the driver body.
+
 ## What deliberately stays as it is
 
 - The `l3_*` → per-rank-kernel two-level structure (device placement
