@@ -63,7 +63,21 @@ v4-pro (AST, frozen) <--semantics--> tracing-v4-pro <--canonical IR--> refactor-
     the prefix's Simplify (and SSA re-materializes it as a loop-exit version
     copy), so the verifier's cleanup prefix now folds alias-lets both before
     and after the pipeline — copy folding is a pass concern by the language
-    contract; this is its minimal tier-2 form.
+    contract; this is its minimal tier-2 form. Two further refinements
+    (2026-09-10, the prefill leaf sweep): **a value-returning expansion
+    leaves a bare-Var `EvalStmt` residue at discarding call sites where
+    the inlined callee leaves none** — the trailing return must go bare
+    even when the module's own test wrapper returns the call value; the
+    wrapper then takes the statement-call + `return <out param>` form
+    (`prefill_sparse_attn`: the value form left exactly one extra
+    `EvalStmt` before each driver's return). And **the multi-value
+    assign-through return** (`prefill_compressor_ratio4`/`_ratio128`):
+    the expansion returns the raw flat buffers as a tuple, and every
+    caller unpacks to fresh single-def names (whose copy-lets fold in
+    tier 2) then rebinds the assign-through reshape views from them —
+    reproducing the baseline's inlined trailing rebinds at each call
+    site; a shared view-building helper would be per-occurrence
+    duplication, so each caller spells its own two reshapes.
   - Module groupings, single-layer test wrappers, and their `__main__`
     entrances are unconstrained by the gate (the device CI owns them).
   - A programmatic coverage check enforces that the entrance set
@@ -246,7 +260,20 @@ the touched module's entrance-parity record (see the ladder above).
 
 ## Parked units (attempted, reverted, root-caused)
 
-## Parked units (attempted, reverted, root-caused)
+**The indexer drivers and the attention drivers (parked 2026-09-10,
+not attempted — an architectural boundary, not a failure).** A module
+whose body calls an expansion callee cannot itself flip to
+`@pl.expand`: nested expansion is rejected (one expansion at a time
+per trace; probed — even callee-as-argument crossing hits the
+expansion-stack diagnostic, unlike the jit-inline callee crossing the
+fwd step expansions use). `decode_indexer` (calls `indexer_compressor`)
+and `prefill_indexer` (calls `prefill_indexer_compressor` once that
+leaf flips) are blocked until upstream nesting support or a
+placement-carrying mechanism. The six attention drivers are blocked
+the same way via `rmsnorm`/`qkv_proj_rope`/`hc_pre`/`hc_post`/
+compressor/sparse-attn callees. The flip frontier is therefore: all
+*leaves* whose callees are jit-inline or none — the mid-level tier
+needs an upstream mechanism first.
 
 **`sparse_attn_swa` shape inference (parked 2026-09-10).** The landed flip
 (commit 1 of the unit) keeps `t` as an explicit host knob. Promoting the knob
