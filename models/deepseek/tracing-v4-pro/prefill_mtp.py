@@ -73,8 +73,14 @@ from prefill_attention_swa import (
     golden_prefill_attention_swa,
     prefill_attention_swa,
 )
+
+from hc_post import hc_post_prefill_shim
+from hc_pre import hc_pre
+from qkv_proj_rope import materialize_rope_rows_shim, qkv_proj_rope_shim
+from prefill_sparse_attn import prefill_sparse_attn_shim
+from packs import HcMix, OProj, PrefillSwaKv, QkvRope
 from prefill_fwd import build_single_layer_tensor_specs
-from rmsnorm import golden_rms_norm, rms_norm
+from rmsnorm import golden_rms_norm, rms_norm, rms_norm_shim
 
 
 T = PREFILL_TOKENS
@@ -164,13 +170,12 @@ def mtp_prefill_fwd(
     )
 
     prefill_attention_swa(
+        hc_pre, rms_norm_shim, materialize_rope_rows_shim, qkv_proj_rope_shim, prefill_sparse_attn_shim, hc_post_prefill_shim,
         projected,
-        hc_attn_fn, hc_attn_scale, hc_attn_base, attn_norm_w,
-        wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv,
-        freqs_cos, freqs_sin,
-        kv_cache, ori_block_table, ori_slot_mapping,
-        position_ids,
-        attn_sink, wo_a, wo_b, wo_b_scale,
+        HcMix(hc_attn_fn, hc_attn_scale, hc_attn_base),
+        QkvRope(attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv, freqs_cos, freqs_sin),
+        PrefillSwaKv(kv_cache, ori_block_table, ori_slot_mapping, position_ids),
+        attn_sink, OProj(wo_a, wo_b, wo_b_scale),
         x_attn, nt,
     )
 

@@ -84,6 +84,7 @@ from packs import (
     OProj,
     PrefillCsaSlots,
     PrefillKvPools,
+    PrefillSwaKv,
     QkvRope,
 )
 from prefill_attention_hca import (
@@ -362,12 +363,12 @@ def prefill_layer_core(
             x_attn_tile = pl.create_tensor([TOK_TILE, HC_MULT, D], dtype=pl.FP32)
             if layer_id < 2:
                 prefill_attention_swa(
-                    x_hc_tile, hc_attn_fn, hc_attn_scale, hc_attn_base,
-                    attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv,
-                    freqs_cos, freqs_sin,
-                    kv_cache_req, ori_block_table_req, ori_slot_tile,
-                    position_ids_tile,
-                    attn_sink, wo_a, wo_b, wo_b_scale,
+                    hc_pre, rms_norm_shim, materialize_rope_rows_shim, qkv_proj_rope_shim, prefill_sparse_attn_shim, hc_post_prefill_shim,
+                    x_hc_tile,
+                    HcMix(hc_attn_fn, hc_attn_scale, hc_attn_base),
+                    QkvRope(attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv, freqs_cos, freqs_sin),
+                    PrefillSwaKv(kv_cache_req, ori_block_table_req, ori_slot_tile, position_ids_tile),
+                    attn_sink, OProj(wo_a, wo_b, wo_b_scale),
                     x_attn_tile, valid_n,
                 )
             elif layer_id % 2 == 1:
