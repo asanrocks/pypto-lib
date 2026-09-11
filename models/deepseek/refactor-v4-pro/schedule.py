@@ -30,10 +30,28 @@ namespaces, where their kernels capture them).
 
 from config import FLASH as MODEL_CONFIG
 
+# The counts are DERIVED from the model's compress-ratio table — the single
+# source of truth — not restated. The pattern check below is what makes the
+# kernels' dispatch arithmetic (decode_fwd/prefill_fwd unroll layers 0-1 as
+# swa, alternate csa(even)/hca(odd) over 2..FWD_LAST_LAYER-1, and finish with
+# a csa layer; decode_layer/prefill_layer dispatch by ``layer_id < 2`` and
+# ``layer_id % 2``) a faithful reading of the table rather than a parallel
+# copy of it.
+_RATIOS = MODEL_CONFIG.compress_ratios
+
 MODEL_NUM_LAYERS = MODEL_CONFIG.num_hidden_layers
-FWD_NUM_LAYERS = 43
-CSA_NUM_LAYERS = 21
-HCA_NUM_LAYERS = 20
+FWD_NUM_LAYERS = MODEL_NUM_LAYERS
+CSA_NUM_LAYERS = sum(ratio == 4 for ratio in _RATIOS[:FWD_NUM_LAYERS])
+HCA_NUM_LAYERS = sum(ratio == 128 for ratio in _RATIOS[:FWD_NUM_LAYERS])
+
+assert MODEL_NUM_LAYERS == 43, "DeepSeek-V4 Flash hidden layer count changed"
+assert len(_RATIOS) in (FWD_NUM_LAYERS, FWD_NUM_LAYERS + 1), "compress_ratios: hidden layers (+ optional MTP tail)"
+if len(_RATIOS) == FWD_NUM_LAYERS + 1:
+    assert _RATIOS[-1] == 0, "the table's extra entry is the MTP layer (ratio 0)"
+assert _RATIOS[:2] == (0, 0), "the first two layers must be swa (ratio 0)"
+assert _RATIOS[FWD_NUM_LAYERS - 1] == 4, "the final hidden layer must be csa (ratio 4)"
+assert all(_RATIOS[i] == 4 for i in range(2, FWD_NUM_LAYERS - 1, 2)), "even layers 2.. must be csa"
+assert all(_RATIOS[i] == 128 for i in range(3, FWD_NUM_LAYERS - 1, 2)), "odd layers 3.. must be hca"
 
 # FWD index of the last layer (indexes per-FWD-layer stacked weights, not csa order).
 FWD_LAST_LAYER = FWD_NUM_LAYERS - 1
@@ -41,9 +59,6 @@ FWD_LAST_LAYER = FWD_NUM_LAYERS - 1
 CSA_LAST_ORDER = CSA_NUM_LAYERS - 1
 # The packed FWD drivers' MoE epoch counter ends here (their unrolled-step bookkeeping).
 LAST_MOE_EPOCH = 2 * HCA_NUM_LAYERS + 3
-
-assert MODEL_NUM_LAYERS == 43, "DeepSeek-V4 Flash hidden layer count changed"
-assert CSA_NUM_LAYERS + HCA_NUM_LAYERS + 2 == FWD_NUM_LAYERS, "layer counts drifted"
 
 
 def validate_layer_id(layer_id):
