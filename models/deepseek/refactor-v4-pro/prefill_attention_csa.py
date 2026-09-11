@@ -290,13 +290,17 @@ def prefill_attention_csa(
             cmp_indices = pl.assemble(cmp_indices, cmp_row, [t_idx, 0])
 
     attn_out = pl.create_tensor([T, D], dtype=pl.BF16)
+    # Flatten the paged caches to rows: the sparse-attn block contracts over flat
+    # KV rows; pool capacity stays here with the cache owner.
+    ori_kv_flat = pl.reshape(kv_cache, [ORI_MAX_BLOCKS * BLOCK_SIZE, HEAD_DIM])
+    cmp_kv_flat = pl.reshape(cmp_kv, [CMP_BLOCK_NUM * BLOCK_SIZE, HEAD_DIM])
     prefill_sparse_attn(
-        q, kv_cache, swa_indices,
-        cmp_kv, cmp_block_table,
+        q, ori_kv_flat, swa_indices,
+        cmp_kv_flat, cmp_block_table,
         cmp_indices,
         attn_sink, num_tokens,
         rope_cos_t, rope_sin_t,
-        wo_a, wo_b, wo_b_scale, attn_out,
+        OProj(wo_a, wo_b, wo_b_scale), attn_out,
     )
 
     hc_post_prefill(attn_out, x_hc, post, comb, x_out, num_tokens)
