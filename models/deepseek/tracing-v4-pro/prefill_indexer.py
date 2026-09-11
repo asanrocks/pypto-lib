@@ -14,7 +14,6 @@ indices consumed by packed CSA prefill sparse attention.
 
 import pypto.language as pl
 
-from packs import CmpState, CmpWeights
 
 from config import (
     FLASH as M,
