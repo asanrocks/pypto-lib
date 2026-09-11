@@ -120,6 +120,7 @@ from prefill_attention_csa import (
     START_POS,
     build_tensor_specs as build_csa_attention_tensor_specs,
     prefill_attention_csa,
+    prefill_attention_csa_shim,
 )
 from hc_head import hc_head
 from rmsnorm import rms_norm
@@ -517,23 +518,32 @@ def prefill_fwd(
         x_attn_csa: pl.Tensor[[T, HC_MULT, D], pl.FP32] = pl.create_tensor([T, HC_MULT, D], dtype=pl.FP32)
         hidden_mid: pl.Tensor[[T, HC_MULT, D], pl.FP32] = pl.create_tensor([T, HC_MULT, D], dtype=pl.FP32)
         with pl.scope():
-            prefill_attention_csa(
-                hc_pre, rms_norm_shim, materialize_rope_rows_shim, qkv_proj_rope_shim_prefill, prefill_compressor_ratio4_shim, prefill_indexer_shim, prefill_sparse_attn_shim, hc_post_prefill_shim,
+            # Through the flat jit-inline hop (like the swa/hca paths) so the
+            # program shape matches the step-driven refactored corpus — the
+            # expansion-direct call left this one path flattened at collection.
+            prefill_attention_csa_shim(
                 hidden,
-                HcMix(hc_attn_fn_csa, hc_attn_scale_csa, hc_attn_base_csa),
-                QkvRope(attn_norm_w_csa, wq_a_csa, wq_b_csa, wq_b_scale_csa, wkv_csa,
-                        gamma_cq_csa, gamma_ckv_csa, freqs_cos, freqs_sin),
-                CmpWeights(csa_cmp_wkv_csa, csa_cmp_wgate_csa, csa_cmp_ape_csa, csa_cmp_norm_w_csa),
-                CmpState(csa_compress_state_csa, csa_compress_state_block_table),
-                IdxWeights(csa_idx_wq_b_csa, csa_idx_wq_b_scale_csa, csa_weights_proj_csa, csa_hadamard_idx_csa),
-                CmpWeights(csa_inner_wkv_csa, csa_inner_wgate_csa, csa_inner_ape_csa, csa_inner_norm_w_csa),
-                CmpState(csa_inner_compress_state_csa, csa_inner_compress_state_block_table),
-                PrefillKvPools(kv_cache_csa, ori_slot_mapping, ori_block_table, cmp_kv_csa, cmp_block_table),
-                IdxKv(idx_kv_cache_csa, idx_kv_scale_csa, idx_block_table),
-                PrefillCsaSlots(position_ids, csa_cmp_slot_mapping, csa_idx_slot_mapping,
-                                csa_state_slot_mapping, csa_inner_state_slot_mapping),
+                hc_attn_fn_csa, hc_attn_scale_csa, hc_attn_base_csa,
+                attn_norm_w_csa,
+                wq_a_csa, wq_b_csa, wq_b_scale_csa,
+                wkv_csa,
+                gamma_cq_csa, gamma_ckv_csa,
+                freqs_cos, freqs_sin,
+                csa_cmp_wkv_csa, csa_cmp_wgate_csa, csa_cmp_ape_csa, csa_cmp_norm_w_csa,
+                csa_compress_state_csa, csa_compress_state_block_table,
+                csa_hadamard_idx_csa,
+                csa_idx_wq_b_csa, csa_idx_wq_b_scale_csa, csa_weights_proj_csa,
+                csa_inner_wkv_csa, csa_inner_wgate_csa, csa_inner_ape_csa, csa_inner_norm_w_csa,
+                csa_inner_compress_state_csa, csa_inner_compress_state_block_table,
+                kv_cache_csa,
+                ori_block_table, ori_slot_mapping,
+                cmp_kv_csa, cmp_block_table,
+                idx_kv_cache_csa, idx_kv_scale_csa, idx_block_table,
+                position_ids,
+                csa_cmp_slot_mapping, csa_idx_slot_mapping,
+                csa_state_slot_mapping, csa_inner_state_slot_mapping,
                 attn_sink_csa,
-                OProj(wo_a_csa, wo_b_csa, wo_b_scale_csa),
+                wo_a_csa, wo_b_csa, wo_b_scale_csa,
                 x_attn_csa, nt,
             )
         with pl.scope():
@@ -679,23 +689,30 @@ def prefill_fwd(
     shared_w2_scale_last: pl.Tensor[[D], pl.FP32] = pl.slice(shared_w2_scale, [D], [csa_layer_last * D])
     x_attn_last: pl.Tensor[[T, HC_MULT, D], pl.FP32] = pl.create_tensor([T, HC_MULT, D], dtype=pl.FP32)
     with pl.scope():
-        prefill_attention_csa(
-            hc_pre, rms_norm_shim, materialize_rope_rows_shim, qkv_proj_rope_shim_prefill, prefill_compressor_ratio4_shim, prefill_indexer_shim, prefill_sparse_attn_shim, hc_post_prefill_shim,
+        # Flat jit-inline hop, matching the loop path above.
+        prefill_attention_csa_shim(
             hidden,
-            HcMix(hc_attn_fn_last, hc_attn_scale_last, hc_attn_base_last),
-            QkvRope(attn_norm_w_last, wq_a_last, wq_b_last, wq_b_scale_last, wkv_last,
-                    gamma_cq_last, gamma_ckv_last, freqs_cos, freqs_sin),
-            CmpWeights(csa_cmp_wkv_last, csa_cmp_wgate_last, csa_cmp_ape_last, csa_cmp_norm_w_last),
-            CmpState(csa_compress_state_last, csa_compress_state_block_table),
-            IdxWeights(csa_idx_wq_b_last, csa_idx_wq_b_scale_last, csa_weights_proj_last, csa_hadamard_idx_last),
-            CmpWeights(csa_inner_wkv_last, csa_inner_wgate_last, csa_inner_ape_last, csa_inner_norm_w_last),
-            CmpState(csa_inner_compress_state_last, csa_inner_compress_state_block_table),
-            PrefillKvPools(kv_cache_last, ori_slot_mapping, ori_block_table, cmp_kv_last, cmp_block_table),
-            IdxKv(idx_kv_cache_last, idx_kv_scale_last, idx_block_table),
-            PrefillCsaSlots(position_ids, csa_cmp_slot_mapping, csa_idx_slot_mapping,
-                            csa_state_slot_mapping, csa_inner_state_slot_mapping),
+            hc_attn_fn_last, hc_attn_scale_last, hc_attn_base_last,
+            attn_norm_w_last,
+            wq_a_last, wq_b_last, wq_b_scale_last,
+            wkv_last,
+            gamma_cq_last, gamma_ckv_last,
+            freqs_cos, freqs_sin,
+            csa_cmp_wkv_last, csa_cmp_wgate_last, csa_cmp_ape_last, csa_cmp_norm_w_last,
+            csa_compress_state_last, csa_compress_state_block_table,
+            csa_hadamard_idx_last,
+            csa_idx_wq_b_last, csa_idx_wq_b_scale_last, csa_weights_proj_last,
+            csa_inner_wkv_last, csa_inner_wgate_last, csa_inner_ape_last, csa_inner_norm_w_last,
+            csa_inner_compress_state_last, csa_inner_compress_state_block_table,
+            kv_cache_last,
+            ori_block_table, ori_slot_mapping,
+            cmp_kv_last, cmp_block_table,
+            idx_kv_cache_last, idx_kv_scale_last, idx_block_table,
+            position_ids,
+            csa_cmp_slot_mapping, csa_idx_slot_mapping,
+            csa_state_slot_mapping, csa_inner_state_slot_mapping,
             attn_sink_last,
-            OProj(wo_a_last, wo_b_last, wo_b_scale_last),
+            wo_a_last, wo_b_last, wo_b_scale_last,
             x_attn_last, nt,
         )
     with pl.scope():
