@@ -288,6 +288,23 @@ with NO hop (the hop is only needed for expansion callees), and the
 debugging recipe — dump_fn_diff.py's kind-sequence walk survives the
 printer crash that breaks inspect_module_diff.py on unrolled loops.
 
+A second probe (same day) re-tested the verifier-side escape: an
+**identity-restricted reshape round-trip fold** in the tier-2 folder
+(``v2 = reshape(v1)``, ``v1 = reshape(w)`` with ``v2``'s shape equal to
+``w``'s declared shape → ``v2`` aliases ``w``; provably the same buffer).
+It collapses the csa rebind wall itself (both sides reduce to the
+un-rebound var), but it still fires ASYMMETRICALLY at the entrances —
+first probe: prefill_fwd's ``idx_kv_scale`` chain folds on the tracing
+side (the jit-inline indexer's InOut writes keep the flat single-def
+across the double inline) but not on the refactor side (the expansion
+boundary splits the def), landing one extra statement and flipping
+prefill_fwd DIFFER. Restricting to the identity case does not fix the
+asymmetry — it is def-structural, not shape-structural. Confirms the
+earlier conclusion: this fold needs mapper-awareness (a fold whose
+firing depends on def counts cannot be a symmetric normalizer across
+corpora with different boundary structures); the mirror is the
+source-level fix.
+
 **The attention drivers (parked 2026-09-10; `decode_attention_swa` landed
 same day — see below).** A module whose body calls an expansion
 callee cannot itself flip to `@pl.expand` directly: nested expansion is
