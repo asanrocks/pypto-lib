@@ -35,15 +35,18 @@ assert (PREFILL_BATCH * PREFILL_SEQ) % T_TILE == 0
 
 
 @pl.expand
-def hc_post(x, residual, post, comb, y, d=D, hc_mult=HC_MULT, t_tile=T_TILE):
+def hc_post(x, residual, post, comb, y, t_tile=T_TILE):
     """Combine a sublayer output with its hc-residual (post-mix), decode form.
 
     Contract: ``x`` is ``[T, d]`` BF16; ``residual``/``y`` are ``[T, hc_mult, d]``
     FP32; ``post`` is ``[T, hc_mult]``; ``comb`` is ``[T, hc_mult * hc_mult]``
-    (row-major ``in_h * hc_mult + out_h``). ``T % t_tile == 0``. Geometry and
-    tiling are host knobs lifted at the operand boundary; ``hc_dim`` is
+    (row-major ``in_h * hc_mult + out_h``). ``T % t_tile == 0``. The geometry
+    (``hc_mult``, ``d``) is read from ``residual``'s static shape; the token
+    extent stays a staged runtime dim; tiling is a host knob. ``hc_dim`` is
     derived (``hc_mult * d``), never captured.
     """
+    hc_mult = pl.tensor.static_dim(residual, 1)
+    d = pl.tensor.static_dim(residual, 2)
     hc_dim = hc_mult * d
     t_dim = pl.tensor.dim(x, 0)
 
@@ -95,14 +98,17 @@ def hc_post_shim(
 @pl.expand
 def hc_post_prefill(
     x, residual, post, comb, y, num_tokens,
-    d=D, hc_mult=HC_MULT, t_tile=T_TILE,
+    t_tile=T_TILE,
     fill_t_tile=INACTIVE_FILL_T_TILE, fill_d_tile=INACTIVE_FILL_D_TILE,
 ):
     """Prefill post-mix: compute the active prefix, zero-fill the static tail.
 
     Same contract as ``hc_post`` plus ``num_tokens`` (staged INT32) and the
-    inactive-tail fill tiling (``fill_d_tile`` must divide ``d``).
+    inactive-tail fill tiling (``fill_d_tile`` must divide ``d``). The
+    geometry (``hc_mult``, ``d``) is read from ``residual``'s static shape.
     """
+    hc_mult = pl.tensor.static_dim(residual, 1)
+    d = pl.tensor.static_dim(residual, 2)
     hc_dim = hc_mult * d
     t_dim = pl.tensor.dim(x, 0)
     active_tokens = pl.cast(num_tokens, pl.INDEX)
