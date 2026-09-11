@@ -385,8 +385,8 @@ def _int8_quant_per_row(x):
     import torch
 
     rows = x.float().reshape(-1, x.shape[-1])
-    amax = rows.abs().amax(dim=-1, keepdim=True).clamp_min(int8_amax_eps)
-    scale_quant = int8_scale_max / amax
+    amax = rows.abs().amax(dim=-1, keepdim=True).clamp_min(INT8_AMAX_EPS)
+    scale_quant = INT8_SCALE_MAX / amax
     out_i8 = torch.round(rows * scale_quant).to(torch.int32).to(torch.float16).to(torch.int8)
     scale_dequant = 1.0 / scale_quant
     return out_i8.reshape_as(x), scale_dequant.reshape(*x.shape[:-1], 1)
@@ -429,7 +429,7 @@ def golden_prefill_indexer_core(tensors):
     position_ids = tensors["position_ids"].long()
     rd = ROPE_HEAD_DIM
     cmp_topk_indices = torch.full((T, IDX_TOPK), -1, dtype=torch.int32)
-    score_full = torch.full((T, INDEXER_SCORE_CAP), fp32_neg_inf, dtype=torch.float32)
+    score_full = torch.full((T, INDEXER_SCORE_CAP), FP32_NEG_INF, dtype=torch.float32)
     visible = ((position_ids + 1) // COMPRESS_RATIO).clamp(max=INDEXER_SCORE_CAP)
     max_visible = int(visible[:num_tokens].max().item()) if num_tokens > 0 else 0
     if max_visible == 0:
@@ -456,11 +456,11 @@ def golden_prefill_indexer_core(tensors):
 
     # C8: the compressor already stored INT8 KV + a per-position dequant scale. Gather both in
     # compressed-position order through the paged block table (no score-time re-quant).
-    cache_flat_i8 = tensors["idx_kv_cache"].reshape(idx_cache_block_num * block_size, IDX_HEAD_DIM)
-    scale_flat = tensors["idx_kv_scale"].float().reshape(idx_cache_block_num * block_size, 1)
+    cache_flat_i8 = tensors["idx_kv_cache"].reshape(PREFILL_IDX_BLOCK_NUM * BLOCK_SIZE, IDX_HEAD_DIM)
+    scale_flat = tensors["idx_kv_scale"].float().reshape(PREFILL_IDX_BLOCK_NUM * BLOCK_SIZE, 1)
     idx_block_table = tensors["idx_block_table"]
     rows = [
-        int(idx_block_table[c // block_size].item()) * block_size + (c % block_size)
+        int(idx_block_table[c // BLOCK_SIZE].item()) * BLOCK_SIZE + (c % BLOCK_SIZE)
         for c in range(max_visible)
     ]
     kv_i8 = torch.stack([cache_flat_i8[r] for r in rows], dim=0).to(torch.int32)  # [max_visible, dim]
@@ -477,7 +477,7 @@ def golden_prefill_indexer_core(tensors):
 
     # Per-token causal mask, then top-k over the visible compressed positions.
     col = torch.arange(max_visible).unsqueeze(0)
-    score = score.masked_fill(col >= visible.unsqueeze(1), fp32_neg_inf)
+    score = score.masked_fill(col >= visible.unsqueeze(1), FP32_NEG_INF)
     score_full[:, :max_visible] = score
     for t in range(num_tokens):
         k = int(min(INDEXER_TOPK_CAP, int(visible[t].item())))
