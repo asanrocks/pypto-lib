@@ -158,12 +158,13 @@ def mtp_prefill_fwd(
     num_tokens: pl.Scalar[pl.INT32],
     t: int = T,
     hc_mult: int = HC_MULT,
+    d: int = D,
     layer_id: int = MTP_LAYER_ID,
     moe_epoch: int = MTP_MOE_EPOCH,
 ) -> pl.Tensor[[T, D], pl.BF16]:
     nt: pl.Scalar[pl.INT32] = num_tokens
-    projected = pl.create_tensor([t, hc_mult, D], dtype=pl.FP32)
-    x_attn = pl.create_tensor([t, hc_mult, D], dtype=pl.FP32)
+    projected = pl.create_tensor([t, hc_mult, d], dtype=pl.FP32)
+    x_attn = pl.create_tensor([t, hc_mult, d], dtype=pl.FP32)
 
     mtp_projection(
         hidden_states, prev_hidden_states,
@@ -194,7 +195,7 @@ def mtp_prefill_fwd(
         pl.cast(layer_id, pl.INT32), nt, my_rank, pl.cast(moe_epoch, pl.INT32),
     )
 
-    x_head = pl.create_tensor([t, D], dtype=pl.BF16)
+    x_head = pl.create_tensor([t, d], dtype=pl.BF16)
     hc_head(pre_hc_hidden_out, mtp_hc_head_fn, mtp_hc_head_scale, mtp_hc_head_base, x_head)
     rms_norm(x_head, mtp_norm_w, hidden_out)
     return hidden_out
@@ -317,7 +318,7 @@ def l3_mtp_prefill_fwd(
             pld.window(combine_arrived_buf, [N_RANKS, 1], dtype=pl.INT32),
             r,
             num_tokens,
-            T, HC_MULT, MTP_LAYER_ID, MTP_MOE_EPOCH,
+            T, HC_MULT, D, MTP_LAYER_ID, MTP_MOE_EPOCH,
             device=r,
         )
     )
