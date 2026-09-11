@@ -15,114 +15,143 @@ from config import (FLASH as M, MOE_TOKENS, FP32_NEG_INF,
                     INT8_SCALE_MAX, INT8_AMAX_EPS)
 
 
-# model config
-T = MOE_TOKENS
-D = M.hidden_size
-NORM_EPS = M.rms_norm_eps
+# model config — the block's single instantiation below is this module's
+# only config read; the kernel itself is a pure function of its contract.
 # Routing space: every rank routes over the full global expert set so dispatch
 # can fan tokens across ranks. moe.py shrinks config.FLASH.n_routed_experts to
 # 32*EP before importing this module, so N_EXPERTS follows the active EP world.
+T = MOE_TOKENS
+D = M.hidden_size
+NORM_EPS = M.rms_norm_eps
 N_EXPERTS = M.n_routed_experts
 TOPK = M.num_experts_per_tok
 ROUTE_SCALE = M.routed_scaling_factor
 VOCAB = M.vocab_size
 N_HASH_LAYERS = M.num_hash_layers
 
-# tiling
-T_TILE = 8
-GATE_T_TILE = 8
+# tiling kept module-level where the test wrapper's fixture states it
 GATE_M_TILE = 16        # cube M-tile: matmul rows must be a multiple of 16 (fractal)
-GATE_N_TILE = 16        # expert columns per gate spmd block
-assert N_EXPERTS % GATE_N_TILE == 0
-T_PAD = ((T + GATE_M_TILE - 1) // GATE_M_TILE) * GATE_M_TILE
-D_TILE = 256
-ROW_PAD = 8
-FFN_REDUCE_TILE = D // ROW_PAD
-assert D % ROW_PAD == 0
-GATE_D_TILE = 2048
-assert D % GATE_D_TILE == 0, "gate K-loop must cover D"
-QUANT_TILE = 256
-SCORE_PAD = 256         # padded expert row for sort32 + mrgsort
-TOPK_PAD = 8            # TOPK padded to 32B-aligned width
-SORT_PAD = TOPK_PAD * 2 # (val, idx) interleaved slice width
-assert TOPK <= TOPK_PAD
 
-@pl.jit.inline
+
+@pl.expand
 def gate(
-    x_mixed: pl.Tensor[[T, D], pl.BF16],
-    norm_w: pl.Tensor[[D], pl.BF16],
-    gate_w: pl.Tensor[[N_EXPERTS, D], pl.FP32],
-    gate_bias: pl.Tensor[[N_EXPERTS], pl.FP32],
-    layer_id: pl.Scalar[pl.INT32],
-    num_tokens: pl.Scalar[pl.INT32],
-    tid2eid: pl.Tensor[[VOCAB, TOPK], pl.INT32],
-    input_ids: pl.Tensor[[T], pl.INT64],
-    x_norm_i8: pl.Tensor[[T, D], pl.INT8],
-    x_norm_scale: pl.Tensor[[T, 1], pl.FP32],
-    indices: pl.Tensor[[T, TOPK], pl.INT32],
-    weights: pl.Tensor[[T, TOPK], pl.FP32],
+    x_mixed,
+    norm_w,
+    gate_w,
+    gate_bias,
+    layer_id,
+    num_tokens,
+    tid2eid,
+    input_ids,
+    x_norm_i8,
+    x_norm_scale,
+    indices,
+    weights,
+    t=T,
+    d=D,
+    n_experts=N_EXPERTS,
+    topk=TOPK,
+    route_scale=ROUTE_SCALE,
+    norm_eps=NORM_EPS,
+    vocab=VOCAB,
+    n_hash_layers=N_HASH_LAYERS,
+    fp32_neg_inf=FP32_NEG_INF,
+    int8_scale_max=INT8_SCALE_MAX,
+    int8_amax_eps=INT8_AMAX_EPS,
 ):
+    """The MoE FFN router (RMSNorm + gate + topk + normalize), as an
+    expansion entrance (the body emits at each call site; the flat
+    jit-inline ABI is gone — the parameter order matches the historical
+    one so existing flat callers bind unchanged).
+
+    Contract: ``x_mixed`` is ``[t, d]`` BF16, ``norm_w`` is ``[d]`` BF16,
+    ``gate_w``/``gate_bias`` are ``[n_experts, d]`` / ``[n_experts]`` FP32,
+    ``layer_id``/``num_tokens`` are staged INT32 scalars (hash routing
+    applies to layers below ``n_hash_layers``; only ``num_tokens`` rows are
+    live), ``tid2eid`` is ``[vocab, topk]`` INT32, ``input_ids`` is
+    ``[t]`` INT64, and the four outputs are ``x_norm_i8`` ``[t, d]`` INT8,
+    ``x_norm_scale`` ``[t, 1]`` FP32, ``indices``/``weights``
+    ``[t, topk]`` INT32/FP32 — all written whole.
+    """
+    # tiling policy (the block's own scheduling decision)
+    t_tile = 8
+    gate_t_tile = 8
+    gate_m_tile = 16        # cube M-tile: matmul rows must be a multiple of 16 (fractal)
+    gate_n_tile = 16        # expert columns per gate spmd block
+    assert n_experts % gate_n_tile == 0
+    t_pad = ((t + gate_m_tile - 1) // gate_m_tile) * gate_m_tile
+    row_pad = 8
+    ffn_reduce_tile = d // row_pad
+    assert d % row_pad == 0
+    gate_d_tile = 2048
+    assert d % gate_d_tile == 0, "gate K-loop must cover d"
+    quant_tile = 256
+    score_pad = 256         # padded expert row for sort32 + mrgsort
+    topk_pad = 8            # topk padded to 32B-aligned width
+    sort_pad = topk_pad * 2 # (val, idx) interleaved slice width
+    assert topk <= topk_pad
+
     # Deferred RMSNorm (qwen3-style): store xg = x*gamma (NOT *inv_rms), because
     # the per-token positive scalar inv_rms factors out of everything downstream:
-    #   - gate logits: inv_rms * (xg @ gate_w.T)  -> applied as a [16,1] row-scale
+    #   - gate logits: inv_rms * (xg @ gate_w.t)  -> applied as a [16,1] row-scale
     #   - int8 quant : symmetric per-token quant of xg CANCELS inv_rms exactly;
     #                  inv_rms rides only x_norm_scale (= inv_rms * amax(xg)/127).
     # This lets sq_sum (needs raw x) and xg share ONE pass over x_mixed instead of
     # a sqsum pass followed by a separate normalize pass.
-    xg_buf = pl.create_tensor([T_PAD, D], dtype=pl.FP32)
-    inv_rms_buf = pl.create_tensor([T_PAD, 1], dtype=pl.FP32)
-    # per-token int8 quant scale (= INT8_SCALE_MAX / amax(xg)), computed in ffn_norm
+    xg_buf = pl.create_tensor([t_pad, d], dtype=pl.FP32)
+    inv_rms_buf = pl.create_tensor([t_pad, 1], dtype=pl.FP32)
+    # per-token int8 quant scale (= int8_scale_max / amax(xg)), computed in ffn_norm
     # and consumed by x_norm_quant so quant skips its own amax pass.
-    xn_scale_buf = pl.create_tensor([T_PAD, 1], dtype=pl.FP32)
-    route_scores_buf = pl.create_tensor([T_PAD, SCORE_PAD], dtype=pl.FP32)
-    biased_scores_buf = pl.create_tensor([T_PAD, SCORE_PAD], dtype=pl.FP32)
+    xn_scale_buf = pl.create_tensor([t_pad, 1], dtype=pl.FP32)
+    route_scores_buf = pl.create_tensor([t_pad, score_pad], dtype=pl.FP32)
+    biased_scores_buf = pl.create_tensor([t_pad, score_pad], dtype=pl.FP32)
     active_tokens = pl.cast(num_tokens, pl.INDEX)
     if active_tokens < 0:
         active_tokens = pl.cast(0, pl.INDEX)
-    if active_tokens > T:
-        active_tokens = pl.cast(T, pl.INDEX)
-    active_gate_tiles = (active_tokens + GATE_M_TILE - 1) // GATE_M_TILE
-    active_gate_tokens = active_gate_tiles * GATE_M_TILE
-    if active_gate_tokens > T:
-        active_gate_tokens = pl.cast(T, pl.INDEX)
+    if active_tokens > t:
+        active_tokens = pl.cast(t, pl.INDEX)
+    active_gate_tiles = (active_tokens + gate_m_tile - 1) // gate_m_tile
+    active_gate_tokens = active_gate_tiles * gate_m_tile
+    if active_gate_tokens > t:
+        active_gate_tokens = pl.cast(t, pl.INDEX)
 
     # One token per core with two-level full-row reductions.
-    norm_w_2d = pl.reshape(norm_w, [1, D])
+    norm_w_2d = pl.reshape(norm_w, [1, d])
     for tok in pl.spmd(active_gate_tokens, name_hint="ffn_norm", allow_early_resolve=True):
-        rms_x = pl.cast(pl.tile.load(x_mixed, [tok, 0], [1, D]), pl.FP32)
-        rms_w = pl.cast(pl.tile.load(norm_w_2d, [0, 0], [1, D]), pl.FP32)
+        rms_x = pl.cast(pl.tile.load(x_mixed, [tok, 0], [1, d]), pl.FP32)
+        rms_w = pl.cast(pl.tile.load(norm_w_2d, [0, 0], [1, d]), pl.FP32)
         xg = pl.mul(rms_x, rms_w)
-        pl.tile.store(xg, [tok, 0], xg_buf, shapes=[1, D])
+        pl.tile.store(xg, [tok, 0], xg_buf, shapes=[1, d])
 
-        sq_rows = pl.reshape(pl.mul(rms_x, rms_x), [ROW_PAD, FFN_REDUCE_TILE])
-        sq_partial_tmp = pl.create_tile([ROW_PAD, FFN_REDUCE_TILE], dtype=pl.FP32)
+        sq_rows = pl.reshape(pl.mul(rms_x, rms_x), [row_pad, ffn_reduce_tile])
+        sq_partial_tmp = pl.create_tile([row_pad, ffn_reduce_tile], dtype=pl.FP32)
         sq_partial = pl.row_sum(sq_rows, sq_partial_tmp)
-        sq_reduce = pl.create_tile([ROW_PAD, ROW_PAD], dtype=pl.FP32)
-        sq_reduce[0:1, :] = pl.reshape(sq_partial, [1, ROW_PAD])
-        sq_reduce = pl.set_validshape(sq_reduce, 1, ROW_PAD)
-        sq_sum_tmp = pl.create_tile([ROW_PAD, ROW_PAD], dtype=pl.FP32)
+        sq_reduce = pl.create_tile([row_pad, row_pad], dtype=pl.FP32)
+        sq_reduce[0:1, :] = pl.reshape(sq_partial, [1, row_pad])
+        sq_reduce = pl.set_validshape(sq_reduce, 1, row_pad)
+        sq_sum_tmp = pl.create_tile([row_pad, row_pad], dtype=pl.FP32)
         sq_sum = pl.row_sum(sq_reduce, sq_sum_tmp)
-        sq_sum = pl.set_validshape(pl.reshape(sq_sum, [1, ROW_PAD]), 1, 1)
-        inv_rms = pl.recip(pl.sqrt(pl.add(pl.mul(sq_sum, 1.0 / D), NORM_EPS)))
+        sq_sum = pl.set_validshape(pl.reshape(sq_sum, [1, row_pad]), 1, 1)
+        inv_rms = pl.recip(pl.sqrt(pl.add(pl.mul(sq_sum, 1.0 / d), norm_eps)))
         pl.tile.store(inv_rms, [tok, 0], inv_rms_buf, shapes=[1, 1])
 
-        xg_abs_rows = pl.reshape(pl.abs(xg), [ROW_PAD, FFN_REDUCE_TILE])
-        amax_partial_tmp = pl.create_tile([ROW_PAD, FFN_REDUCE_TILE], dtype=pl.FP32)
+        xg_abs_rows = pl.reshape(pl.abs(xg), [row_pad, ffn_reduce_tile])
+        amax_partial_tmp = pl.create_tile([row_pad, ffn_reduce_tile], dtype=pl.FP32)
         amax_partial = pl.row_max(xg_abs_rows, amax_partial_tmp)
-        amax_reduce = pl.create_tile([ROW_PAD, ROW_PAD], dtype=pl.FP32)
-        amax_reduce[0:1, :] = pl.reshape(amax_partial, [1, ROW_PAD])
-        amax_reduce = pl.set_validshape(amax_reduce, 1, ROW_PAD)
-        amax_tmp = pl.create_tile([ROW_PAD, ROW_PAD], dtype=pl.FP32)
+        amax_reduce = pl.create_tile([row_pad, row_pad], dtype=pl.FP32)
+        amax_reduce[0:1, :] = pl.reshape(amax_partial, [1, row_pad])
+        amax_reduce = pl.set_validshape(amax_reduce, 1, row_pad)
+        amax_tmp = pl.create_tile([row_pad, row_pad], dtype=pl.FP32)
         xg_amax = pl.row_max(amax_reduce, amax_tmp)
-        xg_amax = pl.set_validshape(pl.reshape(xg_amax, [1, ROW_PAD]), 1, 1)
-        amax_eps = pl.tile.full([1, ROW_PAD], dtype=pl.FP32, value=INT8_AMAX_EPS)
+        xg_amax = pl.set_validshape(pl.reshape(xg_amax, [1, row_pad]), 1, 1)
+        amax_eps = pl.tile.full([1, row_pad], dtype=pl.FP32, value=int8_amax_eps)
         amax_eps = pl.set_validshape(amax_eps, 1, 1)
         xg_amax = pl.maximum(xg_amax, amax_eps)
-        # quant scale = INT8_SCALE_MAX / amax(xg); dequant scale rides inv_rms.
-        scale_max = pl.tile.full([1, ROW_PAD], dtype=pl.FP32, value=INT8_SCALE_MAX)
+        # quant scale = int8_scale_max / amax(xg); dequant scale rides inv_rms.
+        scale_max = pl.tile.full([1, row_pad], dtype=pl.FP32, value=int8_scale_max)
         scale_max = pl.set_validshape(scale_max, 1, 1)
         xg_sq = pl.div(scale_max, xg_amax)
-        xg_dequant_scale = pl.mul(xg_amax, 1.0 / INT8_SCALE_MAX)
+        xg_dequant_scale = pl.mul(xg_amax, 1.0 / int8_scale_max)
         x_norm_dequant_scale = pl.mul(xg_dequant_scale, inv_rms)
         pl.tile.store(x_norm_dequant_scale, [tok, 0], x_norm_scale, shapes=[1, 1])
         pl.tile.store(xg_sq, [tok, 0], xn_scale_buf, shapes=[1, 1])
@@ -131,59 +160,59 @@ def gate(
     # cancels here (symmetric quant is invariant to a positive per-token scalar),
     # so x_norm_i8 = quant(xg). Early resolution lets the shared-expert chain
     # pre-stage before dispatch_push.
-    for t0 in pl.parallel(0, active_gate_tokens, T_TILE):
+    for t0 in pl.parallel(0, active_gate_tokens, t_tile):
         with pl.at(
             level=pl.Level.CORE_GROUP,
             name_hint="x_norm_quant",
             allow_early_resolve=True,
         ):
-            xn_sq_col = xn_scale_buf[t0 : t0 + T_TILE, 0:1]
-            for xq_b_k in pl.pipeline(0, D, QUANT_TILE, stage=2):
+            xn_sq_col = xn_scale_buf[t0 : t0 + t_tile, 0:1]
+            for xq_b_k in pl.pipeline(0, d, quant_tile, stage=2):
                 xn_q_scaled = pl.row_expand_mul(
-                    xg_buf[t0 : t0 + T_TILE, xq_b_k : xq_b_k + QUANT_TILE],
+                    xg_buf[t0 : t0 + t_tile, xq_b_k : xq_b_k + quant_tile],
                     xn_sq_col,
                 )
                 xn_q_i32 = pl.cast(xn_q_scaled, pl.INT32, mode="rint")
                 xn_q_half = pl.cast(xn_q_i32, pl.FP16, mode="round")
-                x_norm_i8[t0 : t0 + T_TILE, xq_b_k : xq_b_k + QUANT_TILE] = \
+                x_norm_i8[t0 : t0 + t_tile, xq_b_k : xq_b_k + quant_tile] = \
                     pl.cast(xn_q_half, pl.INT8, mode="trunc")
 
     # Pre-route setup: zero the inactive-token outputs and NEG_INF the biased pad
     # columns so the sort ranks pad experts last. Route write-backs are guarded to
     # active tokens, so the inactive-zero can run here rather than post-route.
     with pl.at(level=pl.Level.CORE_GROUP, name_hint="gate_pre_route"):
-        for zt in pl.range(T):
+        for zt in pl.range(t):
             if zt >= active_tokens:
                 pl.write(x_norm_scale, [zt, 0], pl.cast(0.0, pl.FP32))
-                for zk in pl.range(TOPK):
+                for zk in pl.range(topk):
                     pl.write(indices, [zt, zk], pl.cast(0, pl.INT32))
                     pl.write(weights, [zt, zk], pl.cast(0.0, pl.FP32))
-        if N_EXPERTS < SCORE_PAD:
-            biased_scores_buf[:, N_EXPERTS:SCORE_PAD] = \
-                pl.full([T_PAD, SCORE_PAD - N_EXPERTS], dtype=pl.FP32, value=FP32_NEG_INF)
+        if n_experts < score_pad:
+            biased_scores_buf[:, n_experts:score_pad] = \
+                pl.full([t_pad, score_pad - n_experts], dtype=pl.FP32, value=fp32_neg_inf)
 
-    # Gate matmul + post: x_norm @ gate_w.T → sqrt(softplus(logits)) (+bias).
-    # Fan the matmul over expert columns so each block computes a [GATE_M_TILE,
-    # GATE_N_TILE] slice on its own core; token-tile is the dynamic dim, so it
+    # Gate matmul + post: x_norm @ gate_w.t → sqrt(softplus(logits)) (+bias).
+    # Fan the matmul over expert columns so each block computes a [gate_m_tile,
+    # gate_n_tile] slice on its own core; token-tile is the dynamic dim, so it
     # stays outermost and // % divide by the compile-time GATE_N_BLOCKS.
-    GATE_N_BLOCKS = N_EXPERTS // GATE_N_TILE
+    GATE_N_BLOCKS = n_experts // gate_n_tile
     for gb_idx in pl.spmd(active_gate_tiles * GATE_N_BLOCKS, name_hint="gate", allow_early_resolve=True):
         tg = gb_idx // GATE_N_BLOCKS
         nb = gb_idx % GATE_N_BLOCKS
-        t1 = tg * GATE_M_TILE
-        n0 = nb * GATE_N_TILE
-        gp_bias_row = pl.reshape(gate_bias[n0 : n0 + GATE_N_TILE], [1, GATE_N_TILE])
-        gate_logits_tile = pl.create_tensor([GATE_M_TILE, GATE_N_TILE], dtype=pl.FP32)
-        for kb in pl.pipeline(0, D // GATE_D_TILE, stage=2):
-            gd_kd = kb * GATE_D_TILE
-            gd_x = xg_buf[t1 : t1 + GATE_M_TILE, gd_kd : gd_kd + GATE_D_TILE]
-            gd_w = gate_w[n0 : n0 + GATE_N_TILE, gd_kd : gd_kd + GATE_D_TILE]
+        t1 = tg * gate_m_tile
+        n0 = nb * gate_n_tile
+        gp_bias_row = pl.reshape(gate_bias[n0 : n0 + gate_n_tile], [1, gate_n_tile])
+        gate_logits_tile = pl.create_tensor([gate_m_tile, gate_n_tile], dtype=pl.FP32)
+        for kb in pl.pipeline(0, d // gate_d_tile, stage=2):
+            gd_kd = kb * gate_d_tile
+            gd_x = xg_buf[t1 : t1 + gate_m_tile, gd_kd : gd_kd + gate_d_tile]
+            gd_w = gate_w[n0 : n0 + gate_n_tile, gd_kd : gd_kd + gate_d_tile]
             if gd_kd == 0:
                 gate_logits_tile = pl.matmul(gd_x, gd_w, out_dtype=pl.FP32, b_trans=True)
             else:
                 gate_logits_tile = pl.matmul_acc(gate_logits_tile, gd_x, gd_w, b_trans=True)
-        # xg omitted inv_rms; logits = inv_rms * (xg @ gate_w.T). Per-token row-scale.
-        gate_logits_tile = pl.row_expand_mul(gate_logits_tile, inv_rms_buf[t1 : t1 + GATE_M_TILE, 0:1])
+        # xg omitted inv_rms; logits = inv_rms * (xg @ gate_w.t). Per-token row-scale.
+        gate_logits_tile = pl.row_expand_mul(gate_logits_tile, inv_rms_buf[t1 : t1 + gate_m_tile, 0:1])
         gp_relu = pl.maximum(gate_logits_tile, 0.0)
         gp_abs = pl.maximum(gate_logits_tile, pl.neg(gate_logits_tile))
         gp_softplus_log = pl.add(gp_relu, pl.log(pl.add(pl.exp(pl.neg(gp_abs)), 1.0)))
@@ -191,88 +220,85 @@ def gate(
         gp_neg_floor = pl.mul(gp_neg_floor_mask, pl.exp(pl.minimum(gate_logits_tile, 0.0)))
         gp_softplus = pl.maximum(gp_softplus_log, gp_neg_floor)
         gp_score = pl.sqrt(gp_softplus)
-        route_scores_buf[t1 : t1 + GATE_M_TILE, n0 : n0 + GATE_N_TILE] = gp_score
-        if layer_id >= N_HASH_LAYERS:
-            gp_bias = pl.col_expand_mul(pl.full([GATE_M_TILE, GATE_N_TILE], dtype=pl.FP32, value=1.0), gp_bias_row)
+        route_scores_buf[t1 : t1 + gate_m_tile, n0 : n0 + gate_n_tile] = gp_score
+        if layer_id >= n_hash_layers:
+            gp_bias = pl.col_expand_mul(pl.full([gate_m_tile, gate_n_tile], dtype=pl.FP32, value=1.0), gp_bias_row)
             gp_biased = pl.add(gp_score, gp_bias)
-            biased_scores_buf[t1 : t1 + GATE_M_TILE, n0 : n0 + GATE_N_TILE] = gp_biased
+            biased_scores_buf[t1 : t1 + gate_m_tile, n0 : n0 + gate_n_tile] = gp_biased
 
-    active_route_tiles = (active_tokens + GATE_T_TILE - 1) // GATE_T_TILE
+    active_route_tiles = (active_tokens + gate_t_tile - 1) // gate_t_tile
     # Hash layers index via tid2eid[input_ids]; score layers sort+gather.
-    if layer_id < N_HASH_LAYERS:
+    if layer_id < n_hash_layers:
         for th_idx in pl.spmd(active_route_tiles, name_hint="route_hash", allow_early_resolve=True):
-            t1 = th_idx * GATE_T_TILE
+            t1 = th_idx * gate_t_tile
             # eids from tid2eid[input_ids]: scalar lookup (dynamic row index) into a
-            # Tensor. tid2eid row load hits the 32B tile floor (TOPK*4=24B), so the
+            # Tensor. tid2eid row load hits the 32B tile floor (topk*4=24B), so the
             # index build stays scalar; the score fetch is a batched gather below.
-            # Tail [TOPK, TOPK_PAD) zeroed so fillpad drops it from the sum.
-            hs_idx_tile = pl.create_tensor([GATE_T_TILE, TOPK_PAD], dtype=pl.INT32)
-            for hs_tt in pl.range(GATE_T_TILE):
+            # Tail [topk, topk_pad) zeroed so fillpad drops it from the sum.
+            hs_idx_tile = pl.create_tensor([gate_t_tile, topk_pad], dtype=pl.INT32)
+            for hs_tt in pl.range(gate_t_tile):
                 hs_token = pl.cast(pl.read(input_ids, [t1 + hs_tt]), pl.INDEX)
-                for hs_k in pl.range(TOPK):
+                for hs_k in pl.range(topk):
                     pl.write(hs_idx_tile, [hs_tt, hs_k], pl.read(tid2eid, [hs_token, hs_k]))
-                for hs_pad_k in pl.range(TOPK, TOPK_PAD):
+                for hs_pad_k in pl.range(topk, topk_pad):
                     pl.write(hs_idx_tile, [hs_tt, hs_pad_k], pl.cast(0, pl.INT32))
             # Batched score gather (replaces per-eid scalar reads); set_validshape +
-            # fillpad zero the [TOPK, TOPK_PAD) tail so row_sum sees only TOPK.
-            local_scores = pl.create_tensor([GATE_T_TILE, SCORE_PAD], dtype=pl.FP32)
-            local_scores[:, :] = route_scores_buf[t1 : t1 + GATE_T_TILE, :]
+            # fillpad zero the [topk, topk_pad) tail so row_sum sees only topk.
+            local_scores = pl.create_tensor([gate_t_tile, score_pad], dtype=pl.FP32)
+            local_scores[:, :] = route_scores_buf[t1 : t1 + gate_t_tile, :]
             gather_all = pl.gather(local_scores, dim=-1, index=hs_idx_tile)
-            gather_valid = pl.set_validshape(gather_all, GATE_T_TILE, TOPK)
+            gather_valid = pl.set_validshape(gather_all, gate_t_tile, topk)
             hs_vals_pad = pl.fillpad(gather_valid, pad_value=pl.PadValue.zero)
             # Copy to dodge the tensor_view-vs-ptr SSA conflict between the gather
             # and the scalar pl.read below (pypto #1493).
-            hs_idx_read = pl.create_tensor([GATE_T_TILE, TOPK_PAD], dtype=pl.INT32)
+            hs_idx_read = pl.create_tensor([gate_t_tile, topk_pad], dtype=pl.INT32)
             hs_idx_read[:, :] = hs_idx_tile[:, :]
-            hs_denom = pl.reshape(pl.row_sum(hs_vals_pad), [GATE_T_TILE, 1])
-            hs_weights_pad = pl.mul(pl.row_expand_div(hs_vals_pad, hs_denom), ROUTE_SCALE)
-            for hs_wt_tt in pl.range(GATE_T_TILE):
+            hs_denom = pl.reshape(pl.row_sum(hs_vals_pad), [gate_t_tile, 1])
+            hs_weights_pad = pl.mul(pl.row_expand_div(hs_vals_pad, hs_denom), route_scale)
+            for hs_wt_tt in pl.range(gate_t_tile):
                 if t1 + hs_wt_tt < active_tokens:
-                    for hs_wt_k in pl.range(TOPK):
+                    for hs_wt_k in pl.range(topk):
                         pl.write(indices, [t1 + hs_wt_tt, hs_wt_k], pl.read(hs_idx_read, [hs_wt_tt, hs_wt_k]))
                         pl.write(weights, [t1 + hs_wt_tt, hs_wt_k], pl.read(hs_weights_pad, [hs_wt_tt, hs_wt_k]))
     else:
         for ts_idx in pl.spmd(active_route_tiles, name_hint="route_sort", allow_early_resolve=True):
-            t1 = ts_idx * GATE_T_TILE
+            t1 = ts_idx * gate_t_tile
             # topk_idx_tile stays Tensor (created here, not a pl.full Tile) so
             # the batched pl.gather below accepts it — Tile-against-Tensor src
             # is rejected.
-            topk_idx_tile = pl.create_tensor([GATE_T_TILE, TOPK_PAD], dtype=pl.INT32)
+            topk_idx_tile = pl.create_tensor([gate_t_tile, topk_pad], dtype=pl.INT32)
             # ptoas pto.tmrgsort requires src rows == 1; sort path iterates
             # row-by-row. sort32: [1,256]→[1,512] (8 runs of 64). mrgsort
             # format1 4-way: 8→2 runs of 256. format2 2-way: 2→1 run of 512.
-            for sr_tt in pl.range(GATE_T_TILE):
+            for sr_tt in pl.range(gate_t_tile):
                 sr_row = biased_scores_buf[t1 + sr_tt : t1 + sr_tt + 1, :]
-                sr_idx_init = pl.arange(0, [1, SCORE_PAD], dtype=pl.UINT32)
+                sr_idx_init = pl.arange(0, [1, score_pad], dtype=pl.UINT32)
                 sr_sorted = pl.sort32(sr_row, sr_idx_init)
                 sr_sorted = pl.mrgsort(sr_sorted, block_len=64)
                 sr_sorted = pl.mrgsort(sr_sorted[:, 0:256], sr_sorted[:, 256:512])
-                sr_pairs = sr_sorted[:, 0:SORT_PAD]
+                sr_pairs = sr_sorted[:, 0:sort_pad]
                 sr_i = pl.gather(sr_pairs, mask_pattern=pl.tile.MaskPattern.P1010, output_dtype=pl.INT32)
                 topk_idx_tile[sr_tt : sr_tt + 1, :] = sr_i
-            # Batched gather; set_validshape+fillpad zeros the [TOPK, TOPK_PAD)
-            # tail so the normalize sum below sees only real TOPK entries.
-            local_scores = pl.create_tensor([GATE_T_TILE, SCORE_PAD], dtype=pl.FP32)
-            local_scores[:, :] = route_scores_buf[t1 : t1 + GATE_T_TILE, :]
+            # Batched gather; set_validshape+fillpad zeros the [topk, topk_pad)
+            # tail so the normalize sum below sees only real topk entries.
+            local_scores = pl.create_tensor([gate_t_tile, score_pad], dtype=pl.FP32)
+            local_scores[:, :] = route_scores_buf[t1 : t1 + gate_t_tile, :]
             gather_all = pl.gather(local_scores, dim=-1, index=topk_idx_tile)
-            gather_valid = pl.set_validshape(gather_all, GATE_T_TILE, TOPK)
+            gather_valid = pl.set_validshape(gather_all, gate_t_tile, topk)
             topk_vals_pad = pl.fillpad(gather_valid, pad_value=pl.PadValue.zero)
             # Copy topk_idx_tile to dodge the tensor_view-vs-ptr SSA conflict
             # between sort's slice-assign and scalar pl.read (pypto #1493).
-            topk_idx_read = pl.create_tensor([GATE_T_TILE, TOPK_PAD], dtype=pl.INT32)
+            topk_idx_read = pl.create_tensor([gate_t_tile, topk_pad], dtype=pl.INT32)
             topk_idx_read[:, :] = topk_idx_tile[:, :]
-            nm_denom = pl.reshape(pl.row_sum(topk_vals_pad), [GATE_T_TILE, 1])
-            nm_weights_pad = pl.mul(pl.row_expand_div(topk_vals_pad, nm_denom), ROUTE_SCALE)
-            for nm_tt in pl.range(GATE_T_TILE):
+            nm_denom = pl.reshape(pl.row_sum(topk_vals_pad), [gate_t_tile, 1])
+            nm_weights_pad = pl.mul(pl.row_expand_div(topk_vals_pad, nm_denom), route_scale)
+            for nm_tt in pl.range(gate_t_tile):
                 if t1 + nm_tt < active_tokens:
-                    for nm_k in pl.range(TOPK):
+                    for nm_k in pl.range(topk):
                         pl.write(indices, [t1 + nm_tt, nm_k], pl.read(topk_idx_read, [nm_tt, nm_k]))
                         pl.write(weights, [t1 + nm_tt, nm_k], pl.read(nm_weights_pad, [nm_tt, nm_k]))
 
-    # The @pl.inline parser requires inline call expressions to have a return
-    # value. weights is convenient because it's already pl.Out and reads as
-    # the same SSA name on the caller side.
-    return weights
+    return
 
 
 @pl.jit
