@@ -21,7 +21,8 @@ retired verifier's constraints, several of which no longer bind):
   flat; a pack is the source-level grouping above that ABI, constructed
   from flat parameters, unpacked at call sites with `*pack` in field
   order. Nested packs flatten recursively; directions live in the flat
-  signatures.
+  signatures. Also hosts the `Staging` policy dataclass (caller-tweakable
+  staging capacity — see the capacity rule below).
 - **`tensor_pack.py`** — layer views generated from pack geometry via
   `layer_view(name, Stacks, View)`, prepared over the public entrance
   foundation (`TracedCallable.from_string` + `current_trace().expand`).
@@ -73,23 +74,25 @@ enforced or checkable by tooling in `scripts/model-verify/`:
     *weight-derived* dims stay inferable (weights are static in both
     worlds; `x_hc`'s trailing dims too).
 
-  **Staging capacities are live-token bounds, never cross-regime maxes.**
-  A capacity knob states the caller's live-token upper bound — per-world
-  policy, not `max(decode T, prefill T)`: `hc_head` derives it from the
-  operand's static token extent (no knob at all); `qkv_proj_rope`'s lane
-  shims bind their world's constant (`DECODE_TOKENS` /
-  `PREFILL_TOKENS`) because a jit-inline shim is eagerly traced against
-  its own `T_DYN` annotations — a shim lane cannot rely on
-  operand-derived statics; `lm_head`'s `l3` entrance sizes its TP windows
-  at its own `T`. The block itself rounds the bound up to its cube token
-  tile in-body (`hc_head`, `lm_head`'s matmul staging) and asserts it
-  against its token-tiling contract — callers never state padded
-  capacities. One hard-won edge: a capacity shrink can expose a hidden
+  **Staging capacities are tuned values, stated as `Staging` policy.** A
+  capacity knob (`t_max`-class) is performance-sensitive: the validated
+  deployment sizing is the historical cross-regime token max, and a value
+  change is a tuning decision that must be re-goldened on device — never a
+  refactor side effect. The policy is reified as the `Staging` dataclass
+  (`packs.py`): each block module states its single default instantiation
+  (`STAGING = Staging(t_max=T_MAX)` — the module's one config read), a
+  caller owning a different regime constructs its own instance and passes
+  it explicitly, and the block itself owns only the cube-tile rounding of
+  the stated capacity plus its token-tiling contract asserts (`hc_head`,
+  `qkv_proj_rope`, `lm_head`). A plain host value: `Staging` crosses
+  expansion boundaries directly, but the jit ABI takes the scalar
+  (`STAGING.t_max`) — in-trace jit calls accept only facades and host
+  scalars. Two hard-won edges: a capacity change can expose a hidden
   padding assumption (an internal scratch sized by the same knob but
-  written `t0 + matmul_t_tile` rows) — RAW lockstep cannot see
-  out-of-bounds scratch writes; the device golden is the check that
-  catches them (`lm_head`'s `logits_pad` overflow, caught and fixed this
-  way).
+  written `t0 + matmul_t_tile` rows — `lm_head`'s `logits_pad`, caught by
+  the device golden and now defensively padded in-body), and RAW lockstep
+  cannot see out-of-bounds scratch writes at all — the golden is the check
+  that catches them.
 
   One sharp edge: a body-top host binding must not share a name with a
   loop-local rebinding in the same body — the staged-rebinding guardrail

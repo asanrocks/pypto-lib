@@ -14,10 +14,10 @@ import dataclasses
 
 import pypto.language as pl
 
-from packs import Pack
+from packs import Pack, Staging
 
-from config import (FLASH as M, DECODE_TOKENS, PREFILL_TOKENS, DECODE_BATCH, DECODE_SEQ,
-                    PREFILL_BATCH, PREFILL_SEQ, INT8_SCALE_MAX, INT8_AMAX_EPS)
+from config import (FLASH as M, DECODE_BATCH, DECODE_SEQ, PREFILL_BATCH, PREFILL_SEQ,
+                    INT8_SCALE_MAX, INT8_AMAX_EPS)
 
 
 # Dynamic shape variables.
@@ -38,8 +38,12 @@ MAX_SEQ_LEN = M.max_position_embeddings
 # policy against its operands' geometry.
 KV_RMS_T_TILE = 8       # kv rms-norm + rope fused token (T) tile
 # The leaf test runs BOTH regimes (decode T=8, prefill T=128) through one
-# dynamic-extent kernel, so its staging bound is the cross-regime max.
+# dynamic-extent kernel, so the block's single staging instantiation is the
+# cross-regime max — the historical, device-validated sizing (see Staging:
+# resize only as a re-goldened tuning decision, never as a refactor side
+# effect; a regime-specific caller constructs its own instance).
 T_MAX = max(DECODE_BATCH * DECODE_SEQ, PREFILL_BATCH * PREFILL_SEQ)
+STAGING = Staging(t_max=T_MAX)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -116,7 +120,7 @@ def qkv_proj_rope(
     rope_sin,
     out,
     late_dep,
-    t_bound,
+    staging: Staging = STAGING,
     eps=EPS,
     int8_scale_max=INT8_SCALE_MAX,
     int8_amax_eps=INT8_AMAX_EPS,
@@ -130,12 +134,11 @@ def qkv_proj_rope(
     ``w.wq_a`` ``[d, q_lora]``, ``q_lora`` from its second dim,
     ``head_dim`` from ``w.wkv`` ``[d, head_dim]``, ``n_heads`` from ``out.q``
     ``[T, h, head_dim]``, ``rope_dim`` from ``rope_cos`` ``[T, rope_dim]``;
-    ``nope_dim`` is derived (``head_dim - rope_dim``). ``t_bound`` is the
-    caller's live-token upper bound — the token extent is a staged runtime
-    dim, so no operand carries it; each lane shim binds its world's bound
-    (the decode lane ``DECODE_TOKENS``, the prefill lane
-    ``PREFILL_TOKENS``). The staging capacity is ``t_bound`` rounded up to
-    the block's cube token tile.
+    ``nope_dim`` is derived (``head_dim - rope_dim``). The staging capacity
+    is ``staging.t_max`` — caller policy (the token extent is a staged
+    runtime dim, so no operand carries it; the default is the historical
+    cross-regime sizing), rounded up to the block's cube token tile and
+    validated against its token-tiling contract.
     """
     d, q_lora = pl.tensor.static_shape(w.wq_a)
     head_dim = pl.tensor.static_dim(w.wkv, 1)
@@ -172,12 +175,13 @@ def qkv_proj_rope(
     assert (n_heads * head_dim) % qproj_mm_n_tile == 0 and ((n_heads * head_dim) // qproj_mm_n_tile) % 4 == 0
     assert q_lora % q_proj_tile == 0 and qproj_mm_n_tile * qproj_m_tile * 4 <= 128 * 1024  # L0C Acc cap
 
-    # The caller's live-token bound, checked against this block's token
-    # tiling: the 8-row vector tiles must divide it; the 16-row cube tile
-    # either divides it or pads over it (a single masked tile).
-    assert t_bound % t_tile == 0
-    assert t_bound % matmul_t_tile == 0 or t_bound <= matmul_t_tile
-    t_max = ((t_bound + matmul_t_tile - 1) // matmul_t_tile) * matmul_t_tile
+    # The staging capacity is caller policy (Staging) — perf-sensitive, the
+    # historical cross-regime sizing; the block validates it against its
+    # token tiling and rounds it up to the cube tile (the matmuls pad token
+    # rows to matmul_t_tile).
+    assert staging.t_max % t_tile == 0
+    assert staging.t_max % matmul_t_tile == 0 or staging.t_max <= matmul_t_tile
+    t_max = ((staging.t_max + matmul_t_tile - 1) // matmul_t_tile) * matmul_t_tile
 
     t_dim = pl.tensor.dim(x, 0)
     x_view = pl.reshape(x, [t_dim, d])
@@ -475,8 +479,9 @@ def qkv_proj_rope_shim(
     away, so the net inlined program is the expansion body inside the
     caller. The flat parameters are the historical jit-inline ABI
     verbatim; the weight and output groups are reconstructed inside
-    (packs cannot cross a jit-call boundary). This lane binds the decode
-    world's live-token bound (``DECODE_TOKENS`` — the static world).
+    (packs cannot cross a jit-call boundary). The staging policy rides the
+    expansion's ``Staging`` default; a caller wanting a different capacity
+    passes its own shim or calls the expansion directly.
     """
     qkv_proj_rope(
         x,
@@ -485,43 +490,6 @@ def qkv_proj_rope_shim(
         rope_sin,
         QkvOut(q, kv, qr, qr_scale),
         late_dep,
-        t_bound=DECODE_TOKENS,
-    )
-
-
-@pl.jit.inline
-def qkv_proj_rope_shim_prefill(
-    x: pl.Tensor[[T_DYN, D], pl.BF16],
-    wq_a: pl.Tensor[[D, Q_LORA], pl.BF16],
-    wq_b: pl.Tensor[[Q_LORA, H * HEAD_DIM], pl.INT8],
-    wq_b_scale: pl.Tensor[[H * HEAD_DIM], pl.FP32],
-    wkv: pl.Tensor[[D, HEAD_DIM], pl.BF16],
-    rope_cos: pl.Tensor[[T_DYN, ROPE_DIM], pl.BF16],
-    rope_sin: pl.Tensor[[T_DYN, ROPE_DIM], pl.BF16],
-    gamma_cq: pl.Tensor[[Q_LORA], pl.BF16],
-    gamma_ckv: pl.Tensor[[HEAD_DIM], pl.BF16],
-    q: pl.Tensor[[T_DYN, H, HEAD_DIM], pl.BF16],
-    kv: pl.Tensor[[T_DYN, HEAD_DIM], pl.BF16],
-    qr: pl.Tensor[[T_DYN, Q_LORA], pl.INT8],
-    qr_scale: pl.Tensor[[T_DYN, 1], pl.FP32],
-    late_dep: pl.Scalar[pl.TASK_ID],
-):
-    """The prefill-lane twin of ``qkv_proj_rope_shim``.
-
-    Same flat ABI, one policy difference: the prefill world runs
-    dynamic-extent tokens (the layer core's ``PREFILL_TOKENS_DYN``), so no
-    operand carries the staging bound — this lane binds the world's static
-    capacity (``PREFILL_TOKENS``) as caller-owned policy, the dynamic-world
-    rule of the corpus geometry convention.
-    """
-    qkv_proj_rope(
-        x,
-        QkvWeights(wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv),
-        rope_cos,
-        rope_sin,
-        QkvOut(q, kv, qr, qr_scale),
-        late_dep,
-        t_bound=PREFILL_TOKENS,
     )
 
 
@@ -551,8 +519,6 @@ def qkv_proj_rope_test(
 
     # Standalone: no rms_norm producer, so the barrier fences nothing (ready on submit).
     late_dep = pl.system.task_dummy(deps=[])
-    # The fixture runs both regimes through one dynamic-extent kernel, so
-    # the bound is the cross-regime max (a fixture fact, not block policy).
     qkv_proj_rope(
         x,
         QkvWeights(wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv),
@@ -560,7 +526,6 @@ def qkv_proj_rope_test(
         rope_sin,
         QkvOut(q, kv, qr, qr_scale),
         late_dep,
-        t_bound=T_MAX,
     )
     return q
 

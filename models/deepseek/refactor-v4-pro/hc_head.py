@@ -11,12 +11,13 @@
 
 import pypto.language as pl
 
-from config import FLASH as M, DECODE_TOKENS
+from packs import Staging
+
+from config import FLASH as M, DECODE_TOKENS, PREFILL_TOKENS
 
 
 # Fixture geometry (the leaf test surface below). The kernel body reads its
-# whole geometry from its operands — including the staging capacity, which is
-# why no token-count global survives here.
+# geometry from its operands; the staging capacity alone is caller policy.
 T = DECODE_TOKENS
 D = M.hidden_size
 HC_MULT = M.hc_mult
@@ -49,9 +50,14 @@ LINEAR_K_CHUNK = 256  # cube K-fragment per matmul call; keeps Mat at 352KB (< 5
 LINEAR_OK = 8
 LINEAR_K_PER_SPLIT = HC_DIM // LINEAR_OK
 assert HC_DIM % LINEAR_OK == 0 and LINEAR_K_PER_SPLIT % LINEAR_K_CHUNK == 0
+# The block's single config instantiation: the staging capacity at the
+# historical cross-regime sizing (device-validated; see Staging — resize only
+# as a re-goldened tuning decision, never as a refactor side effect).
+T_MAX = max(DECODE_TOKENS, PREFILL_TOKENS)
+STAGING = Staging(t_max=T_MAX)
 
 @pl.expand
-def hc_head(x_hc, hc_head_fn, hc_head_scale, hc_head_base, y, eps=EPS, hc_eps=HC_EPS):
+def hc_head(x_hc, hc_head_fn, hc_head_scale, hc_head_base, y, staging: Staging = STAGING, eps=EPS, hc_eps=HC_EPS):
     """The hyper-connections head: rms-norm the hc stack, project it through
     ``hc_head_fn``, and reduce the per-head gates onto the model stream.
 
@@ -60,8 +66,9 @@ def hc_head(x_hc, hc_head_fn, hc_head_scale, hc_head_base, y, eps=EPS, hc_eps=HC
     ``hc_head_base`` is ``[hc_mult]``; ``y`` is ``[T, d]`` BF16. ``hc_mult``
     and ``d`` are read from ``x_hc``'s static shape. The 4-way reduce is
     hardcoded for ``hc_mult == 4``; the fixed-size token tiles must divide
-    ``T``; the staging capacity is derived from the static token extent
-    (rounded up to the cube token tile), never a knob. The
+    ``T``; the staging capacity is ``staging.t_max`` (caller policy — the
+    default is the historical cross-regime sizing), rounded up to the
+    block's cube token tile. The
     tiling policy below is the block's own scheduling decision.
     """
     t_live, hc_mult, d = pl.tensor.static_shape(x_hc)
@@ -85,8 +92,9 @@ def hc_head(x_hc, hc_head_fn, hc_head_scale, hc_head_base, y, eps=EPS, hc_eps=HC
     assert hc_mult == 4, f"hc_head reduce is hardcoded for hc_mult == 4, got {hc_mult}"
     assert hc_dim % linear_ok == 0 and linear_k_per_split % linear_k_chunk == 0
     assert t_live % t_tile == 0 and t_live % transpose_t_tile == 0
-    # staging capacity: the caller's live token rows, padded to the cube tile
-    t_max = ((t_live + linear_t_tile - 1) // linear_t_tile) * linear_t_tile
+    # staging capacity: caller policy (Staging); the block owns only the
+    # cube-tile rounding — the split-K writer pads token rows to linear_t_tile
+    t_max = ((staging.t_max + linear_t_tile - 1) // linear_t_tile) * linear_t_tile
 
     t_dim = pl.tensor.dim(x_hc, 0)
     t_linear = pl.max(t_dim, linear_t_tile)

@@ -20,6 +20,7 @@ T_DYN = pl.dynamic("T_DYN")
 B = DECODE_BATCH
 S = DECODE_SEQ
 T = B * S
+T_MAX = max(DECODE_BATCH * DECODE_SEQ, PREFILL_BATCH * PREFILL_SEQ)
 D = M.hidden_size
 HC_MULT = M.hc_mult
 HC_DIM = M.hc_dim
@@ -63,9 +64,10 @@ assert HC_MULT == 4, f"hc_head reduce is hardcoded for HC_MULT == 4, got {HC_MUL
 assert (DECODE_BATCH * DECODE_SEQ) % T_TILE == 0 and (PREFILL_BATCH * PREFILL_SEQ) % T_TILE == 0
 assert (DECODE_BATCH * DECODE_SEQ) % TRANSPOSE_T_TILE == 0 and (PREFILL_BATCH * PREFILL_SEQ) % TRANSPOSE_T_TILE == 0
 assert DECODE_BATCH * DECODE_SEQ <= LINEAR_T_TILE
+assert T_MAX % LINEAR_T_TILE == 0
 
 @pl.expand
-def hc_head(x_hc, hc_head_fn, hc_head_scale, hc_head_base, y, d=D, hc_mult=HC_MULT, eps=EPS, hc_eps=HC_EPS):
+def hc_head(x_hc, hc_head_fn, hc_head_scale, hc_head_base, y, d=D, hc_mult=HC_MULT, eps=EPS, hc_eps=HC_EPS, t_max=T_MAX):
     """The hyper-connections head: rms-norm the hc stack, project it through
     ``hc_head_fn``, and reduce the per-head gates onto the model stream.
 
@@ -73,11 +75,9 @@ def hc_head(x_hc, hc_head_fn, hc_head_scale, hc_head_base, y, d=D, hc_mult=HC_MU
     ``[hc_mult, hc_mult * d]``; ``hc_head_scale`` is ``[1]``;
     ``hc_head_base`` is ``[hc_mult]``; ``y`` is ``[T, d]`` BF16. The 4-way
     reduce is hardcoded for ``hc_mult == 4``; the fixed-size token tiles
-    must divide ``T``; the staging capacity is derived from the static token
-    extent (rounded up to the cube token tile), never a knob. The
+    must divide ``T`` and ``T <= t_max`` (the staging-buffer bound). The
     tiling policy below is the block's own scheduling decision.
     """
-    t_live = pl.tensor.static_dim(x_hc, 0)
     hc_dim = hc_mult * d
     hc_dim_inv = 1.0 / hc_dim
     # tiling
@@ -93,9 +93,6 @@ def hc_head(x_hc, hc_head_fn, hc_head_scale, hc_head_base, y, d=D, hc_mult=HC_MU
     d_blocks = d // d_chunk
     linear_k_per_split = hc_dim // linear_ok
     linear_chunks_per_split = linear_k_per_split // linear_k_chunk
-    assert t_live % t_tile == 0 and t_live % transpose_t_tile == 0
-    # staging capacity: the caller's live token rows, padded to the cube tile
-    t_max = ((t_live + linear_t_tile - 1) // linear_t_tile) * linear_t_tile
     assert hc_mult == 4, f"hc_head reduce is hardcoded for hc_mult == 4, got {hc_mult}"
     assert hc_dim % linear_ok == 0 and linear_k_per_split % linear_k_chunk == 0
     assert t_max % linear_t_tile == 0

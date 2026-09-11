@@ -27,6 +27,8 @@ import pypto.language.distributed as pld
 from pypto.ir.distributed_compiled_program import DistributedConfig
 
 from config import DECODE_TOKENS, FLASH as M, LM_HEAD_TP_SIZE, PREFILL_TOKENS
+
+from packs import Staging
 from rank_dispatch import rank_loop
 
 
@@ -57,6 +59,12 @@ def _parse_tp_argv():
 TP_SIZE = _parse_tp_argv()
 
 T = DECODE_TOKENS
+# The staging capacity at the historical cross-regime sizing — the windows
+# are cross-rank scratch sized for the deployment's token regimes; the
+# entrance's own tensors are decode-shaped (T). Perf-sensitive: resize only
+# as a re-goldened tuning decision, never as a refactor side effect.
+T_MAX = max(DECODE_TOKENS, PREFILL_TOKENS)
+STAGING = Staging(t_max=T_MAX)
 D = M.hidden_size  # 4096 hidden size.
 VOCAB = M.vocab_size  # 129280 vocabulary size.
 
@@ -167,7 +175,7 @@ def lm_head(
 @pl.jit.incore
 def publish_hidden_step(
     hidden_states: pl.Tensor[[T_DYN, D], pl.BF16],
-    hidden_window: pld.DistributedTensor[[TP_SIZE * T, D], pl.BF16],
+    hidden_window: pld.DistributedTensor[[TP_SIZE * T_MAX, D], pl.BF16],
     hidden_done: pld.DistributedTensor[[TP_SIZE, 1], pl.INT32],
     my_rank: pl.Scalar[pl.INT32],
 ):
@@ -225,11 +233,11 @@ def publish_hidden_step(
 @pl.jit.incore
 def load_owner_hidden_step(
     owner_hidden: pl.Out[pl.Tensor[[T_DYN, D], pl.BF16]],
-    hidden_window: pld.DistributedTensor[[TP_SIZE * T, D], pl.BF16],
+    hidden_window: pld.DistributedTensor[[TP_SIZE * T_MAX, D], pl.BF16],
     owner_rank: pl.Scalar[pl.INT32],
     # trailing host knob: the window's row-block bound (not derivable from
     # this step's operands alone — hidden_window folds tp_size * t_max)
-    t_max: int = T,
+    t_max: int = T_MAX,
 ) -> pl.Tensor[[T_DYN, D], pl.BF16]:
     # geometry from the operands' static shapes
     d = pl.tensor.static_dim(owner_hidden, 1)
@@ -251,9 +259,9 @@ def load_owner_hidden_step(
 
 @pl.jit.incore
 def route_logits_shard_step(
-    logits_shard: pl.Tensor[[T, VOCAB_PER_TP], pl.FP32],
+    logits_shard: pl.Tensor[[T_MAX, VOCAB_PER_TP], pl.FP32],
     logits: pl.Out[pl.Tensor[[T_DYN, VOCAB], pl.FP32]],
-    logits_window: pld.DistributedTensor[[T, VOCAB], pl.FP32],
+    logits_window: pld.DistributedTensor[[T_MAX, VOCAB], pl.FP32],
     owner_rank: pl.Scalar[pl.INT32],
     my_rank: pl.Scalar[pl.INT32],
 ) -> pl.Tensor[[T_DYN, VOCAB], pl.FP32]:
@@ -300,7 +308,7 @@ def route_logits_shard_step(
 @pl.jit.incore
 def finish_logits_step(
     logits: pl.Out[pl.Tensor[[T_DYN, VOCAB], pl.FP32]],
-    logits_window: pld.DistributedTensor[[T, VOCAB], pl.FP32],
+    logits_window: pld.DistributedTensor[[T_MAX, VOCAB], pl.FP32],
     logits_done: pld.DistributedTensor[[TP_SIZE, 1], pl.INT32],
     my_rank: pl.Scalar[pl.INT32],
 ) -> pl.Tensor[[T_DYN, VOCAB], pl.FP32]:
@@ -364,18 +372,19 @@ def lm_head_tp(
     hidden_states: pl.Tensor[[T_DYN, D], pl.BF16],
     lm_head_weight: pl.Tensor[[VOCAB_PER_TP, D], pl.BF16],
     logits: pl.Out[pl.Tensor[[T_DYN, VOCAB], pl.FP32]],
-    hidden_window: pld.DistributedTensor[[TP_SIZE * T, D], pl.BF16],
+    hidden_window: pld.DistributedTensor[[TP_SIZE * T_MAX, D], pl.BF16],
     hidden_done: pld.DistributedTensor[[TP_SIZE, 1], pl.INT32],
-    logits_window: pld.DistributedTensor[[T, VOCAB], pl.FP32],
+    logits_window: pld.DistributedTensor[[T_MAX, VOCAB], pl.FP32],
     logits_done: pld.DistributedTensor[[TP_SIZE, 1], pl.INT32],
     # scalars trailing — runtime TaskArgs requires all tensor args before any
     # scalar args (#1603-adjacent constraint).
     my_rank: pl.Scalar[pl.INT32],
-    t_max: int = T,
+    t_max: int = T_MAX,
 ) -> pl.Tensor[[T_DYN, VOCAB], pl.FP32]:
     # geometry from the operands (static extents): tp_size from the done
-    # flags, vocab_per_tp/d from the weight shard; t_max stays a knob — the
-    # token axis is dynamic, so no operand carries the live-token bound
+    # flags, vocab_per_tp/d from the weight shard; the staging capacity is
+    # caller policy (the module's Staging instance — the jit ABI takes the
+    # plain scalar) — the token axis is dynamic, so no operand carries it
     tp_size = pl.tensor.static_dim(hidden_done, 0)
     vocab_per_tp, d = pl.tensor.static_shape(lm_head_weight)
     t_dim = pl.tensor.dim(hidden_states, 0)
@@ -401,9 +410,9 @@ def l3_lm_head(
     lm_head_weight: pl.Tensor[[TP_SIZE, VOCAB_PER_TP, D], pl.BF16],
     logits: pl.Out[pl.Tensor[[TP_SIZE, T, VOCAB], pl.FP32]],
 ):
-    hidden_window_buf = pld.alloc_window_buffer([TP_SIZE * T, D], dtype=pl.BF16)
+    hidden_window_buf = pld.alloc_window_buffer([TP_SIZE * T_MAX, D], dtype=pl.BF16)
     hidden_done_buf = pld.alloc_window_buffer([TP_SIZE, 1], dtype=pl.INT32)
-    logits_window_buf = pld.alloc_window_buffer([T, VOCAB], dtype=pl.FP32)
+    logits_window_buf = pld.alloc_window_buffer([T_MAX, VOCAB], dtype=pl.FP32)
     logits_done_buf = pld.alloc_window_buffer([TP_SIZE, 1], dtype=pl.INT32)
 
     rank_loop(
@@ -411,12 +420,12 @@ def l3_lm_head(
             hidden_states[r],
             lm_head_weight[r],
             logits[r],
-            pld.window(hidden_window_buf, [TP_SIZE * T, D], dtype=pl.BF16),
+            pld.window(hidden_window_buf, [TP_SIZE * T_MAX, D], dtype=pl.BF16),
             pld.window(hidden_done_buf, [TP_SIZE, 1], dtype=pl.INT32),
-            pld.window(logits_window_buf, [T, VOCAB], dtype=pl.FP32),
+            pld.window(logits_window_buf, [T_MAX, VOCAB], dtype=pl.FP32),
             pld.window(logits_done_buf, [TP_SIZE, 1], dtype=pl.INT32),
             r,
-            T,
+            STAGING.t_max,
             device=r,
         )
     )

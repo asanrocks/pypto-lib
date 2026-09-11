@@ -72,7 +72,8 @@ The baseline's trust anchor: `scripts/dsv4-frontend-parity/golden_tracing.py`
 and `golden_tracing_modules.py`, run under `task-submit` — already targeting
 `tracing-v4-pro`, the live baseline. Device-validated as of 2026-09-11:
 `l3_moe`, `rmsnorm`, `mtp_projection` (the paid goldens), plus — re-goldened
-through the staging-capacity and geometry rounds — the qkv leaf (both
+through the staging-policy and geometry rounds (values at the historical
+sizing throughout) — the qkv leaf (both
 regimes), the three decode attention leaves, `decode_layer`, `decode_mtp`,
 `decode_fwd` (smoke), `lm_head`, `prefill_attention_csa`, `prefill_mtp`, and
 `prefill_layer`. `l3_prefill_fwd` fails on device (see limitations). A

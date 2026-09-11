@@ -151,22 +151,34 @@ def scan_cross_regime(corpus: pathlib.Path) -> tuple[int, int]:
             continue
         kernel_reads: set[str] = set()
         fixture_reads: set[str] = set()
+        module_reads: set[str] = set()
+        fn_spans = [(n.lineno, n.end_lineno) for n in tree.body if isinstance(n, ast.FunctionDef)]
         for fn in [n for n in tree.body if isinstance(n, ast.FunctionDef)]:
-            reads = {x.id for x in ast.walk(fn) if isinstance(x, ast.Name)
-                     and isinstance(x.ctx, ast.Load) and x.id in maxes}
+            # body only — annotation reads are ABI documentation, not body reads
+            # (same rule as the module-binder scan above)
+            reads = {x.id for x in ast.walk(ast.Module(body=fn.body, type_ignores=[]))
+                     if isinstance(x, ast.Name) and isinstance(x.ctx, ast.Load) and x.id in maxes}
             if is_kernel(fn):
                 kernel_reads |= reads
             else:
                 fixture_reads |= reads
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and n.id in maxes:
+                if not any(a <= n.lineno <= b for a, b in fn_spans):
+                    module_reads.add(n.id)
         for name, line in sorted(maxes.items()):
             if name in kernel_reads:
                 failures += 1
                 print(f"{p.name} :: {name} (line {line}) is a cross-regime max read by a kernel body "
-                      f"— state the caller's live-token bound per world instead")
+                      f"— state the caller's staging policy explicitly instead")
+            elif name in module_reads:
+                notes += 1
+                print(f"note: {p.name} :: {name} (line {line}) is a cross-regime max, module-level policy "
+                      f"(a block's single Staging instantiation / driver window sizing)")
             elif name in fixture_reads:
                 notes += 1
-                print(f"note: {p.name} :: {name} (line {line}) is a cross-regime max, fixture-only "
-                      f"(a leaf test running both regimes through one kernel)")
+                print(f"note: {p.name} :: {name} (line {line}) is a cross-regime max, fixture/driver-only "
+                      f"(leaf tests running both regimes, host-driver window allocs)")
             else:
                 notes += 1
                 print(f"note: {p.name} :: {name} (line {line}) is a cross-regime max, unreferenced — dead")

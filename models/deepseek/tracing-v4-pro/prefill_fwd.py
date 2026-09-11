@@ -77,7 +77,7 @@ from hc_pre import hc_pre
 from prefill_compressor_ratio4 import prefill_compressor_ratio4_shim
 from prefill_indexer import prefill_indexer_shim
 from prefill_sparse_attn import prefill_sparse_attn_shim
-from qkv_proj_rope import materialize_rope_rows_shim, qkv_proj_rope_shim_prefill
+from qkv_proj_rope import materialize_rope_rows_shim, qkv_proj_rope_shim
 from rmsnorm import rms_norm_shim
 from packs import (
     CmpState,

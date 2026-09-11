@@ -286,3 +286,22 @@ class MoeWindows(Pack):
     data_arrived: Any
     routed_y_buf: Any
     combine_arrived: Any
+
+
+@dataclasses.dataclass(frozen=True)
+class Staging:
+    """Staging-capacity policy: the live-token upper bound sizing a block's
+    intermediate buffers (``t_max``-class knobs).
+
+    Performance-sensitive: the validated deployment sizing is the historical
+    cross-regime token max — never resize as a refactor side effect; a value
+    change is a tuning decision and must be re-goldened on device. A caller
+    that owns a different regime constructs its own instance and passes it
+    explicitly; each block module states its single default instantiation.
+
+    A plain host value: it crosses jit/expansion boundaries as a baked knob
+    (never IR), so it is exempt from the pack restriction above — packs group
+    staged parameters, this groups policy.
+    """
+
+    t_max: int

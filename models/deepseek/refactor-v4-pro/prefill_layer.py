@@ -83,7 +83,7 @@ from rank_dispatch import rank_loop
 from moe_ring import alloc_moe_ring
 from hc_post import hc_post_prefill_shim
 from hc_pre import hc_pre
-from qkv_proj_rope import materialize_rope_rows_shim, qkv_proj_rope_shim_prefill
+from qkv_proj_rope import materialize_rope_rows_shim, qkv_proj_rope_shim
 from rmsnorm import rms_norm_shim
 from prefill_attention_swa import (
     BLOCK_NUM as SWA_ORI_BLOCK_NUM,
@@ -388,7 +388,7 @@ def prefill_layer_core(
             x_attn_tile = pl.create_tensor([tok_tile, hc_mult, d], dtype=pl.FP32)
             if layer_id < 2:
                 prefill_attention_swa(
-                    hc_pre, rms_norm_shim, materialize_rope_rows_shim, qkv_proj_rope_shim_prefill, prefill_sparse_attn_shim, hc_post_prefill_shim,
+                    hc_pre, rms_norm_shim, materialize_rope_rows_shim, qkv_proj_rope_shim, prefill_sparse_attn_shim, hc_post_prefill_shim,
                     x_hc_tile, hc, qkv,
                     PrefillSwaKv(kv_cache_req, ori_block_table_req, ori_slot_tile, position_ids_tile),
                     attn_sink, o,
@@ -396,7 +396,7 @@ def prefill_layer_core(
                 )
             elif layer_id % 2 == 1:
                 prefill_attention_hca(
-                    hc_pre, rms_norm_shim, materialize_rope_rows_shim, qkv_proj_rope_shim_prefill, prefill_compressor_ratio128_shim, prefill_sparse_attn_shim, hc_post_prefill_shim,
+                    hc_pre, rms_norm_shim, materialize_rope_rows_shim, qkv_proj_rope_shim, prefill_compressor_ratio128_shim, prefill_sparse_attn_shim, hc_post_prefill_shim,
                     x_hc_tile, hc, qkv,
                     CmpWeights(hca_cmp_wkv, hca_cmp_wgate, hca_cmp_ape, hca_cmp_norm_w),
                     CmpState(hca_compress_state_req, hca_state_table_req),
@@ -407,7 +407,7 @@ def prefill_layer_core(
                 )
             else:
                 prefill_attention_csa(
-                    hc_pre, rms_norm_shim, materialize_rope_rows_shim, qkv_proj_rope_shim_prefill, prefill_compressor_ratio4_shim, prefill_indexer_shim, prefill_sparse_attn_shim, hc_post_prefill_shim,
+                    hc_pre, rms_norm_shim, materialize_rope_rows_shim, qkv_proj_rope_shim, prefill_compressor_ratio4_shim, prefill_indexer_shim, prefill_sparse_attn_shim, hc_post_prefill_shim,
                     x_hc_tile, hc, qkv,
                     CmpWeights(csa_cmp_wkv, csa_cmp_wgate, csa_cmp_ape, csa_cmp_norm_w),
                     CmpState(csa_compress_state_req, csa_state_table_req),
