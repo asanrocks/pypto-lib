@@ -279,6 +279,15 @@ def prefill_layer_core(
     combine_arrived: pld.DistributedTensor[[N_RANKS, 1], pl.INT32],
     layer_id: pl.Scalar[pl.INT32],
     my_rank: pl.Scalar[pl.INT32],
+    tok_tile: int = TOK_TILE,
+    ori_table_blocks: int = ORI_TABLE_BLOCKS,
+    cmp_table_blocks: int = CMP_TABLE_BLOCKS,
+    idx_table_blocks: int = IDX_TABLE_BLOCKS,
+    hca_state_max_blocks: int = HCA_STATE_MAX_BLOCKS,
+    csa_state_max_blocks: int = CSA_STATE_MAX_BLOCKS,
+    inner_state_max_blocks: int = INNER_STATE_MAX_BLOCKS,
+    hc_mult: int = HC_MULT,
+    d: int = D,
 ) -> pl.Tensor[[PREFILL_TOKENS_DYN, HC_MULT, D], pl.FP32]:
     x_hc.bind_dynamic(0, PREFILL_TOKENS_DYN)
     ori_slot_mapping.bind_dynamic(0, PREFILL_TOKENS_DYN)
@@ -319,33 +328,33 @@ def prefill_layer_core(
         chunk_len_b = pl.tensor.read(chunk_lens, [request_id])
         chunk_base = pl.cast(pl.tensor.read(chunk_offsets, [request_id]), pl.INDEX)
         tile_ord_base = pl.cast(pl.tensor.read(chunk_tile_offsets, [request_id]), pl.INDEX)
-        tok_blocks = (chunk_len_b + TOK_TILE - 1) // TOK_TILE
+        tok_blocks = (chunk_len_b + tok_tile - 1) // tok_tile
         ridx = pl.cast(request_id, pl.INDEX)
 
         # All requests address the same fixed-capacity global physical pools.
         # Request ownership is carried exclusively by the request-local block
         # tables and lowered slot mappings below.
         kv_cache_req = kv_cache
-        ori_block_table_req = pl.slice(ori_block_table, [ORI_TABLE_BLOCKS], [ridx * ORI_TABLE_BLOCKS])
+        ori_block_table_req = pl.slice(ori_block_table, [ori_table_blocks], [ridx * ori_table_blocks])
         cmp_kv_req = cmp_kv
-        cmp_block_table_req = pl.slice(cmp_block_table, [CMP_TABLE_BLOCKS], [ridx * CMP_TABLE_BLOCKS])
+        cmp_block_table_req = pl.slice(cmp_block_table, [cmp_table_blocks], [ridx * cmp_table_blocks])
         idx_kv_cache_req = idx_kv_cache
         idx_kv_scale_req = idx_kv_scale
-        idx_block_table_req = pl.slice(idx_block_table, [IDX_TABLE_BLOCKS], [ridx * IDX_TABLE_BLOCKS])
+        idx_block_table_req = pl.slice(idx_block_table, [idx_table_blocks], [ridx * idx_table_blocks])
         hca_compress_state_req = hca_compress_state
-        hca_state_table_req = pl.slice(hca_compress_state_block_table, [HCA_STATE_MAX_BLOCKS],
-                                       [ridx * HCA_STATE_MAX_BLOCKS])
+        hca_state_table_req = pl.slice(hca_compress_state_block_table, [hca_state_max_blocks],
+                                       [ridx * hca_state_max_blocks])
         csa_compress_state_req = csa_compress_state
-        csa_state_table_req = pl.slice(csa_compress_state_block_table, [CSA_STATE_MAX_BLOCKS],
-                                       [ridx * CSA_STATE_MAX_BLOCKS])
+        csa_state_table_req = pl.slice(csa_compress_state_block_table, [csa_state_max_blocks],
+                                       [ridx * csa_state_max_blocks])
         csa_inner_compress_state_req = csa_inner_compress_state
-        csa_inner_state_table_req = pl.slice(csa_inner_compress_state_block_table, [INNER_STATE_MAX_BLOCKS],
-                                             [ridx * INNER_STATE_MAX_BLOCKS])
+        csa_inner_state_table_req = pl.slice(csa_inner_compress_state_block_table, [inner_state_max_blocks],
+                                             [ridx * inner_state_max_blocks])
 
         for tile_id in pl.range(tok_blocks):
-            p0 = tile_id * TOK_TILE
+            p0 = tile_id * tok_tile
             tile_base = chunk_base + p0
-            valid_tok = pl.min(TOK_TILE, chunk_len_b - p0)
+            valid_tok = pl.min(tok_tile, chunk_len_b - p0)
             valid_n = pl.cast(valid_tok, pl.INT32)  # child num_tokens scalar (INT32)
             # Global execution ordinal of this MoE call (1-based). The done
             # windows are monotonic counters, so each serial MoE call needs a
@@ -363,18 +372,18 @@ def prefill_layer_core(
             # x_hc / position_ids feed T_DYN children whose sibling tensors are
             # full-[T], so narrowing them would bind T_DYN to two extents.
             # num_tokens gates every padded tail row in the child kernels.
-            x_hc_tile = pl.slice(x_hc, [TOK_TILE, HC_MULT, D], [tile_base, 0, 0])
-            ori_slot_tile = pl.slice(ori_slot_mapping, [TOK_TILE], [tile_base])
-            position_ids_tile = pl.slice(position_ids, [TOK_TILE], [tile_base])
-            hca_cmp_slot_tile = pl.slice(hca_cmp_slot_mapping, [TOK_TILE], [tile_base])
-            hca_state_slot_tile = pl.slice(hca_state_slot_mapping, [TOK_TILE], [tile_base])
-            csa_cmp_slot_tile = pl.slice(csa_cmp_slot_mapping, [TOK_TILE], [tile_base])
-            csa_idx_slot_tile = pl.slice(csa_idx_slot_mapping, [TOK_TILE], [tile_base])
-            csa_state_slot_tile = pl.slice(csa_state_slot_mapping, [TOK_TILE], [tile_base])
-            csa_inner_state_slot_tile = pl.slice(csa_inner_state_slot_mapping, [TOK_TILE], [tile_base])
-            input_ids_tile = pl.slice(input_ids, [TOK_TILE], [tile_base])
+            x_hc_tile = pl.slice(x_hc, [tok_tile, hc_mult, d], [tile_base, 0, 0])
+            ori_slot_tile = pl.slice(ori_slot_mapping, [tok_tile], [tile_base])
+            position_ids_tile = pl.slice(position_ids, [tok_tile], [tile_base])
+            hca_cmp_slot_tile = pl.slice(hca_cmp_slot_mapping, [tok_tile], [tile_base])
+            hca_state_slot_tile = pl.slice(hca_state_slot_mapping, [tok_tile], [tile_base])
+            csa_cmp_slot_tile = pl.slice(csa_cmp_slot_mapping, [tok_tile], [tile_base])
+            csa_idx_slot_tile = pl.slice(csa_idx_slot_mapping, [tok_tile], [tile_base])
+            csa_state_slot_tile = pl.slice(csa_state_slot_mapping, [tok_tile], [tile_base])
+            csa_inner_state_slot_tile = pl.slice(csa_inner_state_slot_mapping, [tok_tile], [tile_base])
+            input_ids_tile = pl.slice(input_ids, [tok_tile], [tile_base])
 
-            x_attn_tile = pl.create_tensor([TOK_TILE, HC_MULT, D], dtype=pl.FP32)
+            x_attn_tile = pl.create_tensor([tok_tile, hc_mult, d], dtype=pl.FP32)
             if layer_id < 2:
                 prefill_attention_swa(
                     hc_pre, rms_norm_shim, materialize_rope_rows_shim, qkv_proj_rope_shim, prefill_sparse_attn_shim, hc_post_prefill_shim,
@@ -413,7 +422,7 @@ def prefill_layer_core(
                     x_attn_tile, valid_n,
                 )
 
-            x_next_tile = pl.create_tensor([TOK_TILE, HC_MULT, D], dtype=pl.FP32)
+            x_next_tile = pl.create_tensor([tok_tile, hc_mult, d], dtype=pl.FP32)
             moe(
                 x_attn_tile,
                 *HcMix(hc_ffn_fn, hc_ffn_scale, hc_ffn_base),
@@ -597,6 +606,9 @@ def l3_prefill_layer(
             pld.window(combine_arrived_buf, [N_RANKS, 1], dtype=pl.INT32),
             layer_id,
             rank,
+            TOK_TILE, ORI_TABLE_BLOCKS, CMP_TABLE_BLOCKS, IDX_TABLE_BLOCKS,
+            HCA_STATE_MAX_BLOCKS, CSA_STATE_MAX_BLOCKS, INNER_STATE_MAX_BLOCKS,
+            HC_MULT, D,
             device=rank,
         )
     )
