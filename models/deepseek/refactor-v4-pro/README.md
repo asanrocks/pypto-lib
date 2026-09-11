@@ -271,9 +271,13 @@ and `prefill_indexer` (calls `prefill_indexer_compressor` once that
 leaf flips) are blocked until upstream nesting support or a
 placement-carrying mechanism. The six attention drivers are blocked
 the same way via `rmsnorm`/`qkv_proj_rope`/`hc_pre`/`hc_post`/
-compressor/sparse-attn callees. The flip frontier is therefore: all
-*leaves* whose callees are jit-inline or none — the mid-level tier
-needs an upstream mechanism first.
+compressor/sparse-attn callees. **The flip frontier is now exhausted
+(2026-09-10): every leaf kernel — including the EP-family leaves
+(gate/expert_shared/expert_routed, flipped flat-order-preserving so
+moe.py binds unchanged) and lm_head — is an expansion entrance; the
+remaining jit.inline surface is exactly the nesting-blocked drivers
+plus moe.py (last sweep).** The mid-level tier needs an upstream
+mechanism first.
 
 **`sparse_attn_swa` shape inference (parked 2026-09-10).** The landed flip
 (commit 1 of the unit) keeps `t` as an explicit host knob. Promoting the knob
