@@ -123,13 +123,65 @@ def scan(corpus: pathlib.Path) -> int:
     return leaks
 
 
+def scan_cross_regime(corpus: pathlib.Path) -> tuple[int, int]:
+    """Cross-regime capacity maxes: `X = max(<decode>, <prefill>)`.
+
+    A staging capacity stated as max(decode T, prefill T) is the retired
+    disease (every regime inherits the larger one's buffers — see the
+    corpus README's staging-capacity rule). A cross-regime max read by a
+    traced kernel body is a failure; one read only by fixture surfaces
+    (a leaf test that runs both regimes through one kernel) is a note.
+    """
+    failures = notes = 0
+    for p in sorted(corpus.glob("*.py")):
+        if p.name in SKIP_FILES:
+            continue
+        tree = ast.parse(p.read_text())
+        maxes: dict[str, int] = {}
+        for n in tree.body:
+            if not (isinstance(n, ast.Assign) and isinstance(n.value, ast.Call)
+                    and isinstance(n.value.func, ast.Name) and n.value.func.id == "max"):
+                continue
+            names = {x.id for x in ast.walk(n.value) if isinstance(x, ast.Name)}
+            if any(n_.startswith("DECODE") for n_ in names) and any(n_.startswith("PREFILL") for n_ in names):
+                for t in n.targets:
+                    if isinstance(t, ast.Name):
+                        maxes[t.id] = n.lineno
+        if not maxes:
+            continue
+        kernel_reads: set[str] = set()
+        fixture_reads: set[str] = set()
+        for fn in [n for n in tree.body if isinstance(n, ast.FunctionDef)]:
+            reads = {x.id for x in ast.walk(fn) if isinstance(x, ast.Name)
+                     and isinstance(x.ctx, ast.Load) and x.id in maxes}
+            if is_kernel(fn):
+                kernel_reads |= reads
+            else:
+                fixture_reads |= reads
+        for name, line in sorted(maxes.items()):
+            if name in kernel_reads:
+                failures += 1
+                print(f"{p.name} :: {name} (line {line}) is a cross-regime max read by a kernel body "
+                      f"— state the caller's live-token bound per world instead")
+            elif name in fixture_reads:
+                notes += 1
+                print(f"note: {p.name} :: {name} (line {line}) is a cross-regime max, fixture-only "
+                      f"(a leaf test running both regimes through one kernel)")
+            else:
+                notes += 1
+                print(f"note: {p.name} :: {name} (line {line}) is a cross-regime max, unreferenced — dead")
+    return failures, notes
+
+
 def main() -> int:
     corpus = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else DEFAULT_CORPUS
     if not corpus.is_dir():
         raise SystemExit(f"error: no corpus directory at {corpus}")
     n = scan(corpus)
+    failures, _notes = scan_cross_regime(corpus)
+    n += failures
     if n:
-        print(f"\n{n} module-binder read(s) in traced kernel bodies — promote to contract knobs")
+        print(f"\n{n} module-binder read(s) / cross-regime max(es) in traced kernels — promote to contract knobs")
         return 1
     print("clean: every traced kernel body reads only its contract")
     return 0

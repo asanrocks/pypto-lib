@@ -84,13 +84,18 @@ invocation shape.
   `dsv4-frontend-parity/INVESTIGATION-postpass-nondeterminism.md`). A
   flaky OPT diff degrades gracefully — PTOAS is deterministic and absorbs
   the permutation.
-- **Known structural RAW drift** (intended, absorbed at OPT): the refactored
-  `prefill_fwd`/`decode_fwd` per-layer weight-stack slicing goes through
-  helper functions (`attn_head`/`attn_out`/`layer_moe`) where the baseline
-  slices inline — the offset arithmetic (`cast(csa_layer) * 64` vs
-  `cast(csa_layer)`, the factor folded into the slice) differs pre-pass.
-  Mirroring into the baseline is the owner's call; until then both fwd
-  entrances sit at PASS@OPT with everything else at PASS@RAW.
+- **Known structural RAW drift** (intended, absorbed at OPT): *resolved
+  2026-09-11* — the baseline's `prefill_fwd` CSA paths now route through the
+  flat shim hop like their swa/hca siblings and the refactored steps, and
+  `decode_fwd` was restored earlier by factored stride expressions; all 8
+  entrances verify PASS@RAW.
+- **`l3_prefill_fwd` device run fails** (AICore 507018, stream-sync
+  timeout) under the current runtime at `--ep 2` — verified identical
+  before and after the RAW-lockstep restoration, so it is a pre-existing
+  condition of the full 42-layer prefill smoke, not a refactor regression.
+  The entrance remains verified at RAW/OPT/PTOAS; its device validation is
+  an open item (decode-side entrances and every covered leaf golden run
+  green).
 - **Unassemblable kernels** block PTOAS evidence: fp8-quant-family kernels
   with dynamic `tile_buf` shapes fail to assemble on both sides under every
   ptoas version and memory-planner pairing. The PTOAS level reports them as
