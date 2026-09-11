@@ -134,6 +134,8 @@ def attention_hca(
     block_num=ORI_BLOCK_NUM,
     cmp_block_num=CMP_BLOCK_NUM,
     block_size=BLOCK_SIZE,
+    topk_token_tile=HCA_TOPK_TOKEN_TILE,
+    wb_token_tile=HCA_WB_TOKEN_TILE,
 ):
     """The HCA (ratio-128) decode attention block, as an expansion entrance
     (the jit-shim hop over nested expansion callees).
@@ -200,9 +202,9 @@ def attention_hca(
     )
 
     kv_cache_flat = pl.reshape(pools.kv_cache, [block_num * block_size, head_dim])
-    for wb_blk in pl.spmd(tokens // HCA_WB_TOKEN_TILE, name_hint="hca_cache_writeback"):
-        wb_t0 = wb_blk * HCA_WB_TOKEN_TILE
-        for write_dt in pl.range(HCA_WB_TOKEN_TILE):
+    for wb_blk in pl.spmd(tokens // wb_token_tile, name_hint="hca_cache_writeback"):
+        wb_t0 = wb_blk * wb_token_tile
+        for write_dt in pl.range(wb_token_tile):
             write_t = wb_t0 + write_dt
             write_row_i64 = pl.read(slots.ori_slot_mapping, [write_t])
             if write_row_i64 >= 0:
@@ -230,9 +232,9 @@ def attention_hca(
     # dead. The compressed-slot ramp is fused into the same block.
     attn_out = pl.create_tensor([tokens, d], dtype=pl.BF16)
     topk_all = pl.create_tensor([tokens, cmp_topk], dtype=pl.INT32)
-    for topk_block in pl.spmd(tokens // HCA_TOPK_TOKEN_TILE, name_hint="hca_cache_topk"):
-        topk_t0 = topk_block * HCA_TOPK_TOKEN_TILE
-        for topk_dt in pl.range(HCA_TOPK_TOKEN_TILE):
+    for topk_block in pl.spmd(tokens // topk_token_tile, name_hint="hca_cache_topk"):
+        topk_t0 = topk_block * topk_token_tile
+        for topk_dt in pl.range(topk_token_tile):
             topk_t = topk_t0 + topk_dt
             if topk_t < tokens:
                 topk_b = topk_t // seq

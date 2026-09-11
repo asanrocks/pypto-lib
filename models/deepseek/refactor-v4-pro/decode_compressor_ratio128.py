@@ -107,6 +107,7 @@ def compressor_ratio128(
     fp32_neg_inf=FP32_NEG_INF,
     state_block_size=COMPRESS_STATE_BLOCK_SIZE,
     block_size=BLOCK_SIZE,
+    pool_head_tile=POOL_HEAD_TILE,
 ):
     """The ratio-128 non-overlap KV compressor, as an expansion entrance
     (the body emits at each call site; the flat jit-inline ABI is gone —
@@ -213,22 +214,22 @@ def compressor_ratio128(
                 compress_pos = first_pos_gate + (compress_ratio - 1 - pos_gate)
                 state_pos0 = compress_pos - (compress_ratio - 1)
                 base_logical_blk = state_pos0 // state_block_size
-                for h0 in pl.range(0, head_dim, POOL_HEAD_TILE):
+                for h0 in pl.range(0, head_dim, pool_head_tile):
                     softmax_score_state = pl.create_tensor(
-                        [state_len, POOL_HEAD_TILE], dtype=pl.FP32
+                        [state_len, pool_head_tile], dtype=pl.FP32
                     )
                     softmax_kv_state = pl.create_tensor(
-                        [state_len, POOL_HEAD_TILE], dtype=pl.FP32
+                        [state_len, pool_head_tile], dtype=pl.FP32
                     )
                     for blk_i in pl.pipeline(state_len // state_block_size, stage=2):
                         s0 = blk_i * state_block_size
                         slot_score = pl.full(
-                            [state_block_size, POOL_HEAD_TILE],
+                            [state_block_size, pool_head_tile],
                             dtype=pl.FP32,
                             value=fp32_neg_inf,
                         )
                         slot_kv = pl.full(
-                            [state_block_size, POOL_HEAD_TILE],
+                            [state_block_size, pool_head_tile],
                             dtype=pl.FP32,
                             value=0.0,
                         )
@@ -241,11 +242,11 @@ def compressor_ratio128(
                             row0 = state_blk_id * state_block_size
                             slot_score = compress_state_rows[
                                 row0 : row0 + state_block_size,
-                                out_dim + h0 : out_dim + h0 + POOL_HEAD_TILE,
+                                out_dim + h0 : out_dim + h0 + pool_head_tile,
                             ]
                             slot_kv = compress_state_rows[
                                 row0 : row0 + state_block_size,
-                                h0 : h0 + POOL_HEAD_TILE,
+                                h0 : h0 + pool_head_tile,
                             ]
                         softmax_score_state[
                             s0 : s0 + state_block_size, :
@@ -260,7 +261,7 @@ def compressor_ratio128(
                     score_prob = pl.col_expand_mul(score_exp, pl.recip(score_sum))
                     pooled_chunk = pl.col_sum(pl.mul(softmax_kv_state, score_prob))
                     pooled_kv[
-                        global_c_idx : global_c_idx + 1, h0 : h0 + POOL_HEAD_TILE
+                        global_c_idx : global_c_idx + 1, h0 : h0 + pool_head_tile
                     ] = pooled_chunk
 
     norm_w_2d = pl.reshape(weights.norm_w, [1, head_dim])

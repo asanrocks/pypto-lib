@@ -176,6 +176,7 @@ def prefill_attention_csa(
     state_block_size=CSA_STATE_BLOCK_SIZE,
     state_dim=MAIN_COMPRESS_STATE_DIM,
     block_size=BLOCK_SIZE,
+    topk_token_tile=CSA_TOPK_TOKEN_TILE,
 ):
     """The CSA (ratio-4) prefill attention block, as an expansion entrance
     (the jit-shim hop over nested expansion callees).
@@ -276,10 +277,10 @@ def prefill_attention_csa(
 
     swa_indices = pl.create_tensor([tokens, win], dtype=pl.INT32)
     cmp_indices = pl.create_tensor([tokens, idx_topk], dtype=pl.INT32)
-    for topk_block in pl.spmd((tokens + CSA_TOPK_TOKEN_TILE - 1) // CSA_TOPK_TOKEN_TILE,
+    for topk_block in pl.spmd((tokens + topk_token_tile - 1) // topk_token_tile,
                               name_hint="prefill_csa_sparse_idx_tile"):
-        topk_t0 = topk_block * CSA_TOPK_TOKEN_TILE
-        for topk_dt in pl.range(CSA_TOPK_TOKEN_TILE):
+        topk_t0 = topk_block * topk_token_tile
+        for topk_dt in pl.range(topk_token_tile):
             t_idx = topk_t0 + topk_dt
             swa_row = pl.full([1, win], dtype=pl.INT32, value=-1)
             cmp_row = pl.full([1, idx_topk], dtype=pl.INT32, value=-1)

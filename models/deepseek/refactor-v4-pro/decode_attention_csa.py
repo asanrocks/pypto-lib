@@ -154,6 +154,7 @@ def attention_csa(
     block_num=ORI_BLOCK_NUM,
     cmp_block_num=CMP_BLOCK_NUM,
     block_size=BLOCK_SIZE,
+    wb_token_tile=CSA_WB_TOKEN_TILE,
 ):
     """The CSA (ratio-4) decode attention block, as an expansion entrance
     (the jit-shim hop over nested expansion callees).
@@ -232,9 +233,9 @@ def attention_csa(
     )
 
     kv_cache_flat = pl.reshape(pools.kv_cache, [block_num * block_size, head_dim])
-    for wb_blk in pl.spmd(tokens // CSA_WB_TOKEN_TILE, name_hint="csa_cache_writeback"):
-        wb_t0 = wb_blk * CSA_WB_TOKEN_TILE
-        for write_dt in pl.range(CSA_WB_TOKEN_TILE):
+    for wb_blk in pl.spmd(tokens // wb_token_tile, name_hint="csa_cache_writeback"):
+        wb_t0 = wb_blk * wb_token_tile
+        for write_dt in pl.range(wb_token_tile):
             write_t = wb_t0 + write_dt
             write_row_i64 = pl.read(slots.ori_slot_mapping, [write_t])
             if write_row_i64 >= 0:
