@@ -39,11 +39,9 @@ D = M.hidden_size
 ROPE_HEAD_DIM = M.qk_rope_head_dim
 IDX_N_HEADS = M.index_n_heads
 IDX_HEAD_DIM = M.index_head_dim
-IDX_NOPE_HEAD_DIM = M.index_nope_head_dim
 Q_LORA = M.q_lora_rank
 WEIGHTS_SCALE = M.index_weights_scale
 MAX_SEQ_LEN = M.max_position_embeddings
-WIN = M.sliding_window
 
 # kernel-local
 COMPRESS_RATIO = 4   # the indexer only runs on ratio-4 layers
@@ -59,7 +57,6 @@ CACHE_TILE = 32
 # sized separately by PREFILL_IDX_BLOCK_NUM; keep the current score output cap
 # at 256 rows because prefill_idx_score_out materializes [T, INDEXER_SCORE_CAP]
 # in one Vec scope.
-SPARSE_CMP_MAX_BLOCKS = 8
 INDEXER_SCORE_MAX_BLOCKS = 2
 
 B = 1

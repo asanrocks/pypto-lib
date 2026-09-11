@@ -83,7 +83,6 @@ MIX_HC = M.mix_hc
 HC_DIM = M.hc_dim
 IDX_N_HEADS = M.index_n_heads
 IDX_HEAD_DIM = M.index_head_dim
-IDX_TOPK = M.index_topk
 INDEXER_SCORE_LEN = MAX_SEQ_LEN // 4
 O_LORA = M.o_lora_rank
 O_GROUPS = M.o_groups

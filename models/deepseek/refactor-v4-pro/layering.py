@@ -56,7 +56,6 @@ D = M.hidden_size
 H = M.num_attention_heads
 HEAD_DIM = M.head_dim
 Q_LORA = M.q_lora_rank
-MIX_HC = M.mix_hc
 HC_DIM = M.hc_dim
 O_LORA = M.o_lora_rank
 O_GROUPS = M.o_groups

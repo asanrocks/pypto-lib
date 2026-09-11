@@ -58,15 +58,11 @@ from prefill_sparse_attn import (
 B = PREFILL_BATCH
 S = PREFILL_SEQ
 T = B * S
-EPS = M.rms_norm_eps
 D = M.hidden_size
 H = M.num_attention_heads
 HEAD_DIM = M.head_dim
 ROPE_HEAD_DIM = M.qk_rope_head_dim
 ROPE_DIM = ROPE_HEAD_DIM
-ROPE_HALF = ROPE_DIM // 2
-NOPE_HEAD_DIM = M.nope_head_dim
-NOPE_DIM = NOPE_HEAD_DIM
 Q_LORA = M.q_lora_rank
 MAX_SEQ_LEN = M.max_position_embeddings
 WIN = M.sliding_window
@@ -80,9 +76,7 @@ HEADS_PER_GROUP = H // O_GROUPS
 O_GROUP_IN = HEADS_PER_GROUP * HEAD_DIM
 
 # prefill_sparse_attn cache/topk contract (mirrors prefill_sparse_attn).
-SPARSE_TOPK = WIN + IDX_TOPK
 SPARSE_ORI_MAX_BLOCKS = PREFILL_ORI_MAX_BLOCKS
-SPARSE_ORI_BLOCK_NUM = PREFILL_ORI_BLOCK_NUM
 PREFILL_MAX_COMPRESSED = max(1, min(IDX_TOPK, WIN + WIN // 2))
 SPARSE_CMP_MAX_BLOCKS = PREFILL_CMP_MAX_BLOCKS
 SPARSE_CMP_BLOCK_NUM = PREFILL_CMP_BLOCK_NUM
@@ -90,12 +84,10 @@ SPARSE_CMP_BLOCK_NUM = PREFILL_CMP_BLOCK_NUM
 COMPRESS_RATIO = 128
 MAIN_OUT_DIM = HEAD_DIM
 MAIN_COMPRESS_STATE_DIM = 2 * MAIN_OUT_DIM
-MAIN_STATE_LEN = COMPRESS_RATIO
 PREFILL_COMPRESSED_LEN = S // COMPRESS_RATIO
 START_POS = 0
 HCA_ORI_BLOCK_NUM = PREFILL_ORI_BLOCK_NUM
 HCA_CMP_BLOCK_NUM = SPARSE_CMP_BLOCK_NUM
-WRITEBACK_GUARD_TILE = 16
 
 assert S == COMPRESS_RATIO, "first prefill HCA bring-up targets one ratio-128 prompt chunk"
 assert WIN == BLOCK_SIZE, "prefill HCA currently assumes one window page per batch"

@@ -95,7 +95,6 @@ PADDED_TOPK = SPARSE_BLOCKS * ATTN_K_TILE
 assert WIN <= TOPK <= TOPK_FULL, f"TOPK ({TOPK}) must be in [WIN={WIN}, TOPK_FULL={TOPK_FULL}]"
 # qk_pv work items: one per (token, sparse block), load-balanced across the
 # kernel's dispatch lanes by the qk_plan pre-pass (non-empty tiles first).
-QK_ITEMS = T * SPARSE_BLOCKS
 
 
 @pl.expand

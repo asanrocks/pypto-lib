@@ -14,7 +14,6 @@ import pypto.language as pl
 from config import FLASH as M, DECODE_BATCH, DECODE_SEQ, PREFILL_BATCH, PREFILL_SEQ
 
 
-T_DYN = pl.dynamic("T_DYN")
 
 
 B = DECODE_BATCH
@@ -28,13 +27,11 @@ EPS = M.rms_norm_eps
 HC_EPS = M.hc_eps
 HC_DIM_INV = 1.0 / HC_DIM
 
-HC_PAD = 16
 T_TILE = 8
 LINEAR_T_TILE = 16
 TRANSPOSE_T_TILE = 8
 RMS_K_CHUNK = 512
 LINEAR_K_CHUNK = 256  # cube K-fragment per matmul call; keeps Mat at 352KB (< 512KB L1)
-D_CHUNK = 512
 # Head projection hc_head_fn @ x^T is a skinny GEMM (M=T, N=HC_MULT<=HC_PAD=16,
 # K=HC_DIM=16384). Two structural choices, both ~10-15% over the original fused
 # (UP_DOWN) kernel that was ~151us:
@@ -52,11 +49,7 @@ D_CHUNK = 512
 # split-K is the lever hint_l1_tile ranked #1. Golden-validated; device best-of-5
 # median ~128-134us.
 LINEAR_OK = 8
-RMS_K_BLOCKS = HC_DIM // RMS_K_CHUNK
-LINEAR_K_BLOCKS = HC_DIM // LINEAR_K_CHUNK
-D_BLOCKS = D // D_CHUNK
 LINEAR_K_PER_SPLIT = HC_DIM // LINEAR_OK
-LINEAR_CHUNKS_PER_SPLIT = LINEAR_K_PER_SPLIT // LINEAR_K_CHUNK
 assert HC_DIM % LINEAR_OK == 0 and LINEAR_K_PER_SPLIT % LINEAR_K_CHUNK == 0
 # The 4-way reduce (pre0..pre3 / x_h0..x_h3) is hardcoded for HC_MULT == 4, and the
 # fixed-size token tiles must evenly divide T or tail rows are silently dropped.

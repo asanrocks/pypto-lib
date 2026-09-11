@@ -63,10 +63,8 @@ VOCAB = M.vocab_size  # 129280 vocabulary size.
 
 LM_HEAD_K_CHUNK = 128  # K tile width; D / 128 = 32 matmul accumulation blocks.
 HIDDEN_COMM_CHUNK = 512  # Hidden publish tile width; D / 512 = 8 copy blocks.
-VOCAB_CHUNK = 256  # Main vocab tile width; tail is handled separately.
 T_TILE = 8  # Token tile height.
 MATMUL_T_TILE = 16
-DONE_VALUE = 1
 
 assert D % LM_HEAD_K_CHUNK == 0
 assert D % HIDDEN_COMM_CHUNK == 0
@@ -76,11 +74,7 @@ assert VOCAB % TP_SIZE == 0
 assert TP_SIZE in _TP_CHOICES, f"--tp must be one of {_TP_CHOICES} (got {TP_SIZE})"
 assert TP_SIZE <= LM_HEAD_TP_SIZE
 
-K_BLOCKS = D // LM_HEAD_K_CHUNK  # 32.
-HIDDEN_COMM_BLOCKS = D // HIDDEN_COMM_CHUNK  # 8.
 VOCAB_PER_TP = VOCAB // TP_SIZE
-VOCAB_FULL_BLOCKS_PER_TP = VOCAB_PER_TP // VOCAB_CHUNK
-VOCAB_TAIL = VOCAB_PER_TP % VOCAB_CHUNK
 
 
 @pl.expand

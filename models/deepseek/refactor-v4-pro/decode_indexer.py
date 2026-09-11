@@ -40,7 +40,6 @@ Q_LORA = M.q_lora_rank
 ROPE_HEAD_DIM = M.qk_rope_head_dim
 IDX_N_HEADS = M.index_n_heads
 IDX_HEAD_DIM = M.index_head_dim
-IDX_NOPE_HEAD_DIM = M.index_nope_head_dim
 WEIGHTS_SCALE = M.index_weights_scale
 MAX_SEQ_LEN = M.max_position_embeddings
 OFFSET = M.sliding_window
@@ -64,7 +63,6 @@ IDX_CACHE_BLOCK_NUM = DECODE_IDX_BLOCK_NUM
 # SCORE_LEN aliases feed only the annotation/fixture surface (shims, tests,
 # golden builders); the kernel body reads its own ``idx_kv_len`` contract knob.
 SCORE_LEN = IDX_KV_LEN
-INDEXER_SCORE_LEN = SCORE_LEN
 # tiling kept module-level where the fixture harness states it
 CACHE_TILE = 64
 assert BLOCK_SIZE % CACHE_TILE == 0, "CACHE_TILE must not cross a paged idx_kv_cache block"

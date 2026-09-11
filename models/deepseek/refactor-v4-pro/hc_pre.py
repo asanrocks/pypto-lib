@@ -97,8 +97,6 @@ HC_SINKHORN_ITER = M.hc_sinkhorn_iters
 HC_EPS = M.hc_eps
 NORM_EPS = M.rms_norm_eps
 
-MIX_PAD = 32  # mix_hc (24) padded to a 32-wide cube N / vector row
-HC_PAD = 8  # hc (4) padded for 32B-aligned vector ops
 
 # Full-occupancy launch: NUM_CORES persistent blocks == physical AIC count (910B = 24), so a
 # hard mix-syncall reaches every AIC + AIV. Must equal the physical count exactly -- pypto does
@@ -109,7 +107,6 @@ NUM_CORES = 24
 # tiling (unchanged)
 T_TILE = 8  # vector row-tile (RMS / cast / split / mix_x)
 LINEAR_T_TILE = 16  # cube matmul rows must be a 16-row boxed tile
-COMB_T_TILE = 8  # sinkhorn row-tile
 RMS_K_CHUNK = 512  # cast / rms K-fragment
 LINEAR_K_CHUNK = 256  # cube K-fragment per matmul_acc (32x256x4 FP32 weight fits L0B)
 D_CHUNK = 256  # mix_x inner D-fragment (BF16 load = 1KB, 512B-aligned)
@@ -119,9 +116,6 @@ CAST_K_SPMD = 2048  # cast K per spmd block: decode fans the BF16->FP32 cast ove
 # partials, filling idle cubes at small T (decode: 1 token-tile -> LINEAR_OK
 # cube tasks) and shortening each task's matmul_acc chain. Higher OK fills more
 # decode cubes; prefill (8 token-tiles) packs OK*8 tasks into waves of ~24.
-LINEAR_OK = 4
-LINEAR_K_PER_SPLIT = HC_DIM // LINEAR_OK
-LINEAR_CHUNKS_PER_SPLIT = LINEAR_K_PER_SPLIT // LINEAR_K_CHUNK
 
 # Split the RMS sum-of-squares K reduction over RMS_OK cores, mirroring LINEAR_OK: at decode
 # (1 token-tile) the full 16384-wide reduce is otherwise a single-lane straggler. Each
@@ -130,11 +124,8 @@ LINEAR_CHUNKS_PER_SPLIT = LINEAR_K_PER_SPLIT // LINEAR_K_CHUNK
 # per group (no separate inv_rms buffer / no within-phase RAW).
 RMS_OK = 16
 RMS_K_PER_SPLIT = HC_DIM // RMS_OK
-RMS_CHUNKS_PER_SPLIT = RMS_K_PER_SPLIT // RMS_K_CHUNK
 
 # per-phase fan-out factors (compile-time constants; the token-tile factor is dynamic in T)
-CAST_KS = HC_DIM // CAST_K_SPMD  # cast tasks per token-tile (8)
-MIXX_DS = D // D_SPMD  # mix_x tasks per token-tile (4)
 
 assert HC_MULT == 4, (
     f"hc_pre is specialized to HC_MULT == 4, got {HC_MULT}; "

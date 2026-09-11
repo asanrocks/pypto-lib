@@ -39,9 +39,7 @@ S = DECODE_SEQ
 EPS = M.rms_norm_eps
 D = M.hidden_size
 HEAD_DIM = M.head_dim
-HEAD_DIM_INV = 1.0 / HEAD_DIM
 ROPE_HEAD_DIM = M.qk_rope_head_dim
-NOPE_HEAD_DIM = M.nope_head_dim
 MAX_SEQ_LEN = M.max_position_embeddings
 
 # kernel-local (ratio-128 non-overlap compressor)
@@ -49,7 +47,6 @@ COMPRESS_RATIO = 128
 IDX_KV_LEN = MAX_SEQ_LEN // COMPRESS_RATIO
 COFF = 1
 OUT_DIM = COFF * HEAD_DIM
-STATE_LEN = COFF * COMPRESS_RATIO
 # Paged read contract:
 # - compress_state_block_table is still used to read the historical ratio window
 #   by absolute token position.
@@ -71,15 +68,7 @@ if IDX_KV_LEN > CMP_MAX_BLOCKS * BLOCK_SIZE:
     raise ValueError("ratio128 compressed KV cache capacity is smaller than max compressed sequence length")
 
 # tiling
-ROPE_TILE = 32
-K_TILE = 512
-OUT_TILE = 64
-HEAD_TILE = 64
-B_TILE = 8
-MM_B_TILE = 16
-BS_PAD = ((B * S + MM_B_TILE - 1) // MM_B_TILE) * MM_B_TILE
 RMS_PAD_TILE = 16
-RMS_PAD_ROWS = RMS_PAD_TILE
 assert B <= RMS_PAD_TILE
 # softmax_pool reduces over the state axis with column reductions (no transpose), so it can
 # afford a wider head tile than HEAD_TILE: each wider tile loads each state block fewer times

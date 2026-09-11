@@ -147,9 +147,7 @@ assert HCA_CMP_BLOCK_NUM == CSA_CMP_BLOCK_NUM
 # NOT the packed token total. The packed prefill only ever feeds the children a
 # fixed ``[T, ...]`` tile at a time.
 TOK_TILE = T
-PREFILL_CHUNK_TOKENS = T
 DEFAULT_CHUNK_LENS = (T, T + T // 2)
-DEFAULT_USER_BATCH = len(DEFAULT_CHUNK_LENS)
 
 # Per-request contiguous block/state counts (each request owns one such slice; the
 # packed buffer dim0 is ``user_batch * <count>``). The cache/state block tables are

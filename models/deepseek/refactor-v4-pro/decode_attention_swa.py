@@ -25,7 +25,6 @@ from config import (
     BLOCK_SIZE,
     INT8_SCALE_MAX,
     INT8_AMAX_EPS,
-    KV_CMP_MAX_BLOCKS,
     KV_ORI_MAX_BLOCKS,
     KV_ORI_TABLE_MAX_BLOCKS,
 )
@@ -46,15 +45,11 @@ D = M.hidden_size
 H = M.num_attention_heads
 HEAD_DIM = M.head_dim
 ROPE_HEAD_DIM = M.qk_rope_head_dim
-NOPE_HEAD_DIM = M.nope_head_dim
 Q_LORA = M.q_lora_rank
 WIN = M.sliding_window
-SOFTMAX_SCALE = M.softmax_scale
 HC_MULT = M.hc_mult
 MIX_HC = M.mix_hc
 HC_DIM = M.hc_dim
-HC_SINKHORN_ITER = M.hc_sinkhorn_iters
-HC_EPS = M.hc_eps
 MAX_SEQ_LEN = M.max_position_embeddings
 O_LORA = M.o_lora_rank
 O_GROUPS = M.o_groups
@@ -64,15 +59,8 @@ O_GROUP_IN = H * HEAD_DIM // O_GROUPS
 ORI_MAX_BLOCKS = KV_ORI_MAX_BLOCKS
 ORI_TABLE_MAX_BLOCKS = KV_ORI_TABLE_MAX_BLOCKS
 ORI_BLOCK_NUM = DECODE_ORI_BLOCK_NUM
-TOPK = WIN                          # SWA: sparse_attn topk = window only
-SPARSE_IDX_TOPK = M.index_topk      # sparse_attn module's IDX_TOPK (static shape contract)
-SPARSE_TOPK = WIN + SPARSE_IDX_TOPK
-SPARSE_CMP_MAX_BLOCKS = KV_CMP_MAX_BLOCKS
 
 # tiling
-SPARSE_ROPE_TILE = 16
-SPARSE_ROPE_INTERLEAVE_TILE = 2 * SPARSE_ROPE_TILE
-NEG_INF = -1.0e20
 
 @pl.expand
 def attention_swa(

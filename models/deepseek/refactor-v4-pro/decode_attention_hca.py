@@ -57,15 +57,11 @@ D = M.hidden_size
 H = M.num_attention_heads
 HEAD_DIM = M.head_dim
 ROPE_HEAD_DIM = M.qk_rope_head_dim
-NOPE_HEAD_DIM = M.nope_head_dim
 Q_LORA = M.q_lora_rank
 WIN = M.sliding_window
-SOFTMAX_SCALE = M.softmax_scale
 HC_MULT = M.hc_mult
 MIX_HC = M.mix_hc
 HC_DIM = M.hc_dim
-HC_SINKHORN_ITER = M.hc_sinkhorn_iters
-HC_EPS = M.hc_eps
 MAX_SEQ_LEN = M.max_position_embeddings
 O_LORA = M.o_lora_rank
 O_GROUPS = M.o_groups
@@ -94,8 +90,6 @@ HCA_TOPK_LIMIT = min(COMPRESS_TOPK, SPARSE_IDX_TOPK)
 HCA_CMP_TOPK = HCA_SPARSE_CMP_TOPK
 
 # tiling
-SPARSE_ROPE_TILE = 16
-SPARSE_ROPE_INTERLEAVE_TILE = 2 * SPARSE_ROPE_TILE
 HCA_TOPK_TOKEN_TILE = 8   # tokens per cache-window topk SPMD block
 HCA_WB_TOKEN_TILE = 8  # tokens per cache-writeback SPMD block
 

@@ -24,7 +24,6 @@ T_DYN = pl.dynamic("T_DYN")  # T = B * S
 # model config
 D = M.hidden_size
 HC_MULT = M.hc_mult
-HC_DIM = M.hc_dim
 
 # tiling
 T_TILE = 4

@@ -40,7 +40,6 @@ from config import (
 EPS = M.rms_norm_eps
 D = M.hidden_size
 HEAD_DIM = M.index_head_dim
-HEAD_DIM_INV = 1.0 / HEAD_DIM
 ROPE_HEAD_DIM = M.qk_rope_head_dim
 NOPE_HEAD_DIM = M.index_nope_head_dim
 MAX_SEQ_LEN = M.max_position_embeddings
@@ -58,8 +57,6 @@ IDX_CACHE_MAX_BLOCKS = PREFILL_IDX_MAX_BLOCKS
 B = 1
 S = 128
 START_POS = 0
-PREFILL_COMPRESSED_LEN = S // COMPRESS_RATIO
-PREFILL_ROWS = B * PREFILL_COMPRESSED_LEN
 T = B * S
 INNER_STATE_BLOCK_SIZE = 4
 INNER_STATE_MAX_BLOCKS = (MAX_SEQ_LEN + INNER_STATE_BLOCK_SIZE - 1) // INNER_STATE_BLOCK_SIZE

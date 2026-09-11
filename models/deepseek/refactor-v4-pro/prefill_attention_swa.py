@@ -48,26 +48,18 @@ from prefill_sparse_attn import (
 B = PREFILL_BATCH
 S = PREFILL_SEQ
 T = B * S
-EPS = M.rms_norm_eps
 D = M.hidden_size
 H = M.num_attention_heads
 HEAD_DIM = M.head_dim
 ROPE_DIM = M.qk_rope_head_dim
 ROPE_HEAD_DIM = ROPE_DIM
-NOPE_DIM = M.nope_head_dim
-NOPE_HEAD_DIM = NOPE_DIM
 Q_LORA = M.q_lora_rank
-ROPE_HALF = ROPE_DIM // 2
-HALF_ROPE = ROPE_HALF
 MAX_SEQ_LEN = M.max_position_embeddings
 WIN = M.sliding_window
 IDX_TOPK = M.index_topk
 HC_MULT = M.hc_mult
 MIX_HC = M.mix_hc
 HC_DIM = M.hc_dim
-HC_DIM_INV = 1.0 / HC_DIM
-HC_SINKHORN_ITER = M.hc_sinkhorn_iters
-HC_EPS = M.hc_eps
 O_LORA = M.o_lora_rank
 O_GROUPS = M.o_groups
 HEADS_PER_GROUP = H // O_GROUPS
@@ -81,27 +73,11 @@ CMP_BLOCK_NUM = PREFILL_CMP_BLOCK_NUM
 START_POS = 0
 
 # prefill_sparse_attn cache/topk contract (mirrors prefill_sparse_attn).
-SPARSE_TOPK = WIN + IDX_TOPK
 SPARSE_ORI_MAX_BLOCKS = PREFILL_ORI_MAX_BLOCKS
 SPARSE_ORI_BLOCK_NUM = PREFILL_ORI_BLOCK_NUM
-PREFILL_MAX_COMPRESSED = max(1, min(IDX_TOPK, WIN + WIN // 2))
 SPARSE_CMP_MAX_BLOCKS = PREFILL_CMP_MAX_BLOCKS
-WRITEBACK_GUARD_TILE = 16
 
 # HC tiling, mirrored from hc_pre/hc_post but using prefill B/S/T.
-MIX_PAD = 32
-NEG_INF = -1e20
-T_TILE = 16
-RMS_T_TILE = 16
-LINEAR_T_TILE = 16
-COMB_T_TILE = 16
-RMS_K_CHUNK = 128
-LINEAR_K_CHUNK = 512
-D_CHUNK = 512
-RMS_K_BLOCKS = HC_DIM // RMS_K_CHUNK
-LINEAR_K_BLOCKS = HC_DIM // LINEAR_K_CHUNK
-D_BLOCKS = D // D_CHUNK
-RMS_PIPE_STAGE = 1 if T >= 64 else 4
 
 assert WIN == BLOCK_SIZE, "SWA prefill currently assumes one window page per batch"
 assert S == WIN, "SWA overlay raw-index contract maps current suffix rows as WIN+t"
