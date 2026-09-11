@@ -260,24 +260,27 @@ the touched module's entrance-parity record (see the ladder above).
 
 ## Parked units (attempted, reverted, root-caused)
 
-**The indexer drivers and the attention drivers (parked 2026-09-10,
-not attempted — an architectural boundary, not a failure).** A module
-whose body calls an expansion callee cannot itself flip to
-`@pl.expand`: nested expansion is rejected (one expansion at a time
-per trace; probed — even callee-as-argument crossing hits the
-expansion-stack diagnostic, unlike the jit-inline callee crossing the
-fwd step expansions use). `decode_indexer` (calls `indexer_compressor`)
-and `prefill_indexer` (calls `prefill_indexer_compressor` once that
-leaf flips) are blocked until upstream nesting support or a
-placement-carrying mechanism. The six attention drivers are blocked
-the same way via `rmsnorm`/`qkv_proj_rope`/`hc_pre`/`hc_post`/
-compressor/sparse-attn callees. **The flip frontier is now exhausted
-(2026-09-10): every leaf kernel — including the EP-family leaves
-(gate/expert_shared/expert_routed, flipped flat-order-preserving so
-moe.py binds unchanged) and lm_head — is an expansion entrance; the
-remaining jit.inline surface is exactly the nesting-blocked drivers
-plus moe.py (last sweep).** The mid-level tier needs an upstream
-mechanism first.
+**The attention drivers (parked 2026-09-10; the indexer drivers
+landed via the jit-shim hop).** A module whose body calls an expansion
+callee cannot itself flip to `@pl.expand` directly: nested expansion is
+rejected (one expansion at a time per trace; probed — even
+callee-as-argument crossing hits the expansion-stack diagnostic, and a
+same-module globals lookup fails because a raw `ir.Function` is not
+callable from an expansion body). **The source-level unlock (landed on
+`decode_indexer`, 2026-09-10): a `@pl.jit.inline` shim wrapping the
+expansion callee, passed into the flipped driver as a LEADING CALLABLE
+ARGUMENT** — the shim's own sub-kernel trace gets a fresh expansion
+context (the compressor body inlines into the shim's function), the
+entrance contract allows callables to cross as arguments, and the
+tier-2 prefix inlines the shim away, converging the net program
+EQUAL_CANONICAL on the first attempt. Packs cannot cross the jit ABI,
+so a shim's flat annotated parameters reconstruct them inside.
+`prefill_indexer` (calls `prefill_indexer_compressor`) and the six
+attention drivers follow the same pattern; each attention driver needs
+one shim per expansion callee (`rmsnorm`/`qkv_proj_rope`/`hc_pre`/
+`hc_post`/compressor/sparse-attn), all as leading callable args — the
+same composition shape the fwd step expansions already use for
+`attention`/`moe_fn`.
 
 **`sparse_attn_swa` shape inference (parked 2026-09-10).** The landed flip
 (commit 1 of the unit) keeps `t` as an explicit host knob. Promoting the knob
