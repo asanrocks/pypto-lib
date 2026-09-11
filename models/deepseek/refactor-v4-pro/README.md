@@ -135,6 +135,41 @@ lockstep on their callee trees. The mirror proceeds stage by stage — each
 stage is a green sweep plus the touched modules' entrance-parity refresh,
 with the golden paid where a record flips EQUAL→DIFFER on the known class:
 
+- **Stage 5 (landed 2026-09-10): `prefill_attention_swa` — tier-1 EQUAL (7
+  functions).** The flipped module ports byte-identical (the fixture/golden
+  sections were already identical; the shared-leaf surface is stage-1/2
+  mirrored). Caller discipline that every later stage reuses: **pack objects,
+  never `*pack` unpacks, at mirrored tracing call sites** — the instrumented
+  unpack emits one copy-let per field that tier-2 folds but the *Default*
+  pipeline does not, so an unpacked call site is a new divergence class vs
+  AST (the entrance-parity rung). `prefill_fwd`'s scoped sites swap the old
+  flat kernel call for the shim (flat ABI verbatim). Records refreshed
+  in-unit for the module plus both consuming entrances — byte-identical.
+- **Stage 6 (landed 2026-09-10): `prefill_attention_hca` — tier-1 EQUAL (8
+  functions).** Same recipe; with swa (5), csa (3), and hca in lockstep the
+  whole prefill attention tree is byte-identical between corpora.
+- **Stages 7–9 (landed 2026-09-10): the decode trees, per attention kind.**
+  swa (leaf + driver, 6 functions), hca (sparse/compressor/driver, 7), csa
+  (sparse/compressor4/indexer/indexer_compressor/driver, 9) — all port
+  byte-identical, all tier-1 EQUAL. `decode_fwd`'s scoped sites swap to the
+  driver shims; `decode_layer`'s kind branches call the expansions with hops
+  + pack objects.
+- **Stages 10–11 (landed 2026-09-10): the EP family and `lm_head`.** `gate`,
+  `expert_shared`, `expert_routed`, `lm_head` port byte-identical, tier-1
+  EQUAL. The flips kept **flat-order-preserving signatures**, so `moe.py`
+  (untouched — last-sweep scope) binds unchanged: its calls resolve to the
+  expansion markers, which jit bodies may call directly. Two entrances
+  (`decode_mtp`, `lm_head`) promoted to tier-1 EQUAL outright — their
+  remaining canonical deltas were exactly these callee boundaries.
+
+**Post-stage-11 state: every kernel module is byte-identical between the
+corpora.** The remaining diffs are deliberate: `moe.py` (argv/config
+mutation — the last sweep), the four orchestration modules
+(`*_fwd`/`*_mtp`/`*_layer` — the refactor side carries the step-expansion
+structure and the moe pack-unpack call sites, which are Default-pipeline
+divergences vs AST and therefore not mirrorable without golden debt), and
+`verify_parity.py` (a script, not a kernel module).
+
 - **Stage 3 (landed 2026-09-10): the csa un-park.** `prefill_indexer` +
   `prefill_indexer_compressor` mirrored (the compressor call-site change:
   packs + raw-flats return + caller rebinds; the indexer itself stays
