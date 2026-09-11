@@ -88,18 +88,8 @@ def attention_swa(
     attn_sink,
     o,
     x_out,
-    tokens=T,
     batch=B,
     seq=S,
-    d=D,
-    h=H,
-    head_dim=HEAD_DIM,
-    rope_dim=ROPE_HEAD_DIM,
-    q_lora=Q_LORA,
-    hc_mult=HC_MULT,
-    win=WIN,
-    block_num=ORI_BLOCK_NUM,
-    block_size=BLOCK_SIZE,
 ):
     """The SWA (ratio-0) decode attention block, as an expansion entrance
     (the jit-shim hop over nested expansion callees).
@@ -111,14 +101,28 @@ def attention_swa(
     inlines every hop away, so the net inlined program is the fully
     flattened block. The value parameters are the block's operand groups
     (``HcMix``, ``QkvRope``, ``SwaKv``, ``OProj``) — packs cross the
-    expansion edge, and the body references fields directly; geometry is
-    host knobs lifted at the operand boundary.
+    expansion edge, and the body references fields directly.
 
     Contract: ``x_hc``/``x_out`` are ``[tokens, hc_mult, d]`` FP32;
     ``swa_kv.cache`` is a paged sliding-window cache of ``[block_num,
-    block_size, 1, head_dim]``; ``attn_sink`` is ``[h]``. Staged contract:
-    ``tokens == batch * seq``, ``tokens % 8 == 0``.
+    block_size, 1, head_dim]``; ``attn_sink`` is ``[h]``. The geometry is
+    read from the operand groups' static shapes (``d``/``head_dim``/
+    ``rope_dim``/``q_lora`` from ``qkv``, ``win`` from ``swa_kv.indices``,
+    the cache layout from ``swa_kv.cache``); ``batch``/``seq`` stay host
+    knobs (the ``tokens = batch * seq`` factorization is the caller's
+    knowledge). Staged contract: ``tokens == batch * seq``,
+    ``tokens % 8 == 0``.
     """
+    tokens = pl.tensor.static_dim(x_hc, 0)
+    hc_mult = pl.tensor.static_dim(x_hc, 1)
+    d = pl.tensor.static_dim(x_hc, 2)
+    h = pl.tensor.static_dim(attn_sink, 0)
+    head_dim = pl.tensor.static_dim(qkv.wkv, 1)
+    rope_dim = pl.tensor.static_dim(qkv.freqs_cos, 1)
+    q_lora = pl.tensor.static_dim(qkv.wq_a, 1)
+    win = pl.tensor.static_dim(swa_kv.indices, 1)
+    block_num = pl.tensor.static_dim(swa_kv.cache, 0)
+    block_size = pl.tensor.static_dim(swa_kv.cache, 1)
     x_mixed = pl.create_tensor([tokens, d], dtype=pl.BF16)
     post_t = pl.create_tensor([tokens, hc_mult], dtype=pl.FP32)
     comb_t = pl.create_tensor([tokens, hc_mult * hc_mult], dtype=pl.FP32)

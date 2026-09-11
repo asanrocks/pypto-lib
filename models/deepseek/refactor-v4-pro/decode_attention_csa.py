@@ -139,21 +139,9 @@ def attention_csa(
     attn_sink,
     o,
     x_out,
-    tokens=T,
     batch=B,
     seq=S,
-    d=D,
-    h=H,
-    head_dim=HEAD_DIM,
-    rope_dim=ROPE_HEAD_DIM,
-    q_lora=Q_LORA,
-    hc_mult=HC_MULT,
-    idx_head_dim=IDX_HEAD_DIM,
     score_len=INDEXER_SCORE_LEN,
-    compress_ratio=COMPRESS_RATIO,
-    block_num=ORI_BLOCK_NUM,
-    cmp_block_num=CMP_BLOCK_NUM,
-    block_size=BLOCK_SIZE,
     wb_token_tile=CSA_WB_TOKEN_TILE,
 ):
     """The CSA (ratio-4) decode attention block, as an expansion entrance
@@ -169,15 +157,31 @@ def attention_csa(
     value parameters are the block's operand groups — ``HcMix``/
     ``QkvRope``/``CmpWeights``/``CmpState``/``IdxWeights``/``IdxKv``/
     ``KvPools``/``CsaSlots``/``SeqMeta``/``OProj`` — packs cross the
-    expansion edge and the body references fields directly; geometry is
-    host knobs lifted at the operand boundary.
+    expansion edge and the body references fields directly.
 
     Contract: ``x_hc``/``x_out`` are ``[tokens, hc_mult, d]`` FP32;
     ``cmp_w``/``cmp_state`` are the ratio-4 main compressor (overlap=True),
     ``inner_w``/``inner_state`` its inner idx-head compressor, ``idx_w``/
-    ``idx`` the lightweight indexer and its quantized KV pool. Staged
-    contract: ``tokens == batch * seq``, ``tokens % 8 == 0``.
+    ``idx`` the lightweight indexer and its quantized KV pool. The geometry
+    is read from the operand groups' static shapes (``compress_ratio`` from
+    ``cmp_w.ape``'s row count, the cache layouts from ``pools``);
+    ``batch``/``seq`` stay host knobs (the ``tokens = batch * seq``
+    factorization) and ``score_len`` is the indexer's output-width contract
+    (the score buffers are created here, not passed in). Staged contract:
+    ``tokens == batch * seq``, ``tokens % 8 == 0``.
     """
+    tokens = pl.tensor.static_dim(x_hc, 0)
+    hc_mult = pl.tensor.static_dim(x_hc, 1)
+    d = pl.tensor.static_dim(x_hc, 2)
+    h = pl.tensor.static_dim(attn_sink, 0)
+    head_dim = pl.tensor.static_dim(qkv.wkv, 1)
+    rope_dim = pl.tensor.static_dim(qkv.freqs_cos, 1)
+    q_lora = pl.tensor.static_dim(qkv.wq_a, 1)
+    idx_head_dim = pl.tensor.static_dim(idx_w.hadamard_idx, 0)
+    compress_ratio = pl.tensor.static_dim(cmp_w.ape, 0)
+    block_num = pl.tensor.static_dim(pools.kv_cache, 0)
+    cmp_block_num = pl.tensor.static_dim(pools.cmp_kv, 0)
+    block_size = pl.tensor.static_dim(pools.kv_cache, 1)
     half_rope = rope_dim // 2
     x_mixed = pl.create_tensor([tokens, d], dtype=pl.BF16)
     post_t = pl.create_tensor([tokens, hc_mult], dtype=pl.FP32)

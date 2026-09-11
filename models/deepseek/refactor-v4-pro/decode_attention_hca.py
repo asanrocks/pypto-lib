@@ -119,21 +119,10 @@ def attention_hca(
     attn_sink,
     o,
     x_out,
-    tokens=T,
     batch=B,
     seq=S,
-    d=D,
-    h=H,
-    head_dim=HEAD_DIM,
-    rope_dim=ROPE_HEAD_DIM,
-    q_lora=Q_LORA,
-    hc_mult=HC_MULT,
-    compress_ratio=COMPRESS_RATIO,
     cmp_topk=HCA_CMP_TOPK,
     topk_limit=HCA_TOPK_LIMIT,
-    block_num=ORI_BLOCK_NUM,
-    cmp_block_num=CMP_BLOCK_NUM,
-    block_size=BLOCK_SIZE,
     topk_token_tile=HCA_TOPK_TOKEN_TILE,
     wb_token_tile=HCA_WB_TOKEN_TILE,
 ):
@@ -148,16 +137,32 @@ def attention_hca(
     flattened block. The value parameters are the block's operand groups
     — ``HcMix``/``QkvRope``/``CmpWeights``/``CmpState``/``KvPools``/
     ``HcaSlots``/``SeqMeta``/``OProj`` — packs cross the expansion edge
-    and the body references fields directly; geometry is host knobs
-    lifted at the operand boundary.
+    and the body references fields directly.
 
     Contract: ``x_hc``/``x_out`` are ``[tokens, hc_mult, d]`` FP32;
     ``cmp_w`` is the ratio-128 main compressor (head_dim=HEAD_DIM,
     overlap=False); ``pools`` splits the cache into ori (sliding window)
     and cmp (compressed) pools — ``pools.cmp_kv`` is shared with the
-    compressor, which writes the compressed row directly into it.
-    Staged contract: ``tokens == batch * seq``, ``tokens % 8 == 0``.
+    compressor, which writes the compressed row directly into it. The
+    geometry is read from the operand groups' static shapes
+    (``compress_ratio`` from ``cmp_w.ape``'s row count, the cache layouts
+    from ``pools``); ``batch``/``seq`` stay host knobs (the
+    ``tokens = batch * seq`` factorization) and ``cmp_topk``/``topk_limit``
+    are the compressed-selection contract (the topk buffers are created
+    here, not passed in). Staged contract: ``tokens == batch * seq``,
+    ``tokens % 8 == 0``.
     """
+    tokens = pl.tensor.static_dim(x_hc, 0)
+    hc_mult = pl.tensor.static_dim(x_hc, 1)
+    d = pl.tensor.static_dim(x_hc, 2)
+    h = pl.tensor.static_dim(attn_sink, 0)
+    head_dim = pl.tensor.static_dim(qkv.wkv, 1)
+    rope_dim = pl.tensor.static_dim(qkv.freqs_cos, 1)
+    q_lora = pl.tensor.static_dim(qkv.wq_a, 1)
+    compress_ratio = pl.tensor.static_dim(cmp_w.ape, 0)
+    block_num = pl.tensor.static_dim(pools.kv_cache, 0)
+    cmp_block_num = pl.tensor.static_dim(pools.cmp_kv, 0)
+    block_size = pl.tensor.static_dim(pools.kv_cache, 1)
     x_mixed = pl.create_tensor([tokens, d], dtype=pl.BF16)
     post_t = pl.create_tensor([tokens, hc_mult], dtype=pl.FP32)
     comb_t = pl.create_tensor([tokens, hc_mult * hc_mult], dtype=pl.FP32)
