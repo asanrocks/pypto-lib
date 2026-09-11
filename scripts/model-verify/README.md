@@ -47,6 +47,12 @@ first-mismatch location, plus a module rollup.
 ## The protocol around it
 
 - **Refactor round**: edit `refactor-v4-pro`, run `verify.py`. Green → done.
+  Additionally run `scan_config_leaks.py` (same directory) — it AST-checks
+  the self-containment discipline that motivates the refactor: a traced
+  kernel body may read only its own contract (params, locals, callee
+  references, `pl.dynamic` extent symbols), never module constants or
+  config imports. The refactored corpus is kept at zero; the baseline
+  predates the sweep and is not expected to pass.
 - **Structural divergence** (FAIL where the change is intended): mirror the
   change into `tracing-v4-pro`, re-run the baseline goldens until PASS,
   re-run `verify.py` — the corpora must return to lockstep. Baseline edits
