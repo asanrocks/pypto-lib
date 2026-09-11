@@ -170,7 +170,9 @@ def attention_swa(
             pl.maximum(pl.neg(pl.row_expand_sub(v_col_m, v_lens)), 0.0),
             1.0,
         )
-        sparse_bias[0:tokens, 0:win] = pl.mul(pl.sub(v_valid, 1.0), -NEG_INF)
+        # 1e20 masking bias (not fp32 -inf): invalid lanes exp() to ~0 without
+        # overflow in the downstream softmax — same magnitude as the sparse_attn leaf.
+        sparse_bias[0:tokens, 0:win] = pl.mul(pl.sub(v_valid, 1.0), 1.0e20)
     attn_out = pl.create_tensor([tokens, d], dtype=pl.BF16)
     sparse_attn_fn(
         q, kv_cache_flat, swa_kv.indices, sparse_bias,
