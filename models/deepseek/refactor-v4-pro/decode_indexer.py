@@ -140,26 +140,11 @@ def indexer(
     kv_seq_lens,
     offset,
     late_dep,
-    b=B,
-    s=S,
-    t=T,
-    d=D,
-    q_lora=Q_LORA,
-    rope_head_dim=ROPE_HEAD_DIM,
-    idx_n_heads=IDX_N_HEADS,
-    idx_head_dim=IDX_HEAD_DIM,
     idx_topk=IDX_TOPK,
-    idx_kv_len=IDX_KV_LEN,
-    idx_cache_block_num=IDX_CACHE_BLOCK_NUM,
-    idx_table_max_blocks=IDX_CACHE_MAX_BLOCKS,
-    inner_state_block_size=INNER_STATE_BLOCK_SIZE,
-    inner_state_block_num=INNER_STATE_BLOCK_NUM,
-    inner_state_max_blocks=INNER_STATE_MAX_BLOCKS,
     weights_scale=WEIGHTS_SCALE,
     fp32_neg_inf=FP32_NEG_INF,
     int8_scale_max=INT8_SCALE_MAX,
     int8_amax_eps=INT8_AMAX_EPS,
-    block_size=BLOCK_SIZE,
 ):
     """The lightning indexer (Hadamard-basis lightweight attention + inner
     ratio-4 compressor + C8 cache write + scoring + topk), as an expansion
@@ -176,8 +161,23 @@ def indexer(
     C8 idx cache (INT8 + FP32 scale) with its page table, the outputs
     ``score``/``topk_idxs`` ``[b, s, idx_kv_len]``, the per-token metadata,
     and the staged ``kv_seq_lens``/``offset``/``late_dep``. Staged
-    contract: ``t <= 16`` (one weights_proj row tile).
+    contract: ``t <= 16`` (one weights_proj row tile). The geometry is read
+    from the operands' static shapes (decode world: static extents); the
+    inner compressor state layout lives with the ``compressor_fn`` callee.
     """
+    # geometry from the operands' static shapes
+    b = pl.tensor.static_dim(x, 0)
+    s = pl.tensor.static_dim(x, 1)
+    d = pl.tensor.static_dim(x, 2)
+    tokens = pl.tensor.static_dim(qr, 0)
+    q_lora = pl.tensor.static_dim(qr, 1)
+    idx_n_heads = pl.tensor.static_dim(weights_proj, 1)
+    idx_head_dim = pl.tensor.static_dim(hadamard, 0)
+    rope_head_dim = 2 * pl.tensor.static_dim(cos, 1)
+    idx_kv_len = pl.tensor.static_dim(score, 2)
+    idx_cache_block_num = pl.tensor.static_dim(idx_kv_cache, 0)
+    idx_table_max_blocks = pl.tensor.static_dim(idx_block_table, 1)
+    block_size = pl.tensor.static_dim(idx_kv_cache, 1)
     # derived geometry
     idx_nope_dim = idx_head_dim - rope_head_dim
     inner_head_dim = idx_head_dim
@@ -194,7 +194,7 @@ def indexer(
     q_out_tile = 1024
     mm_n_tile = 512
     mm_row_tile = 16
-    t_pad = ((t + mm_row_tile - 1) // mm_row_tile) * mm_row_tile
+    t_pad = ((tokens + mm_row_tile - 1) // mm_row_tile) * mm_row_tile
     # weights_proj is one 16-row boxed matmul per task; decode t fits in one row tile.
     # Fail loudly if a config makes t exceed it (would drop rows).
     assert t_pad == mm_row_tile, "weights_proj single-row-tile scope assumes decode t <= mm_row_tile"
@@ -226,30 +226,30 @@ def indexer(
             qr_acc = pl.create_tensor([mm_row_tile, mm_n_tile], dtype=pl.INT32)
             for kb in pl.pipeline(0, q_lora // q_tile, stage=2):
                 q0 = kb * q_tile
-                qr_tile = pl.slice(qr, [t_pad, q_tile], [0, q0], valid_shape=[t, q_tile])
+                qr_tile = pl.slice(qr, [t_pad, q_tile], [0, q0], valid_shape=[tokens, q_tile])
                 wq_tile = wq_b[q0 : q0 + q_tile, o_base + ns : o_base + ns + mm_n_tile]
                 if q0 == 0:
                     qr_acc = pl.matmul(qr_tile, wq_tile, out_dtype=pl.INT32)
                 else:
                     qr_acc = pl.matmul_acc(qr_acc, qr_tile, wq_tile)
             qr_acc_pad[0:t_pad, o_base + ns : o_base + ns + mm_n_tile] = qr_acc
-    qr_proj = pl.create_tensor([t, idx_n_heads * idx_head_dim], dtype=pl.FP32)
+    qr_proj = pl.create_tensor([tokens, idx_n_heads * idx_head_dim], dtype=pl.FP32)
     for ot in pl.spmd(idx_n_heads * idx_head_dim // q_out_tile, name_hint="idx_qr_proj_dequant", allow_early_resolve=True):
         o_base = ot * q_out_tile
         wq_scale = pl.reshape(wq_b_scale[o_base : o_base + q_out_tile], [1, q_out_tile])
-        acc_fp32 = pl.cast(qr_acc_pad[0:t, o_base : o_base + q_out_tile], target_type=pl.FP32, mode="none")
-        qr_dequant = pl.col_expand_mul(pl.row_expand_mul(acc_fp32, qr_scale[0:t, :]), wq_scale)
-        qr_proj[0:t, o_base : o_base + q_out_tile] = qr_dequant
+        acc_fp32 = pl.cast(qr_acc_pad[0:tokens, o_base : o_base + q_out_tile], target_type=pl.FP32, mode="none")
+        qr_dequant = pl.col_expand_mul(pl.row_expand_mul(acc_fp32, qr_scale[0:tokens, :]), wq_scale)
+        qr_proj[0:tokens, o_base : o_base + q_out_tile] = qr_dequant
 
-    qr_proj_flat = pl.reshape(qr_proj, [t * idx_n_heads, idx_head_dim])
+    qr_proj_flat = pl.reshape(qr_proj, [tokens * idx_n_heads, idx_head_dim])
     # BF16 q for the Hadamard matmul: nope half rounded from the FP32 dequant, rope
     # half rotated then rounded.
-    qr_bf16 = pl.create_tensor([t * idx_n_heads, idx_head_dim], dtype=pl.BF16)
+    qr_bf16 = pl.create_tensor([tokens * idx_n_heads, idx_head_dim], dtype=pl.BF16)
     # spmd over rope_row_tile-row blocks; batch_idx = block base // rope_row_block
     # picks the per-batch cos/sin row. Rotation indices/sign and cos_il/sin_il are
     # built once per block.
     #   out[j] = x[j]*cos_il[j] + x[j^1]*sign[j]*sin_il[j]  (sign folded into sin_il_signed)
-    for idx in pl.spmd(t * idx_n_heads // rope_row_tile, name_hint="qr_rope", allow_early_resolve=True):
+    for idx in pl.spmd(tokens * idx_n_heads // rope_row_tile, name_hint="qr_rope", allow_early_resolve=True):
         o0 = idx * rope_row_tile
         batch_idx = o0 // rope_row_block
         cos_b = cos[batch_idx : batch_idx + 1, 0 : rope_head_dim // 2]
@@ -275,15 +275,15 @@ def indexer(
 
     # cube-only scope: q @ hadamard lands in GM, keeping the vector amax/quant below
     # in its own scope so the two run as separate cube and vector tasks.
-    qh_acc_gm = pl.create_tensor([t * idx_n_heads, idx_head_dim], dtype=pl.FP32)
-    for idx in pl.spmd(t * idx_n_heads // qh_mm_tile, name_hint="qr_hadamard_matmul", allow_early_resolve=True):
+    qh_acc_gm = pl.create_tensor([tokens * idx_n_heads, idx_head_dim], dtype=pl.FP32)
+    for idx in pl.spmd(tokens * idx_n_heads // qh_mm_tile, name_hint="qr_hadamard_matmul", allow_early_resolve=True):
         o0 = idx * qh_mm_tile
         qh_acc = pl.matmul(qr_bf16[o0 : o0 + qh_mm_tile, :], hadamard, out_dtype=pl.FP32)
         qh_acc_gm[o0 : o0 + qh_mm_tile, :] = qh_acc
 
-    qr_hadamard_i8 = pl.create_tensor([t * idx_n_heads, idx_head_dim], dtype=pl.INT8)
-    qr_hadamard_scale_dq = pl.create_tensor([t * idx_n_heads, 1], dtype=pl.FP32)
-    for idx in pl.spmd(t * idx_n_heads // qh_quant_tile, name_hint="qr_hadamard_quant", allow_early_resolve=True):
+    qr_hadamard_i8 = pl.create_tensor([tokens * idx_n_heads, idx_head_dim], dtype=pl.INT8)
+    qr_hadamard_scale_dq = pl.create_tensor([tokens * idx_n_heads, 1], dtype=pl.FP32)
+    for idx in pl.spmd(tokens * idx_n_heads // qh_quant_tile, name_hint="qr_hadamard_quant", allow_early_resolve=True):
         o0 = idx * qh_quant_tile
         qh_amax = pl.full([1, qh_quant_tile], dtype=pl.FP32, value=int8_amax_eps)
         for h0 in pl.range(0, idx_head_dim, qh_head_dim_tile):
@@ -303,7 +303,7 @@ def indexer(
             qh_i8 = pl.cast(qh_q_half, target_type=pl.INT8, mode="trunc")
             qr_hadamard_i8[o0 : o0 + qh_quant_tile, h1 : h1 + qh_head_dim_tile] = qh_i8
 
-    x_flat = pl.reshape(x, [t, d])
+    x_flat = pl.reshape(x, [tokens, d])
     weights = pl.create_tensor([t_pad, idx_n_heads], dtype=pl.FP32)
     weights_partial = pl.create_tensor([weights_ok * mm_row_tile, idx_n_heads], dtype=pl.FP32)
     # Deferred behind the caller's rms_norm dummy barrier: qkv's qr_proj_matmul is the
@@ -314,7 +314,7 @@ def indexer(
         weights_acc = pl.create_tensor([mm_row_tile, idx_n_heads], dtype=pl.FP32)
         for db in pl.range(weights_k_slice // d_tile):
             d0 = k_base + db * d_tile
-            x_tile = pl.slice(x_flat, [mm_row_tile, d_tile], [0, d0], valid_shape=[pl.min(mm_row_tile, t), d_tile])
+            x_tile = pl.slice(x_flat, [mm_row_tile, d_tile], [0, d0], valid_shape=[pl.min(mm_row_tile, tokens), d_tile])
             weights_proj_tile = weights_proj[d0 : d0 + d_tile, :]
             if db == 0:
                 weights_acc = pl.matmul(x_tile, weights_proj_tile, out_dtype=pl.FP32)
@@ -340,14 +340,14 @@ def indexer(
     kv_cache_i8_flat = pl.reshape(idx_kv_cache, [idx_cache_block_num * block_size, idx_head_dim])
     kv_scale_flat = pl.reshape(idx_kv_scale, [idx_cache_block_num * block_size, 1])
     idx_block_table_flat = pl.reshape(idx_block_table, [b * idx_table_max_blocks])
-    score_flat = pl.reshape(score, [t, idx_kv_len])
+    score_flat = pl.reshape(score, [tokens, idx_kv_len])
 
     # No score_init: reduce writes the valid region; the tail is never read (topk re-masks).
     # Two GM-handoff stages: matmul (cube, reads paged C8 directly) -> reduce (vec).
-    score_acc_gm = pl.create_tensor([t * idx_kv_len, idx_n_heads], dtype=pl.INT32)
+    score_acc_gm = pl.create_tensor([tokens * idx_kv_len, idx_n_heads], dtype=pl.INT32)
 
     # read paged C8 KV one page per tile, matmul with the per-step-quantized query
-    for tg in pl.spmd(t, name_hint="score_mat", allow_early_resolve=True):
+    for tg in pl.spmd(tokens, name_hint="score_mat", allow_early_resolve=True):
         tok_b = tg // s
         tok_s = tg - tok_b * s
         clen_b = pl.read(kv_seq_lens, [tok_b]) // compress_ratio
@@ -366,7 +366,7 @@ def indexer(
             score_acc_mat = pl.matmul(kv_i8_mat, qr_full, out_dtype=pl.INT32, b_trans=True)
             score_acc_gm[base : base + block_size, :] = score_acc_mat
 
-    for unit in pl.spmd(t * reduce_nsplit, name_hint="score_reduce", allow_early_resolve=True):
+    for unit in pl.spmd(tokens * reduce_nsplit, name_hint="score_reduce", allow_early_resolve=True):
         tg = unit // reduce_nsplit
         split = unit - tg * reduce_nsplit
         tok_b = tg // s
@@ -406,8 +406,8 @@ def indexer(
             )
             score_flat[tb + tok_s : tb + tok_s + 1, cache0 : cache0 + reduce_tile] = weighted_score_valid_s
 
-    topk_idxs_flat = pl.reshape(topk_idxs, [t, idx_kv_len])
-    for t in pl.spmd(t, name_hint="topk", allow_early_resolve=True):
+    topk_idxs_flat = pl.reshape(topk_idxs, [tokens, idx_kv_len])
+    for t in pl.spmd(tokens, name_hint="topk", allow_early_resolve=True):
         invalid_idxs = pl.full([1, idx_kv_len], dtype=pl.INT32, value=-1)
         topk_idxs_flat[t : t + 1, :] = invalid_idxs
         batch_idx = t // s
