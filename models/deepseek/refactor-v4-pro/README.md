@@ -1,41 +1,45 @@
-# refactor-v4-pro — the frozen optimization reference
+# refactor-v4-pro — the active refactor corpus
 
-**This corpus is frozen.** It is not the active refactor target and it is
-not verified anymore. Its role is the *backlog*: the committed source
-improvements here are being re-ported, unit by unit, into
-`models/deepseek/v4-pro-refactored` — with fresh judgment, because many of
-the source shapes here were contorted by the retired verifier's
-convergence constraints (bare-return discipline, raw-flats returns, kept
-dead lets), not by taste.
+The **refactored** half of the live verification pair. The **baseline** is
+`tracing-v4-pro` (trusted via device goldens).
 
-## How verification works now
+Verification is `scripts/model-verify/verify.py` — the sole method. Every
+commit here must verify green against the baseline through the
+RAW / OPT / PTOAS ladder. When a change is intended but structurally
+unabsorbable, mirror it into the baseline, re-run the goldens, and re-run
+the verifier — the corpora stay in lockstep. See
+`scripts/model-verify/README.md` for the full strategy.
 
-See `scripts/model-verify/README.md` — the sole method. In brief: the
-refactored corpus is verified against `v4-pro-baseline` through the
-RAW/OPT/PTOAS ladder (`scripts/model-verify/verify.py`); the baseline is
-trusted via device goldens; a structural divergence the ladder cannot
-absorb is resolved by mirroring into the baseline and re-goldening it.
+## The source-level mechanisms
 
-The verification ladder this README used to document — the IR-edge oracle
-(`check_refactor_parity.py`), the entrance-parity records, the tier-2
-canonicalizer folds, the mirroring-with-refresh protocol — is retired
-(2026-09-11). Git history keeps the full record, including the recipe
-knowledge bank (statement-seam rules, the jit-shim hop, the
-trailing-return discipline) under this path.
+Four mechanisms, all transparent to the collected IR (the old README's
+full record — the IR seam rules, the manual-inline recipe, the parked-unit
+root-causes — lives in git history under this path; it documented the
+retired verifier's constraints, several of which no longer bind):
 
-## What is in here to port
+- **`packs.py`** — the dataclass ABI vocabulary. Kernel signatures stay
+  flat; a pack is the source-level grouping above that ABI, constructed
+  from flat parameters, unpacked at call sites with `*pack` in field
+  order. Nested packs flatten recursively; directions live in the flat
+  signatures.
+- **`tensor_pack.py`** — layer views generated from pack geometry via
+  `layer_view(name, Stacks, View)`, prepared over the public entrance
+  foundation (`TracedCallable.from_string` + `current_trace().expand`).
+- **`layering.py`** — per-layer weight views over the stacked FWD tensors;
+  the kind-specific views are `layer_view` products over driver-local
+  stacks packs.
+- **`rank_dispatch.py`** — the generic L3 rank loop: every `l3_*`
+  orchestrator is window allocs once, then `rank_loop(body)` running
+  `body(r)` per rank.
 
-The landed optimizations, roughly in dependency order (see `git log --oneline
--- models/deepseek/refactor-v4-pro` for the authoritative list):
+## What deliberately stays as it is
 
-- `packs.py`, `tensor_pack.py` — the dataclass ABI vocabulary and the
-  generated layer views (`layer_view` over stacks/view pack pairs).
-- `layering.py` — per-layer weight views over the stacked FWD tensors;
-  `rank_dispatch.py` — the generic L3 rank loop.
-- The leaf flips: `rmsnorm`, `qkv_proj_rope`, `hc_pre`, `hc_post`,
-  `hc_head`, the compressors, the sparse-attention leaves — as
-  `@pl.expand` entrances with knobs.
-- The indexer drivers (`decode_indexer`, `prefill_indexer` via the
-  jit-shim hop) and the attention drivers.
-- The FWD drivers over the step vocabulary (`swa_step`/`csa_step`/
-  `hca_step` expansions) and the pack-crossing edges.
+- The `l3_*` → per-rank-kernel two-level structure (device placement
+  enters only through Orchestrator-role call edges — an upstream
+  mechanism question, not a source-level fix).
+- The `decode_*`/`prefill_*` pairs — genuinely different programs, not
+  dedup targets.
+- `hc_pre`'s fused vs separate-task variants — two scheduling strategies
+  kept side by side on purpose.
+- Fixture/golden code (`build_tensor_specs`, `golden_*`) — the
+  device-validation surface, not the refactor surface.

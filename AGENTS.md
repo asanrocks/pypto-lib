@@ -78,18 +78,17 @@ Every executable kernel or model script generally accepts
 
 `models/deepseek/` carries the v4-pro corpora in two roles:
 
-- **The active redo pair** — `v4-pro-baseline` (trusted via device
-  goldens; edited only through the mirror protocol) and
-  `v4-pro-refactored` (accumulates the re-ported optimizations).
-  Verification is `scripts/model-verify/verify.py` — the sole method:
-  one eager trace per encoded entrance megakernel, compared through the
-  RAW / OPT / PTOAS ladder (pre-pass IR, post-Default-pipeline IR, ptoas
+- **The live verification pair** — `tracing-v4-pro` (the baseline,
+  trusted via device goldens; edited only through the mirror protocol)
+  and `refactor-v4-pro` (the active refactor corpus). Verification is
+  `scripts/model-verify/verify.py` — the sole method: one eager trace
+  per encoded entrance megakernel, compared through the RAW / OPT /
+  PTOAS ladder (pre-pass IR, post-Default-pipeline IR, ptoas
   post-optimization dumps — first match wins, every level equally
   green). Its README documents the strategy, the mirror protocol, and
   the known limitations.
-- **Frozen references** — `v4-pro` (the AST corpus), `tracing-v4-pro`,
-  and `refactor-v4-pro` (the committed optimizations being re-ported
-  into `v4-pro-refactored`; see its README for the porting backlog).
+- **Frozen reference** — `v4-pro` (the AST corpus, swept by the device
+  CI).
 
 The old verification ladder (the IR-edge checker, the entrance-parity
 manifest, the tier-2 Python folds) is retired; the golden machinery

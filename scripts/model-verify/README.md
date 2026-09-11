@@ -7,18 +7,21 @@ all of it with three comparison levels over the real compiler.
 
 ## The model
 
-Two sibling corpora under `models/deepseek/`, born byte-identical from the
-pure `pl.jit` port of v4-pro (commit `c3547a4`):
+Two live corpora under `models/deepseek/`:
 
 | Corpus | Role |
 |---|---|
-| `v4-pro-baseline` | trusted via on-device **goldens**; edited only through the mirror protocol |
-| `v4-pro-refactored` | accumulates source improvements, verified against the baseline |
+| `tracing-v4-pro` | the **baseline** — trusted via on-device **goldens**; edited only through the mirror protocol |
+| `refactor-v4-pro` | the **refactored corpus** — accumulates source improvements, verified against the baseline |
 
-`tracing-v4-pro` and `refactor-v4-pro` are **frozen references**: the
-committed optimizations there are the backlog being re-ported into
-`v4-pro-refactored` (with fresh judgment — many old convergence
-contortions were artifacts of the retired verifier, not taste).
+(`v4-pro`, the AST corpus, stays frozen as the historical reference.)
+The pair was born as a verbatim tracing port and has been kept in lockstep
+by the earlier mirror rounds; the smoke baseline is green through the
+ladder. A temporal fork pair (`v4-pro-baseline`/`-refactored`, born from
+the pre-mirror snapshot for a from-birth redo) was created and then
+dropped (2026-09-11) once the live pair proved to verify green under the
+fold-free ladder — the fork's purpose was to evolve a clean baseline under
+the old method's constraints, which no longer apply.
 
 ## The check
 
@@ -43,9 +46,9 @@ first-mismatch location, plus a module rollup.
 
 ## The protocol around it
 
-- **Refactor round**: edit `v4-pro-refactored`, run `verify.py`. Green → done.
+- **Refactor round**: edit `refactor-v4-pro`, run `verify.py`. Green → done.
 - **Structural divergence** (FAIL where the change is intended): mirror the
-  change into `v4-pro-baseline`, re-run the baseline goldens until PASS,
+  change into `tracing-v4-pro`, re-run the baseline goldens until PASS,
   re-run `verify.py` — the corpora must return to lockstep. Baseline edits
   are the owner's explicit call, never made silently.
 - **Comparator policy**: the absorption power is fixed (Default pipeline +
@@ -56,10 +59,12 @@ first-mismatch location, plus a module rollup.
 ## The goldens (device)
 
 The baseline's trust anchor: `scripts/dsv4-frontend-parity/golden_tracing.py`
-and `golden_tracing_modules.py`, run under `task-submit`. They currently
-target `tracing-v4-pro`; repointing them at `v4-pro-baseline` and paying
-per-entrance golden coverage is the outstanding prerequisite — until then
-no verdict is anchored in device truth. See `run_golden_tracing.sh` for the
+and `golden_tracing_modules.py`, run under `task-submit` — already targeting
+`tracing-v4-pro`, the live baseline. Coverage is partial (the paid goldens:
+`l3_moe`, `rmsnorm`, `mtp_projection`; the rest of the corpus inherited the
+AST corpus's device validation through the retired parity check, a
+completed historical fact) — a baseline edit re-goldens the entrance
+closure of what it touched. See `run_golden_tracing.sh` for the
 invocation shape.
 
 ## Known limitations (honest, not blocking)

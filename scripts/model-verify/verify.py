@@ -11,10 +11,12 @@
 The model
 =========
 
-Two sibling corpora, born identical:
+Two live corpora:
 
-* the **baseline**   — trusted via on-device golden tests;
-* the **refactored** — accumulates source improvements, verified here.
+* the **baseline**   — ``tracing-v4-pro``; trusted via on-device golden
+  tests; edited only through the mirror protocol;
+* the **refactored** — ``refactor-v4-pro``; accumulates source
+  improvements, verified here.
 
 A refactor round: edit the refactored corpus, run this script.  The
 script traces the entrance megakernels — discovered from the corpus
@@ -77,8 +79,8 @@ warnings.filterwarnings("ignore", category=DeprecationWarning)
 SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
 LIB_ROOT = SCRIPT_DIR.parents[1]
 MODEL_ROOT = LIB_ROOT / "models" / "deepseek"
-BASELINE_DIR = MODEL_ROOT / "v4-pro-baseline"
-REFACTORED_DIR = MODEL_ROOT / "v4-pro-refactored"
+BASELINE_DIR = MODEL_ROOT / "tracing-v4-pro"
+REFACTORED_DIR = MODEL_ROOT / "refactor-v4-pro"
 
 # Entrance megakernels are DISCOVERED from the corpus, not hardcoded: a
 # module's main() declares its entrances through the ``run_jit(fn=l3_*)``
