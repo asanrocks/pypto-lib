@@ -17,10 +17,10 @@ program scales to EP 2 / 4 / 8.  The per-rank kernel hand-unrolls the model's
 layer schedule and calls ``prefill_attention_{swa,hca,csa}`` + ``moe`` directly
 (no ``prefill_layer`` wrapper).  Each attention / moe stage runs in its own
 ``pl.scope`` under ``auto_scope=False`` (matching ``decode_fwd``), and the final
-hidden state passes ``hc_head`` -> final ``rms_norm`` -> TP-sharded ``lm_head``
-to produce full-vocabulary logits.  This is a kernel-only smoke driver: it does
-not run a golden comparison.  With ``lm_head`` composed in, ``--ep 2`` / TP=2
-only (mirrors ``decode_fwd``).
+hidden state passes ``hc_head`` -> final ``rms_norm`` to produce the packed
+prefill output.  This is a kernel-only smoke driver: it does not run a golden
+comparison; ``--ep 2`` only (mirrors ``decode_fwd``).  An ``lm_head`` tail was
+once sketched here but never composed — the docstring claimed it; it does not.
 """
 
 import argparse

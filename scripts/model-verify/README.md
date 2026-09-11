@@ -70,12 +70,15 @@ first-mismatch location, plus a module rollup.
 
 The baseline's trust anchor: `scripts/dsv4-frontend-parity/golden_tracing.py`
 and `golden_tracing_modules.py`, run under `task-submit` — already targeting
-`tracing-v4-pro`, the live baseline. Coverage is partial (the paid goldens:
-`l3_moe`, `rmsnorm`, `mtp_projection`; the rest of the corpus inherited the
-AST corpus's device validation through the retired parity check, a
-completed historical fact) — a baseline edit re-goldens the entrance
-closure of what it touched. See `run_golden_tracing.sh` for the
-invocation shape.
+`tracing-v4-pro`, the live baseline. Device-validated as of 2026-09-11:
+`l3_moe`, `rmsnorm`, `mtp_projection` (the paid goldens), plus — re-goldened
+through the staging-capacity and geometry rounds — the qkv leaf (both
+regimes), the three decode attention leaves, `decode_layer`, `decode_mtp`,
+`decode_fwd` (smoke), `lm_head`, `prefill_attention_csa`, `prefill_mtp`, and
+`prefill_layer`. `l3_prefill_fwd` fails on device (see limitations). A
+baseline edit re-goldens the entrance closure of what it touched. See
+`run_golden_tracing.sh` and `golden_tracing_modules.py --module-arg=--ep
+--module-arg=2` for the invocation shape.
 
 ## Known limitations (honest, not blocking)
 
