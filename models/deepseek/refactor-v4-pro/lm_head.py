@@ -83,61 +83,84 @@ VOCAB_FULL_BLOCKS_PER_TP = VOCAB_PER_TP // VOCAB_CHUNK
 VOCAB_TAIL = VOCAB_PER_TP % VOCAB_CHUNK
 
 
-@pl.jit.inline
+@pl.expand
 def lm_head(
-    hidden_states: pl.Tensor[[T_DYN, D], pl.BF16],
-    lm_head_weight: pl.Tensor[[VOCAB_PER_TP, D], pl.BF16],
-    logits_shard: pl.Out[pl.Tensor[[T_MAX, VOCAB_PER_TP], pl.FP32]],
-) -> pl.Tensor[[T_MAX, VOCAB_PER_TP], pl.FP32]:
-    t_dim = pl.tensor.dim(hidden_states, 0)
-    t_matmul = pl.max(t_dim, MATMUL_T_TILE)
-    logits_pad = pl.create_tensor([T_MAX, VOCAB_PER_TP], dtype=pl.FP32)
+    hidden_states,
+    lm_head_weight,
+    logits_shard,
+    d=D,
+    vocab_per_tp=VOCAB_PER_TP,
+    t_max=T_MAX,
+):
+    """The TP-shard logits projection, as an expansion entrance (the body
+    emits at each call site; the flat jit-inline ABI is gone).
 
-    for t0 in pl.parallel(0, t_matmul, MATMUL_T_TILE):
-        hid_rows = pl.min(MATMUL_T_TILE, t_dim - t0)
-        for ob in pl.parallel(VOCAB_FULL_BLOCKS_PER_TP):
-            o0 = ob * VOCAB_CHUNK
+    Contract: ``hidden_states`` is ``[T, d]`` BF16 (T runtime-dynamic,
+    read from the operand); ``lm_head_weight`` is the ``[vocab_per_tp,
+    d]`` BF16 TP shard; ``logits_shard`` is the ``[t_max, vocab_per_tp]``
+    FP32 output buffer (``t_max`` is the padded token capacity; rows
+    beyond T stay unwritten). Returns ``logits_shard``.
+    """
+    # tiling policy (the block's own scheduling decision)
+    k_chunk = 128  # K tile width; d / 128 = 32 matmul accumulation blocks.
+    matmul_t_tile = 16
+    t_tile = 8  # token tile height.
+    vocab_chunk = 256  # main vocab tile width; tail is handled separately.
+    # derived tiling
+    k_blocks = d // k_chunk
+    vocab_full_blocks = vocab_per_tp // vocab_chunk
+    vocab_tail = vocab_per_tp % vocab_chunk
+
+    assert d % k_chunk == 0
+    t_dim = pl.tensor.dim(hidden_states, 0)
+    t_matmul = pl.max(t_dim, matmul_t_tile)
+    logits_pad = pl.create_tensor([t_max, vocab_per_tp], dtype=pl.FP32)
+
+    for t0 in pl.parallel(0, t_matmul, matmul_t_tile):
+        hid_rows = pl.min(matmul_t_tile, t_dim - t0)
+        for ob in pl.parallel(vocab_full_blocks):
+            o0 = ob * vocab_chunk
             with pl.at(level=pl.Level.CORE_GROUP, name_hint="lm_head"):
                 # The peeled (kb==0) matmul tiles must use names distinct from the
                 # loop-body tiles below; reusing one name across the peel and the
                 # carry loop collides under SSA and corrupts the accumulation.
-                hidden0 = pl.slice(hidden_states, [MATMUL_T_TILE, LM_HEAD_K_CHUNK], [t0, 0], valid_shape=[hid_rows, LM_HEAD_K_CHUNK])
-                weight0 = lm_head_weight[o0 : o0 + VOCAB_CHUNK, 0:LM_HEAD_K_CHUNK]
+                hidden0 = pl.slice(hidden_states, [matmul_t_tile, k_chunk], [t0, 0], valid_shape=[hid_rows, k_chunk])
+                weight0 = lm_head_weight[o0 : o0 + vocab_chunk, 0:k_chunk]
                 acc = pl.matmul(hidden0, weight0, b_trans=True, out_dtype=pl.FP32)
-                for kb in pl.range(1, K_BLOCKS):
-                    k0 = kb * LM_HEAD_K_CHUNK
-                    hidden_chunk = pl.slice(hidden_states, [MATMUL_T_TILE, LM_HEAD_K_CHUNK], [t0, k0], valid_shape=[hid_rows, LM_HEAD_K_CHUNK])
-                    weight_chunk = lm_head_weight[o0 : o0 + VOCAB_CHUNK, k0 : k0 + LM_HEAD_K_CHUNK]
+                for kb in pl.range(1, k_blocks):
+                    k0 = kb * k_chunk
+                    hidden_chunk = pl.slice(hidden_states, [matmul_t_tile, k_chunk], [t0, k0], valid_shape=[hid_rows, k_chunk])
+                    weight_chunk = lm_head_weight[o0 : o0 + vocab_chunk, k0 : k0 + k_chunk]
                     acc = pl.matmul_acc(acc, hidden_chunk, weight_chunk, b_trans=True)
-                logits_pad[t0 : t0 + MATMUL_T_TILE, o0 : o0 + VOCAB_CHUNK] = acc
+                logits_pad[t0 : t0 + matmul_t_tile, o0 : o0 + vocab_chunk] = acc
 
-        if VOCAB_TAIL != 0:
-            tail_o0 = VOCAB_FULL_BLOCKS_PER_TP * VOCAB_CHUNK
+        if vocab_tail != 0:
+            tail_o0 = vocab_full_blocks * vocab_chunk
             with pl.at(level=pl.Level.CORE_GROUP, name_hint="lm_head_tail"):
                 # Every tile/accumulator here uses a name distinct from the main
                 # block above: they live in the same inlined function scope, and a
-                # shared name carrying a different shape (e.g. VOCAB_TAIL vs
-                # VOCAB_CHUNK) collides under SSA and corrupts the result.
-                hidden_t0 = pl.slice(hidden_states, [MATMUL_T_TILE, LM_HEAD_K_CHUNK], [t0, 0], valid_shape=[hid_rows, LM_HEAD_K_CHUNK])
-                weight_t0 = lm_head_weight[tail_o0 : tail_o0 + VOCAB_TAIL, 0:LM_HEAD_K_CHUNK]
+                # shared name carrying a different shape (e.g. vocab_tail vs
+                # vocab_chunk) collides under SSA and corrupts the result.
+                hidden_t0 = pl.slice(hidden_states, [matmul_t_tile, k_chunk], [t0, 0], valid_shape=[hid_rows, k_chunk])
+                weight_t0 = lm_head_weight[tail_o0 : tail_o0 + vocab_tail, 0:k_chunk]
                 acc_tail = pl.matmul(hidden_t0, weight_t0, b_trans=True, out_dtype=pl.FP32)
-                for kb in pl.range(1, K_BLOCKS):
-                    k0 = kb * LM_HEAD_K_CHUNK
-                    hidden_tk = pl.slice(hidden_states, [MATMUL_T_TILE, LM_HEAD_K_CHUNK], [t0, k0], valid_shape=[hid_rows, LM_HEAD_K_CHUNK])
-                    weight_tk = lm_head_weight[tail_o0 : tail_o0 + VOCAB_TAIL, k0 : k0 + LM_HEAD_K_CHUNK]
+                for kb in pl.range(1, k_blocks):
+                    k0 = kb * k_chunk
+                    hidden_tk = pl.slice(hidden_states, [matmul_t_tile, k_chunk], [t0, k0], valid_shape=[hid_rows, k_chunk])
+                    weight_tk = lm_head_weight[tail_o0 : tail_o0 + vocab_tail, k0 : k0 + k_chunk]
                     acc_tail = pl.matmul_acc(acc_tail, hidden_tk, weight_tk, b_trans=True)
-                logits_pad[t0 : t0 + MATMUL_T_TILE, tail_o0 : tail_o0 + VOCAB_TAIL] = acc_tail
+                logits_pad[t0 : t0 + matmul_t_tile, tail_o0 : tail_o0 + vocab_tail] = acc_tail
 
     with pl.at(level=pl.Level.CORE_GROUP, name_hint="lm_head_output"):
-        for t0 in pl.range(0, t_dim, T_TILE):
-            for ob in pl.pipeline(VOCAB_FULL_BLOCKS_PER_TP, stage=2):
-                o0 = ob * VOCAB_CHUNK
-                logits_shard[t0:t0 + T_TILE, o0:o0 + VOCAB_CHUNK] = \
-                    logits_pad[t0:t0 + T_TILE, o0:o0 + VOCAB_CHUNK]
-            if VOCAB_TAIL != 0:
-                tail_o0 = VOCAB_FULL_BLOCKS_PER_TP * VOCAB_CHUNK
-                logits_shard[t0:t0 + T_TILE, tail_o0:tail_o0 + VOCAB_TAIL] = \
-                    logits_pad[t0:t0 + T_TILE, tail_o0:tail_o0 + VOCAB_TAIL]
+        for t0 in pl.range(0, t_dim, t_tile):
+            for ob in pl.pipeline(vocab_full_blocks, stage=2):
+                o0 = ob * vocab_chunk
+                logits_shard[t0:t0 + t_tile, o0:o0 + vocab_chunk] = \
+                    logits_pad[t0:t0 + t_tile, o0:o0 + vocab_chunk]
+            if vocab_tail != 0:
+                tail_o0 = vocab_full_blocks * vocab_chunk
+                logits_shard[t0:t0 + t_tile, tail_o0:tail_o0 + vocab_tail] = \
+                    logits_pad[t0:t0 + t_tile, tail_o0:tail_o0 + vocab_tail]
     return logits_shard
 
 
