@@ -59,6 +59,21 @@ class QkvWeights(Pack):
 
 
 @dataclasses.dataclass(frozen=True)
+class QkvProj(Pack):
+    """The block's per-layer operand view — ``QkvWeights`` plus the attention
+    norm, as the layer composition slices it off the stacked ABI (the rope
+    tables are shared across layers, not sliced)."""
+
+    attn_norm_w: pl.Tensor[[D], pl.BF16]
+    wq_a: pl.Tensor[[D, Q_LORA], pl.BF16]
+    wq_b: pl.Tensor[[Q_LORA, H * HEAD_DIM], pl.INT8]
+    wq_b_scale: pl.Tensor[[H * HEAD_DIM], pl.FP32]
+    wkv: pl.Tensor[[D, HEAD_DIM], pl.BF16]
+    gamma_cq: pl.Tensor[[Q_LORA], pl.BF16]
+    gamma_ckv: pl.Tensor[[HEAD_DIM], pl.BF16]
+
+
+@dataclasses.dataclass(frozen=True)
 class QkvOut(Pack):
     """The q/kv output group — q, the raw kv rows, and the quantized lora rows."""
 

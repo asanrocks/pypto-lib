@@ -47,8 +47,15 @@ from typing import Any
 import pypto.language as pl
 
 from config import BLOCK_SIZE, CMP_KV_BLOCK_NUM, DECODE_ORI_BLOCK_NUM, FLASH as M
-from moe import MOE_INTER, N_EXPERTS_GLOBAL, N_LOCAL, TOPK, VOCAB
+# moe FIRST, gate after — load-bearing order: moe's import shrinks config's
+# expert count to the active EP world (moe.py's documented contract), and gate
+# reads the shrunk value at its own import. Several drivers import layering
+# before moe; this module's moe import is what guarantees the shrink precedes
+# gate's read in every flow.
+from moe import MOE_INTER, N_LOCAL, TOPK
+from gate import MoeRouter  # noqa: F401 — re-exported: consumers import the view via this module
 from packs import HcMix, OProj, Pack
+from qkv_proj_rope import QkvProj  # noqa: F401 — re-exported likewise
 from tensor_pack import layer_view
 
 # model config (phase-invariant; T and the cache pool geometry live in config)
@@ -65,29 +72,6 @@ O_GROUP_IN = H * HEAD_DIM // O_GROUPS
 # the ori/compressed KV pool geometry is shared by decode and prefill (config)
 ORI_BLOCK_NUM = DECODE_ORI_BLOCK_NUM
 CMP_BLOCK_NUM = CMP_KV_BLOCK_NUM
-
-
-@dataclasses.dataclass(frozen=True)
-class QkvProj(Pack):
-    """The per-layer-sliced part of the qkv/rope group (rope tables are shared, not sliced)."""
-
-    attn_norm_w: pl.Tensor[[D], pl.BF16]
-    wq_a: pl.Tensor[[D, Q_LORA], pl.BF16]
-    wq_b: pl.Tensor[[Q_LORA, H * HEAD_DIM], pl.INT8]
-    wq_b_scale: pl.Tensor[[H * HEAD_DIM], pl.FP32]
-    wkv: pl.Tensor[[D, HEAD_DIM], pl.BF16]
-    gamma_cq: pl.Tensor[[Q_LORA], pl.BF16]
-    gamma_ckv: pl.Tensor[[HEAD_DIM], pl.BF16]
-
-
-@dataclasses.dataclass(frozen=True)
-class MoeRouter(Pack):
-    """The per-layer-sliced MoE routing operands (input_ids are shared, not sliced)."""
-
-    norm_w: pl.Tensor[[D], pl.BF16]
-    gate_w: pl.Tensor[[N_EXPERTS_GLOBAL, D], pl.FP32]
-    gate_bias: pl.Tensor[[N_EXPERTS_GLOBAL], pl.FP32]
-    tid2eid: pl.Tensor[[VOCAB, TOPK], pl.INT32]
 
 
 @dataclasses.dataclass(frozen=True)

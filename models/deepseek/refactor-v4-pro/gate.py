@@ -9,8 +9,11 @@
 """DeepSeek-V4 MoE FFN router (decode): RMSNorm + gate + topk + normalize."""
 
 
+import dataclasses
+
 import pypto.language as pl
 
+from packs import Pack
 from config import (FLASH as M, MOE_TOKENS, FP32_NEG_INF,
                     INT8_SCALE_MAX, INT8_AMAX_EPS)
 
@@ -31,6 +34,18 @@ N_HASH_LAYERS = M.num_hash_layers
 
 # tiling kept module-level where the test wrapper's fixture states it
 GATE_M_TILE = 16        # cube M-tile: matmul rows must be a multiple of 16 (fractal)
+
+
+@dataclasses.dataclass(frozen=True)
+class MoeRouter(Pack):
+    """The block's per-layer operand view — the routing operands the layer
+    composition slices off the stacked ABI (input_ids are shared across
+    layers, not sliced)."""
+
+    norm_w: pl.Tensor[[D], pl.BF16]
+    gate_w: pl.Tensor[[N_EXPERTS, D], pl.FP32]
+    gate_bias: pl.Tensor[[N_EXPERTS], pl.FP32]
+    tid2eid: pl.Tensor[[VOCAB, TOPK], pl.INT32]
 
 
 @pl.expand
