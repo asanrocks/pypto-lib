@@ -75,6 +75,7 @@ from prefill_attention_swa import (
     prefill_attention_swa_shim,
 )
 from prefill_attention_hca import (
+    MAIN_COMPRESS_STATE_DIM as HCA_COMPRESS_STATE_DIM,
     HcaKindView,
     HcaMainCmp,  # noqa: F401 — re-exported for the generated hca_kind view body's env
     COMPRESS_RATIO as HCA_COMPRESS_RATIO,
@@ -86,6 +87,8 @@ from prefill_attention_hca import (
     prefill_attention_hca_shim,
 )
 from prefill_attention_csa import (
+    INNER_COMPRESS_STATE_DIM as CSA_INNER_COMPRESS_STATE_DIM,
+    MAIN_COMPRESS_STATE_DIM as CSA_COMPRESS_STATE_DIM,
     CsaInnerCmp,  # noqa: F401 — re-exported for the generated csa_kind view body's env
     CsaKindView,
     CsaMainCmp,  # noqa: F401 — re-exported for the generated csa_kind view body's env
@@ -136,9 +139,6 @@ from packs import Pack
 from packs import MoeWindows
 from tensor_pack import layer_view
 
-HCA_COMPRESS_STATE_DIM = 2 * HCA_MAIN_OUT_DIM
-CSA_COMPRESS_STATE_DIM = 2 * CSA_MAIN_OUT_DIM
-CSA_INNER_COMPRESS_STATE_DIM = 2 * INNER_OUT_DIM
 
 # T // 2 active tokens exceed several ring heaps while the 43-layer prefill
 # scope is open (measured live peaks: ring 1 ~348 MiB, ring 2 ~394 MiB against
