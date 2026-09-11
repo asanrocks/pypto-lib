@@ -46,7 +46,7 @@ from typing import Any
 
 import pypto.language as pl
 
-from config import BLOCK_SIZE, DECODE_ORI_BLOCK_NUM, FLASH as M
+from config import BLOCK_SIZE, CMP_KV_BLOCK_NUM, DECODE_ORI_BLOCK_NUM, FLASH as M
 from moe import MOE_INTER, N_EXPERTS_GLOBAL, N_LOCAL, TOPK, VOCAB
 from packs import HcMix, OProj, Pack
 from tensor_pack import layer_view
@@ -62,8 +62,9 @@ O_LORA = M.o_lora_rank
 O_GROUPS = M.o_groups
 O_GROUP_IN = H * HEAD_DIM // O_GROUPS
 
-# the ori KV pool geometry is shared by decode and prefill (config)
+# the ori/compressed KV pool geometry is shared by decode and prefill (config)
 ORI_BLOCK_NUM = DECODE_ORI_BLOCK_NUM
+CMP_BLOCK_NUM = CMP_KV_BLOCK_NUM
 
 
 @dataclasses.dataclass(frozen=True)
@@ -175,6 +176,20 @@ attn_out = layer_view(
     doc="Slice one FWD layer's attention sink + output projection (4 statements).",
 )
 
+@dataclasses.dataclass(frozen=True)
+class CmpKvPool(Pack):
+    """The per-FWD-layer-stacked compressed KV pool (the traced driver's param)."""
+
+    cmp_kv: pl.Tensor[[Any, BLOCK_SIZE, Any, HEAD_DIM], pl.BF16]
+
+
+@dataclasses.dataclass(frozen=True)
+class CmpKv(Pack):
+    """One FWD layer's compressed KV pool view."""
+
+    cmp_kv: pl.Tensor[[CMP_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], pl.BF16]
+
+
 attn_kv = layer_view(
     "attn_kv",
     AttnStacks,
@@ -182,6 +197,14 @@ attn_kv = layer_view(
     env=globals(),
     first="kv_cache",
     doc="Slice one FWD layer's ori KV cache pool out of the stacks (1 statement).",
+)
+
+attn_cmp_kv = layer_view(
+    "attn_cmp_kv",
+    CmpKvPool,
+    CmpKv,
+    env=globals(),
+    doc="Slice one FWD layer's compressed KV pool out of the pool stack (1 statement).",
 )
 
 

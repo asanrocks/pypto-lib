@@ -101,7 +101,7 @@ from moe import (
 assert HCA_CMP_BLOCK_NUM == CSA_CMP_BLOCK_NUM, "unified host shares cmp_kv between HCA and CSA"
 assert HCA_CMP_MAX_BLOCKS == CSA_CMP_MAX_BLOCKS, "unified host shares cmp_block_table between HCA and CSA"
 
-from layering import AttnStacks, MoeStacks, attn_head, attn_kv, attn_out, layer_moe
+from layering import AttnStacks, CmpKvPool, MoeStacks, attn_cmp_kv, attn_head, attn_kv, attn_out, layer_moe
 from packs import (
     CmpState,
     CsaSlots,
@@ -502,6 +502,7 @@ def decode_fwd(
 
     # Layers 0/1 (SWA, ratio-0) unrolled: their const layer ids keep the stack
     # offsets const-folded, unlike the loop's staged layer indices below.
+    cmp_pool = CmpKvPool(cmp_kv)
     h0 = attn_head(attn_stacks, 0)
     kv_l0 = attn_kv(attn_stacks, 0)
     o0 = attn_out(attn_stacks, 0)
@@ -529,19 +530,19 @@ def decode_fwd(
         kv_csa = attn_kv(attn_stacks, csa_layer)
         o_csa = attn_out(attn_stacks, csa_layer)
         c_csa = csa_kind(csa_stacks, loop_i)
-        cmp_kv_csa: pl.Tensor[[CSA_CMP_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], pl.BF16] = pl.slice(cmp_kv, [CSA_CMP_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], [csa_layer * CSA_CMP_BLOCK_NUM, 0, 0, 0])
+        cmp_csa = attn_cmp_kv(cmp_pool, csa_layer)
         idx_kv_cache_csa: pl.Tensor[[CSA_IDX_CACHE_BLOCK_NUM, BLOCK_SIZE, 1, CSA_IDX_HEAD_DIM], pl.INT8] = pl.slice(idx_kv_cache, [CSA_IDX_CACHE_BLOCK_NUM, BLOCK_SIZE, 1, CSA_IDX_HEAD_DIM], [loop_i * CSA_IDX_CACHE_BLOCK_NUM, 0, 0, 0])
         idx_kv_scale_csa: pl.Tensor[[CSA_IDX_CACHE_BLOCK_NUM, BLOCK_SIZE, 1, 1], pl.FP32] = pl.slice(idx_kv_scale, [CSA_IDX_CACHE_BLOCK_NUM, BLOCK_SIZE, 1, 1], [loop_i * CSA_IDX_CACHE_BLOCK_NUM, 0, 0, 0])
         m_csa = layer_moe(moe_stacks, csa_layer)
-        csa_step(attention_csa_shim, moe, ctx, h_csa, kv_csa.kv_cache, o_csa, c_csa, cmp_kv_csa, idx_kv_cache_csa, idx_kv_scale_csa,
+        csa_step(attention_csa_shim, moe, ctx, h_csa, kv_csa.kv_cache, o_csa, c_csa, cmp_csa.cmp_kv, idx_kv_cache_csa, idx_kv_scale_csa,
                  m_csa, hidden, x_attn_csa, hidden_mid, csa_layer, csa_moe_epoch)
         h_hca = attn_head(attn_stacks, hca_layer)
         kv_hca = attn_kv(attn_stacks, hca_layer)
         o_hca = attn_out(attn_stacks, hca_layer)
         c_hca = hca_kind(hca_stacks, loop_i)
-        cmp_kv_hca: pl.Tensor[[CSA_CMP_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], pl.BF16] = pl.slice(cmp_kv, [CSA_CMP_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], [hca_layer * CSA_CMP_BLOCK_NUM, 0, 0, 0])
+        cmp_hca = attn_cmp_kv(cmp_pool, hca_layer)
         m_hca = layer_moe(moe_stacks, hca_layer)
-        hca_step(attention_hca_shim, moe, ctx, h_hca, kv_hca.kv_cache, o_hca, c_hca, cmp_kv_hca,
+        hca_step(attention_hca_shim, moe, ctx, h_hca, kv_hca.kv_cache, o_hca, c_hca, cmp_hca.cmp_kv,
                  m_hca, hidden_mid, x_attn_hca, hidden, hca_layer, hca_moe_epoch)
     # Layer 42 (last CSA layer). FWD index (42 = FWD_LAST_LAYER), NOT
     # CSA_LAST_LAYER (20): the *_last slices below index per-FWD-layer stacked
@@ -553,11 +554,11 @@ def decode_fwd(
     kv_last = attn_kv(attn_stacks, csa_layer_last)
     o_last = attn_out(attn_stacks, csa_layer_last)
     c_last = csa_kind(csa_stacks, CSA_NUM_LAYERS - 1)
-    cmp_kv_last: pl.Tensor[[CSA_CMP_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], pl.BF16] = pl.slice(cmp_kv, [CSA_CMP_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], [csa_layer_last * CSA_CMP_BLOCK_NUM, 0, 0, 0])
+    cmp_last = attn_cmp_kv(cmp_pool, csa_layer_last)
     idx_kv_cache_last: pl.Tensor[[CSA_IDX_CACHE_BLOCK_NUM, BLOCK_SIZE, 1, CSA_IDX_HEAD_DIM], pl.INT8] = pl.slice(idx_kv_cache, [CSA_IDX_CACHE_BLOCK_NUM, BLOCK_SIZE, 1, CSA_IDX_HEAD_DIM], [(CSA_NUM_LAYERS - 1) * CSA_IDX_CACHE_BLOCK_NUM, 0, 0, 0])
     idx_kv_scale_last: pl.Tensor[[CSA_IDX_CACHE_BLOCK_NUM, BLOCK_SIZE, 1, 1], pl.FP32] = pl.slice(idx_kv_scale, [CSA_IDX_CACHE_BLOCK_NUM, BLOCK_SIZE, 1, 1], [(CSA_NUM_LAYERS - 1) * CSA_IDX_CACHE_BLOCK_NUM, 0, 0, 0])
     m_last = layer_moe(moe_stacks, csa_layer_last)
-    csa_step(attention_csa_shim, moe, ctx, h_last, kv_last.kv_cache, o_last, c_last, cmp_kv_last, idx_kv_cache_last, idx_kv_scale_last,
+    csa_step(attention_csa_shim, moe, ctx, h_last, kv_last.kv_cache, o_last, c_last, cmp_last.cmp_kv, idx_kv_cache_last, idx_kv_scale_last,
              m_last, hidden, x_attn_last, pre_hc_hidden_out, csa_layer_last, last_moe_epoch)
     x_head: pl.Tensor[[T, D], pl.BF16] = pl.create_tensor([T, D], dtype=pl.BF16)
     with pl.scope():
