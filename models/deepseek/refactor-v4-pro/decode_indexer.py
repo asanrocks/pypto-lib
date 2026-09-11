@@ -13,6 +13,8 @@ The inner Compressor is invoked via golden_compressor (placeholder)."""
 
 import pypto.language as pl
 
+from packs import CmpState, CmpWeights
+
 from config import (
     FLASH as M,
     DECODE_BATCH,
@@ -244,13 +246,16 @@ def indexer(
             w_sum = pl.add(w_sum, weights_partial[kb * MM_ROW_TILE : kb * MM_ROW_TILE + MM_ROW_TILE, :])
         weights[0:MM_ROW_TILE, :] = pl.mul(w_sum, WEIGHTS_SCALE)
 
-    indexer_compressor(
-        x, inner_kv,
-        inner_compress_state, inner_compress_state_block_table,
-        inner_wkv, inner_wgate, inner_ape, inner_norm_w,
-        cos, sin, hadamard, idx_kv_cache, idx_kv_scale,
-        position_ids, idx_slot_mapping, inner_state_slot_mapping,
-        late_dep,
+    inner_kv = pl.reshape(
+        indexer_compressor(
+            x, inner_kv,
+            CmpState(inner_compress_state, inner_compress_state_block_table),
+            CmpWeights(inner_wkv, inner_wgate, inner_ape, inner_norm_w),
+            cos, sin, hadamard, idx_kv_cache, idx_kv_scale,
+            position_ids, idx_slot_mapping, inner_state_slot_mapping,
+            late_dep,
+        ),
+        [B, S, INNER_HEAD_DIM],
     )
 
     kv_cache_i8_flat = pl.reshape(idx_kv_cache, [IDX_CACHE_BLOCK_NUM * BLOCK_SIZE, IDX_HEAD_DIM])
