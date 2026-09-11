@@ -82,27 +82,11 @@ def attention_swa(
     sparse_attn_fn,
     hc_post_fn,
     x_hc,
-    hc_attn_fn,
-    hc_attn_scale,
-    hc_attn_base,
-    attn_norm_w,
-    wq_a,
-    wq_b,
-    wq_b_scale,
-    wkv,
-    gamma_cq,
-    gamma_ckv,
-    freqs_cos,
-    freqs_sin,
-    kv_cache,
-    swa_slot_mapping,
-    swa_indices,
-    swa_lens,
-    position_ids,
+    hc,
+    qkv,
+    swa_kv,
     attn_sink,
-    wo_a,
-    wo_b,
-    wo_b_scale,
+    o,
     x_out,
     tokens=T,
     batch=B,
@@ -125,21 +109,20 @@ def attention_swa(
     ARGS — jit-inline hops whose own sub-kernel traces get fresh expansion
     contexts (the ``decode_indexer`` pattern). The tier-2 cleanup prefix
     inlines every hop away, so the net inlined program is the fully
-    flattened block. The value parameters keep the historical flat ABI
-    order (the pack unpacking at call sites binds unchanged); geometry is
+    flattened block. The value parameters are the block's operand groups
+    (``HcMix``, ``QkvRope``, ``SwaKv``, ``OProj``) — packs cross the
+    expansion edge, and the body references fields directly; geometry is
     host knobs lifted at the operand boundary.
 
     Contract: ``x_hc``/``x_out`` are ``[tokens, hc_mult, d]`` FP32;
-    ``hc_attn_*`` is the ``HcMix`` group, ``attn_norm_w``..``freqs_sin``
-    the ``QkvRope`` group, ``kv_cache``..``position_ids`` the ``SwaKv``
-    group (a paged sliding-window cache of ``[block_num, block_size, 1,
-    head_dim]``), ``attn_sink`` is ``[h]``, and ``wo_*`` the ``OProj``
-    group. Staged contract: ``tokens == batch * seq``, ``tokens % 8 == 0``.
+    ``swa_kv.cache`` is a paged sliding-window cache of ``[block_num,
+    block_size, 1, head_dim]``; ``attn_sink`` is ``[h]``. Staged contract:
+    ``tokens == batch * seq``, ``tokens % 8 == 0``.
     """
     x_mixed = pl.create_tensor([tokens, d], dtype=pl.BF16)
     post_t = pl.create_tensor([tokens, hc_mult], dtype=pl.FP32)
     comb_t = pl.create_tensor([tokens, hc_mult * hc_mult], dtype=pl.FP32)
-    hc_pre_fn(x_hc, hc_attn_fn, hc_attn_scale, hc_attn_base, x_mixed, post_t, comb_t)
+    hc_pre_fn(x_hc, hc.fn, hc.scale, hc.base, x_mixed, post_t, comb_t)
 
     rope_cos_t = pl.create_tensor([tokens, rope_dim], dtype=pl.BF16)
     rope_sin_t = pl.create_tensor([tokens, rope_dim], dtype=pl.BF16)
@@ -147,14 +130,14 @@ def attention_swa(
         for b in pl.range(batch):
             for s_idx in pl.range(seq):
                 t = b * seq + s_idx
-                pos_b = pl.cast(pl.read(position_ids, [t]), pl.INDEX)
-                cos_row = pl.cast(freqs_cos[pos_b : pos_b + 1, 0 : rope_dim], target_type=pl.FP32)
-                sin_row = pl.cast(freqs_sin[pos_b : pos_b + 1, 0 : rope_dim], target_type=pl.FP32)
+                pos_b = pl.cast(pl.read(swa_kv.position_ids, [t]), pl.INDEX)
+                cos_row = pl.cast(qkv.freqs_cos[pos_b : pos_b + 1, 0 : rope_dim], target_type=pl.FP32)
+                sin_row = pl.cast(qkv.freqs_sin[pos_b : pos_b + 1, 0 : rope_dim], target_type=pl.FP32)
                 rope_cos_t[t : t + 1, 0 : rope_dim] = pl.cast(cos_row, target_type=pl.BF16, mode="rint")
                 rope_sin_t[t : t + 1, 0 : rope_dim] = pl.cast(sin_row, target_type=pl.BF16, mode="rint")
 
     x_normed_t = pl.create_tensor([tokens, d], dtype=pl.BF16)
-    rms_tid = rms_fn(x_mixed, attn_norm_w, x_normed_t)
+    rms_tid = rms_fn(x_mixed, qkv.attn_norm_w, x_normed_t)
     # Defers kv_proj_matmul one hop behind rms_norm so qr_proj_matmul dispatches first.
     late_dep = pl.system.task_dummy(deps=[rms_tid])
     q = pl.create_tensor([tokens, h, head_dim], dtype=pl.BF16)
@@ -162,9 +145,9 @@ def attention_swa(
     qr = pl.create_tensor([tokens, q_lora], dtype=pl.INT8)
     qr_scale = pl.create_tensor([tokens, 1], dtype=pl.FP32)
     qkv_fn(
-        x_normed_t, wq_a, wq_b, wq_b_scale, wkv,
+        x_normed_t, qkv.wq_a, qkv.wq_b, qkv.wq_b_scale, qkv.wkv,
         rope_cos_t, rope_sin_t,
-        gamma_cq, gamma_ckv,
+        qkv.gamma_cq, qkv.gamma_ckv,
         q, kv, qr, qr_scale,
         late_dep,
     )
@@ -172,17 +155,17 @@ def attention_swa(
     # Commit current decode KV and build its additive padding mask in one task.
     # The SWA attention kernel reads every visible row through metadata-expanded
     # physical cache indices, so all cache writes must complete before it starts.
-    kv_cache_flat = pl.reshape(kv_cache, [block_num * block_size, head_dim])
+    kv_cache_flat = pl.reshape(swa_kv.cache, [block_num * block_size, head_dim])
     sparse_bias = pl.create_tensor([tokens, win], dtype=pl.FP32)
     with pl.at(level=pl.Level.CORE_GROUP, name_hint="swa_cache_insert_valid_bias"):
         for write_t in pl.range(tokens):
-            write_row_i64 = pl.read(swa_slot_mapping, [write_t])
+            write_row_i64 = pl.read(swa_kv.slot_mapping, [write_t])
             if write_row_i64 >= 0:
                 write_row = pl.cast(write_row_i64, pl.INDEX)
                 kv_cache_flat[write_row : write_row + 1, 0 : head_dim] = kv[write_t : write_t + 1, 0 : head_dim]
         v_col = pl.cast(pl.arange(0, [1, win], dtype=pl.INT32), target_type=pl.FP32)
         v_col_m = pl.col_expand(pl.full([tokens, win], dtype=pl.FP32, value=0.0), v_col)
-        v_lens = pl.cast(pl.reshape(swa_lens[0:tokens], [tokens, 1]), target_type=pl.FP32)
+        v_lens = pl.cast(pl.reshape(swa_kv.lens[0:tokens], [tokens, 1]), target_type=pl.FP32)
         v_valid = pl.minimum(
             pl.maximum(pl.neg(pl.row_expand_sub(v_col_m, v_lens)), 0.0),
             1.0,
@@ -190,9 +173,9 @@ def attention_swa(
         sparse_bias[0:tokens, 0:win] = pl.mul(pl.sub(v_valid, 1.0), -NEG_INF)
     attn_out = pl.create_tensor([tokens, d], dtype=pl.BF16)
     sparse_attn_fn(
-        q, kv_cache_flat, swa_indices, sparse_bias,
+        q, kv_cache_flat, swa_kv.indices, sparse_bias,
         attn_sink, rope_cos_t, rope_sin_t,
-        wo_a, wo_b, wo_b_scale, attn_out,
+        o.wo_a, o.wo_b, o.wo_b_scale, attn_out,
     )
 
     hc_post_fn(attn_out, x_hc, post_t, comb_t, x_out)
@@ -235,17 +218,18 @@ def attention_swa_shim(
     argument (the FWD driver's step expansions) — an expansion body
     cannot call another expansion, but it can call this jit-inline hop,
     whose own sub-kernel trace gets a fresh expansion context. The
-    tier-2 cleanup prefix inlines the hop away. The flat parameters are
-    the historical jit-inline ABI verbatim.
+    inlines the hop away. The flat parameters are the historical jit-inline
+    ABI verbatim; the packs are built here — the hop's flat ABI cannot
+    carry them, the expansion edge can.
     """
     attention_swa(
         hc_pre, rms_norm_shim, qkv_proj_rope_shim, sparse_attn_swa_shim, hc_post_shim,
         x_hc,
-        hc_attn_fn, hc_attn_scale, hc_attn_base,
-        attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv, freqs_cos, freqs_sin,
-        kv_cache, swa_slot_mapping, swa_indices, swa_lens, position_ids,
+        HcMix(hc_attn_fn, hc_attn_scale, hc_attn_base),
+        QkvRope(attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv, freqs_cos, freqs_sin),
+        SwaKv(kv_cache, swa_slot_mapping, swa_indices, swa_lens, position_ids),
         attn_sink,
-        wo_a, wo_b, wo_b_scale,
+        OProj(wo_a, wo_b, wo_b_scale),
         x_out,
     )
     return x_out
@@ -285,11 +269,11 @@ def attention_swa_test(
     attention_swa(
         hc_pre, rms_norm_shim, qkv_proj_rope_shim, sparse_attn_swa_shim, hc_post_shim,
         x_hc,
-        *HcMix(hc_attn_fn, hc_attn_scale, hc_attn_base),
-        *QkvRope(attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv, freqs_cos, freqs_sin),
-        *SwaKv(kv_cache, swa_slot_mapping, swa_indices, swa_lens, position_ids),
+        HcMix(hc_attn_fn, hc_attn_scale, hc_attn_base),
+        QkvRope(attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv, freqs_cos, freqs_sin),
+        SwaKv(kv_cache, swa_slot_mapping, swa_indices, swa_lens, position_ids),
         attn_sink,
-        *OProj(wo_a, wo_b, wo_b_scale),
+        OProj(wo_a, wo_b, wo_b_scale),
         x_out,
     )
     return x_out

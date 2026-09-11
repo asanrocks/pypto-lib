@@ -240,9 +240,9 @@ def decode_layer(
     if layer_id < 2:
         attention_swa(
             hc_pre, rms_norm_shim, qkv_proj_rope_shim, sparse_attn_swa_shim, hc_post_shim,
-            x_hc, *hc, *qkv,
-            *SwaKv(kv_cache, swa_slot_mapping, swa_indices, swa_lens, position_ids),
-            attn_sink, *o, x_attn,
+            x_hc, hc, qkv,
+            SwaKv(kv_cache, swa_slot_mapping, swa_indices, swa_lens, position_ids),
+            attn_sink, o, x_attn,
         )
     elif layer_id % 2 == 1:
         attention_hca(

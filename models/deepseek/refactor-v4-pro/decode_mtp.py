@@ -177,11 +177,11 @@ def mtp_decode_layer(
     attention_swa(
         hc_pre, rms_norm_shim, qkv_proj_rope_shim, sparse_attn_swa_shim, hc_post_shim,
         projected_hidden,
-        *HcMix(hc_attn_fn, hc_attn_scale, hc_attn_base),
-        *QkvRope(attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv, freqs_cos, freqs_sin),
-        *SwaKv(kv_cache, swa_slot_mapping, swa_indices, swa_lens, position_ids),
+        HcMix(hc_attn_fn, hc_attn_scale, hc_attn_base),
+        QkvRope(attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv, freqs_cos, freqs_sin),
+        SwaKv(kv_cache, swa_slot_mapping, swa_indices, swa_lens, position_ids),
         attn_sink,
-        *OProj(wo_a, wo_b, wo_b_scale),
+        OProj(wo_a, wo_b, wo_b_scale),
         x_attn,
     )
     moe(
