@@ -657,41 +657,32 @@ def _hc_pre_separate(x, hc_fn, hc_scale, hc_base, x_mixed, post, comb, sinkhorn_
 def _bind_hc_pre():
     """Define and return the public `hc_pre` inline kernel for the selected HC_PRE_IMPL.
 
-    pypto constrains how the choice can be expressed:
-      * a kernel-body branch on the module-global string (``if HC_PRE_IMPL == ...``) fails
-        -- pypto's frontend treats it as device control flow and cannot resolve the name;
-      * an alias (``hc_pre = _hc_pre_syncall``) fails at the call site -- pypto matches the
-        call-site NAME against the callee's registered ``__name__`` ("hc_pre" != the impl).
-    So `hc_pre` must BE a decorated inline named ``hc_pre`` that calls the chosen impl by
-    its literal name; the selection is a plain-Python ``if`` at import (never seen by a
-    kernel). Re-invoke to rebind after changing HC_PRE_IMPL (the __main__ --impl path).
+    The selection is a plain-Python choice at import (never seen by a kernel) and
+    the wrapper is the jit-inline ABI hop over the chosen expansion — one
+    definition, the impl captured as a closure value. (The historical
+    constraints this factory's two-branch duplication worked around — a
+    kernel-body branch on the module-global string, or calling the expansion
+    through a non-literal name — are gone: the tracer resolves closure-captured
+    and aliased expansion callees by value.) The hop itself is kept: callers
+    pass `hc_pre` as a callable argument across expansions, and the cleanup
+    prefix inlines the hop away in the final program. Re-invoke to rebind
+    after changing HC_PRE_IMPL (the __main__ --impl path).
     """
-    if HC_PRE_IMPL == "separate":
-        @pl.jit.inline
-        def hc_pre(
-            x: pl.Tensor[[T_DYN, HC_MULT, D], pl.FP32],
-            hc_fn: pl.Tensor[[MIX_HC, HC_DIM], pl.FP32],
-            hc_scale: pl.Tensor[[3], pl.FP32],
-            hc_base: pl.Tensor[[MIX_HC], pl.FP32],
-            x_mixed: pl.Tensor[[T_DYN, D], pl.BF16],
-            post: pl.Tensor[[T_DYN, HC_MULT], pl.FP32],
-            comb: pl.Tensor[[T_DYN, HC_MULT * HC_MULT], pl.FP32],
-        ):
-            _hc_pre_separate(x, hc_fn, hc_scale, hc_base, x_mixed, post, comb)
-            return x_mixed
-    else:
-        @pl.jit.inline
-        def hc_pre(
-            x: pl.Tensor[[T_DYN, HC_MULT, D], pl.FP32],
-            hc_fn: pl.Tensor[[MIX_HC, HC_DIM], pl.FP32],
-            hc_scale: pl.Tensor[[3], pl.FP32],
-            hc_base: pl.Tensor[[MIX_HC], pl.FP32],
-            x_mixed: pl.Tensor[[T_DYN, D], pl.BF16],
-            post: pl.Tensor[[T_DYN, HC_MULT], pl.FP32],
-            comb: pl.Tensor[[T_DYN, HC_MULT * HC_MULT], pl.FP32],
-        ):
-            _hc_pre_syncall(x, hc_fn, hc_scale, hc_base, x_mixed, post, comb)
-            return x_mixed
+    impl = _hc_pre_separate if HC_PRE_IMPL == "separate" else _hc_pre_syncall
+
+    @pl.jit.inline
+    def hc_pre(
+        x: pl.Tensor[[T_DYN, HC_MULT, D], pl.FP32],
+        hc_fn: pl.Tensor[[MIX_HC, HC_DIM], pl.FP32],
+        hc_scale: pl.Tensor[[3], pl.FP32],
+        hc_base: pl.Tensor[[MIX_HC], pl.FP32],
+        x_mixed: pl.Tensor[[T_DYN, D], pl.BF16],
+        post: pl.Tensor[[T_DYN, HC_MULT], pl.FP32],
+        comb: pl.Tensor[[T_DYN, HC_MULT * HC_MULT], pl.FP32],
+    ):
+        impl(x, hc_fn, hc_scale, hc_base, x_mixed, post, comb)
+        return x_mixed
+
     return hc_pre
 
 
