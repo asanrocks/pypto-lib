@@ -228,6 +228,9 @@ def decode_layer(
     combine_arrived: pld.DistributedTensor[[N_RANKS, 1], pl.INT32],
     layer_id: pl.Scalar[pl.INT32],
     my_rank: pl.Scalar[pl.INT32],
+    t: int = T,
+    hc_mult: int = HC_MULT,
+    d: int = D,
 ) -> pl.Tensor[[T, HC_MULT, D], pl.FP32]:
     # Operand groups built once, shared across the attention-kind dispatch and MoE.
     hc = HcMix(hc_attn_fn, hc_attn_scale, hc_attn_base)
@@ -236,7 +239,7 @@ def decode_layer(
     pools = KvPools(kv_cache, cmp_kv, cmp_block_table)
     seq = SeqMeta(position_ids, kv_seq_lens)
 
-    x_attn = pl.create_tensor([T, HC_MULT, D], dtype=pl.FP32)
+    x_attn = pl.create_tensor([t, hc_mult, d], dtype=pl.FP32)
     if layer_id < 2:
         attention_swa(
             hc_pre, rms_norm_shim, qkv_proj_rope_shim, sparse_attn_swa_shim, hc_post_shim,
@@ -283,7 +286,7 @@ def decode_layer(
         *SharedExperts(shared_w1, shared_w1_scale, shared_w3, shared_w3_scale, shared_w2, shared_w2_scale),
         x_next,
         *MoeWindows(recv_meta, recv_x, recv_aux, recv_route, arrived, data_arrived, routed_y_buf, combine_arrived),
-        layer_id, pl.const(T, pl.INT32), my_rank, pl.const(1, pl.INT32),
+        layer_id, pl.cast(t, pl.INT32), my_rank, pl.const(1, pl.INT32),
     )
     return x_next
 
@@ -457,6 +460,7 @@ def l3_decode_layer(
             pld.window(combine_arrived_buf, [N_RANKS, 1], dtype=pl.INT32),
             layer_id,
             r,
+            T, HC_MULT, D,
             device=r,
         )
     )
