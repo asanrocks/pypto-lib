@@ -45,7 +45,7 @@ from prefill_compressor_ratio128 import (
 from qkv_proj_rope import (
     golden_qkv_proj_rope,
     materialize_rope_rows_shim,
-    qkv_proj_rope_shim,
+    qkv_proj_rope_shim_prefill,
 )
 from rmsnorm import golden_rms_norm, rms_norm_shim
 from prefill_sparse_attn import (
@@ -314,7 +314,7 @@ def prefill_attention_hca_shim(
     jit-inline ABI verbatim.
     """
     prefill_attention_hca(
-        hc_pre, rms_norm_shim, materialize_rope_rows_shim, qkv_proj_rope_shim, prefill_compressor_ratio128_shim, prefill_sparse_attn_shim, hc_post_prefill_shim,
+        hc_pre, rms_norm_shim, materialize_rope_rows_shim, qkv_proj_rope_shim_prefill, prefill_compressor_ratio128_shim, prefill_sparse_attn_shim, hc_post_prefill_shim,
         x_hc,
         HcMix(hc_attn_fn, hc_attn_scale, hc_attn_base),
         QkvRope(attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv, freqs_cos, freqs_sin),
@@ -369,7 +369,7 @@ def prefill_attention_hca_test(
     num_tokens: pl.Scalar[pl.INT32],
 ):
     prefill_attention_hca(
-        hc_pre, rms_norm_shim, materialize_rope_rows_shim, qkv_proj_rope_shim, prefill_compressor_ratio128_shim, prefill_sparse_attn_shim, hc_post_prefill_shim,
+        hc_pre, rms_norm_shim, materialize_rope_rows_shim, qkv_proj_rope_shim_prefill, prefill_compressor_ratio128_shim, prefill_sparse_attn_shim, hc_post_prefill_shim,
         x_hc,
         HcMix(hc_attn_fn, hc_attn_scale, hc_attn_base),
         QkvRope(attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv, freqs_cos, freqs_sin),

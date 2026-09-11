@@ -16,7 +16,8 @@ import pypto.language as pl
 
 from packs import Pack
 
-from config import FLASH as M, DECODE_BATCH, DECODE_SEQ, PREFILL_BATCH, PREFILL_SEQ, INT8_SCALE_MAX, INT8_AMAX_EPS
+from config import (FLASH as M, DECODE_TOKENS, PREFILL_TOKENS, DECODE_BATCH, DECODE_SEQ,
+                    PREFILL_BATCH, PREFILL_SEQ, INT8_SCALE_MAX, INT8_AMAX_EPS)
 
 
 # Dynamic shape variables.
@@ -28,51 +29,17 @@ D = M.hidden_size
 H = M.num_attention_heads
 HEAD_DIM = M.head_dim
 ROPE_DIM = M.qk_rope_head_dim
-ROPE_HALF = ROPE_DIM // 2
-NOPE_DIM = M.nope_head_dim
 Q_LORA = M.q_lora_rank
 EPS = M.rms_norm_eps
 MAX_SEQ_LEN = M.max_position_embeddings
 
-# tiling
-Q_PROJ_TILE = 128       # qproj K-tile (Q_LORA reduction); 8 slices -> deep stage=2 pipeline, double-buffered Mat fits
-QPROJ_MM_N_TILE = 1024  # full L2 lines per wq_b row (no over-fetch)
-T_TILE = 8
-MATMUL_T_TILE = 16
-T_MAX = max(DECODE_BATCH * DECODE_SEQ, PREFILL_BATCH * PREFILL_SEQ)
-
-# Per-projection matmul tiles. Decoupled so each projection's M/N/K can be tuned
-# independently of one another AND of the downstream rms/rope granularity above
-# (e.g. the matmul N-tile is no longer chained to KV_TILE / Q_LORA_TILE, which the
-# NOPE_DIM=448 constraint caps at <=64).
-QR_M_TILE = MATMUL_T_TILE  # qr_proj token (M) tile; cube rows must be a 16-row boxed tile
-QR_N_TILE = 128         # qr_proj Q_LORA (N) per matmul
-QR_K_TILE = 256         # qr_proj D (K) reduction tile    | divides QR_K_SLICE
-QR_OK = 2               # qr_proj split-K factor          | D//QR_OK cores share each N-group
-QR_K_SLICE = D // QR_OK # qr_proj K per split (=2048)     | QR_K_SLICE//QR_K_TILE inner chunks
-KV_M_TILE = MATMUL_T_TILE  # kv_proj token (M) tile; decode pads from 8 real rows to 16
-KV_N_TILE = 128         # kv_proj HEAD_DIM (N) per matmul
-KV_K_TILE = 256         # kv_proj D (K) reduction tile    | divides KV_K_SLICE
-KV_OK = 4               # kv_proj split-K factor          | D//KV_OK cores share each N-group
-KV_K_SLICE = D // KV_OK # kv_proj K per split (=1024)     | KV_K_SLICE//KV_K_TILE inner chunks
-QPROJ_M_TILE = MATMUL_T_TILE  # qproj token (M) tile; decode pads from 8 real rows to 16
+# Module-level tiling constants feed only the leaf fixture and the shim
+# annotations; each kernel body owns (and in-body validates) its own tiling
+# policy against its operands' geometry.
 KV_RMS_T_TILE = 8       # kv rms-norm + rope fused token (T) tile
-Q_ROPE_T_TILE = 8
-Q_ROPE_H_TILE = 4       # heads per fused qproj dequant/rms/rope task; cos/sin build amortizes over them
-assert H % Q_ROPE_H_TILE == 0
-assert (DECODE_BATCH * DECODE_SEQ) % T_TILE == 0
-assert (PREFILL_BATCH * PREFILL_SEQ) % T_TILE == 0
-assert DECODE_BATCH * DECODE_SEQ <= MATMUL_T_TILE
-for _m_tile in (QR_M_TILE, KV_M_TILE, QPROJ_M_TILE):
-    assert (PREFILL_BATCH * PREFILL_SEQ) % _m_tile == 0
-assert Q_LORA % QR_N_TILE == 0 and D % QR_OK == 0 and QR_K_SLICE % QR_K_TILE == 0
-assert HEAD_DIM % KV_N_TILE == 0 and D % KV_OK == 0 and KV_K_SLICE % KV_K_TILE == 0
-assert (H * HEAD_DIM) % QPROJ_MM_N_TILE == 0 and ((H * HEAD_DIM) // QPROJ_MM_N_TILE) % 4 == 0
-assert Q_LORA % Q_PROJ_TILE == 0 and QPROJ_MM_N_TILE * QPROJ_M_TILE * 4 <= 128 * 1024  # L0C Acc cap
-assert (DECODE_BATCH * DECODE_SEQ) % KV_RMS_T_TILE == 0
-assert (PREFILL_BATCH * PREFILL_SEQ) % KV_RMS_T_TILE == 0
-assert (DECODE_BATCH * DECODE_SEQ) % Q_ROPE_T_TILE == 0
-assert (PREFILL_BATCH * PREFILL_SEQ) % Q_ROPE_T_TILE == 0
+# The leaf test runs BOTH regimes (decode T=8, prefill T=128) through one
+# dynamic-extent kernel, so its staging bound is the cross-regime max.
+T_MAX = max(DECODE_BATCH * DECODE_SEQ, PREFILL_BATCH * PREFILL_SEQ)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -149,8 +116,8 @@ def qkv_proj_rope(
     rope_sin,
     out,
     late_dep,
+    t_bound,
     eps=EPS,
-    t_max=T_MAX,
     int8_scale_max=INT8_SCALE_MAX,
     int8_amax_eps=INT8_AMAX_EPS,
 ):
@@ -163,9 +130,12 @@ def qkv_proj_rope(
     ``w.wq_a`` ``[d, q_lora]``, ``q_lora`` from its second dim,
     ``head_dim`` from ``w.wkv`` ``[d, head_dim]``, ``n_heads`` from ``out.q``
     ``[T, h, head_dim]``, ``rope_dim`` from ``rope_cos`` ``[T, rope_dim]``;
-    ``nope_dim`` is derived (``head_dim - rope_dim``). ``t_max`` is the
-    staging-buffer capacity (no operand carries it); the token extent is a
-    staged runtime dim.
+    ``nope_dim`` is derived (``head_dim - rope_dim``). ``t_bound`` is the
+    caller's live-token upper bound — the token extent is a staged runtime
+    dim, so no operand carries it; each lane shim binds its world's bound
+    (the decode lane ``DECODE_TOKENS``, the prefill lane
+    ``PREFILL_TOKENS``). The staging capacity is ``t_bound`` rounded up to
+    the block's cube token tile.
     """
     d, q_lora = pl.tensor.static_shape(w.wq_a)
     head_dim = pl.tensor.static_dim(w.wkv, 1)
@@ -201,6 +171,13 @@ def qkv_proj_rope(
     assert head_dim % kv_n_tile == 0 and d % kv_ok == 0 and kv_k_slice % kv_k_tile == 0
     assert (n_heads * head_dim) % qproj_mm_n_tile == 0 and ((n_heads * head_dim) // qproj_mm_n_tile) % 4 == 0
     assert q_lora % q_proj_tile == 0 and qproj_mm_n_tile * qproj_m_tile * 4 <= 128 * 1024  # L0C Acc cap
+
+    # The caller's live-token bound, checked against this block's token
+    # tiling: the 8-row vector tiles must divide it; the 16-row cube tile
+    # either divides it or pads over it (a single masked tile).
+    assert t_bound % t_tile == 0
+    assert t_bound % matmul_t_tile == 0 or t_bound <= matmul_t_tile
+    t_max = ((t_bound + matmul_t_tile - 1) // matmul_t_tile) * matmul_t_tile
 
     t_dim = pl.tensor.dim(x, 0)
     x_view = pl.reshape(x, [t_dim, d])
@@ -489,7 +466,7 @@ def qkv_proj_rope_shim(
     qr_scale: pl.Tensor[[T_DYN, 1], pl.FP32],
     late_dep: pl.Scalar[pl.TASK_ID],
 ):
-    """The jit-inline ABI hop over the ``qkv_proj_rope`` expansion.
+    """The jit-inline ABI hop over the ``qkv_proj_rope`` expansion (static lane).
 
     A flipped driver's expansion body cannot call another expansion (one
     expansion at a time per trace), but it CAN call a jit-inline callee
@@ -498,7 +475,8 @@ def qkv_proj_rope_shim(
     away, so the net inlined program is the expansion body inside the
     caller. The flat parameters are the historical jit-inline ABI
     verbatim; the weight and output groups are reconstructed inside
-    (packs cannot cross a jit-call boundary).
+    (packs cannot cross a jit-call boundary). This lane binds the decode
+    world's live-token bound (``DECODE_TOKENS`` — the static world).
     """
     qkv_proj_rope(
         x,
@@ -507,6 +485,43 @@ def qkv_proj_rope_shim(
         rope_sin,
         QkvOut(q, kv, qr, qr_scale),
         late_dep,
+        t_bound=DECODE_TOKENS,
+    )
+
+
+@pl.jit.inline
+def qkv_proj_rope_shim_prefill(
+    x: pl.Tensor[[T_DYN, D], pl.BF16],
+    wq_a: pl.Tensor[[D, Q_LORA], pl.BF16],
+    wq_b: pl.Tensor[[Q_LORA, H * HEAD_DIM], pl.INT8],
+    wq_b_scale: pl.Tensor[[H * HEAD_DIM], pl.FP32],
+    wkv: pl.Tensor[[D, HEAD_DIM], pl.BF16],
+    rope_cos: pl.Tensor[[T_DYN, ROPE_DIM], pl.BF16],
+    rope_sin: pl.Tensor[[T_DYN, ROPE_DIM], pl.BF16],
+    gamma_cq: pl.Tensor[[Q_LORA], pl.BF16],
+    gamma_ckv: pl.Tensor[[HEAD_DIM], pl.BF16],
+    q: pl.Tensor[[T_DYN, H, HEAD_DIM], pl.BF16],
+    kv: pl.Tensor[[T_DYN, HEAD_DIM], pl.BF16],
+    qr: pl.Tensor[[T_DYN, Q_LORA], pl.INT8],
+    qr_scale: pl.Tensor[[T_DYN, 1], pl.FP32],
+    late_dep: pl.Scalar[pl.TASK_ID],
+):
+    """The prefill-lane twin of ``qkv_proj_rope_shim``.
+
+    Same flat ABI, one policy difference: the prefill world runs
+    dynamic-extent tokens (the layer core's ``PREFILL_TOKENS_DYN``), so no
+    operand carries the staging bound — this lane binds the world's static
+    capacity (``PREFILL_TOKENS``) as caller-owned policy, the dynamic-world
+    rule of the corpus geometry convention.
+    """
+    qkv_proj_rope(
+        x,
+        QkvWeights(wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv),
+        rope_cos,
+        rope_sin,
+        QkvOut(q, kv, qr, qr_scale),
+        late_dep,
+        t_bound=PREFILL_TOKENS,
     )
 
 
@@ -536,6 +551,8 @@ def qkv_proj_rope_test(
 
     # Standalone: no rms_norm producer, so the barrier fences nothing (ready on submit).
     late_dep = pl.system.task_dummy(deps=[])
+    # The fixture runs both regimes through one dynamic-extent kernel, so
+    # the bound is the cross-regime max (a fixture fact, not block policy).
     qkv_proj_rope(
         x,
         QkvWeights(wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv),
@@ -543,6 +560,7 @@ def qkv_proj_rope_test(
         rope_sin,
         QkvOut(q, kv, qr, qr_scale),
         late_dep,
+        t_bound=T_MAX,
     )
     return q
 

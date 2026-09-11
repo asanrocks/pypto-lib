@@ -74,7 +74,7 @@ from prefill_compressor_ratio128 import prefill_compressor_ratio128_shim
 from prefill_compressor_ratio4 import prefill_compressor_ratio4_shim
 from prefill_indexer import prefill_indexer_shim
 from prefill_sparse_attn import prefill_sparse_attn_shim
-from qkv_proj_rope import materialize_rope_rows_shim, qkv_proj_rope_shim
+from qkv_proj_rope import materialize_rope_rows_shim, qkv_proj_rope_shim_prefill
 from rmsnorm import rms_norm_shim
 from packs import (
     CmpState,
@@ -365,7 +365,7 @@ def prefill_layer_core(
             x_attn_tile = pl.create_tensor([TOK_TILE, HC_MULT, D], dtype=pl.FP32)
             if layer_id < 2:
                 prefill_attention_swa(
-                    hc_pre, rms_norm_shim, materialize_rope_rows_shim, qkv_proj_rope_shim, prefill_sparse_attn_shim, hc_post_prefill_shim,
+                    hc_pre, rms_norm_shim, materialize_rope_rows_shim, qkv_proj_rope_shim_prefill, prefill_sparse_attn_shim, hc_post_prefill_shim,
                     x_hc_tile,
                     HcMix(hc_attn_fn, hc_attn_scale, hc_attn_base),
                     QkvRope(attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv, freqs_cos, freqs_sin),
@@ -375,7 +375,7 @@ def prefill_layer_core(
                 )
             elif layer_id % 2 == 1:
                 prefill_attention_hca(
-                    hc_pre, rms_norm_shim, materialize_rope_rows_shim, qkv_proj_rope_shim, prefill_compressor_ratio128_shim, prefill_sparse_attn_shim, hc_post_prefill_shim,
+                    hc_pre, rms_norm_shim, materialize_rope_rows_shim, qkv_proj_rope_shim_prefill, prefill_compressor_ratio128_shim, prefill_sparse_attn_shim, hc_post_prefill_shim,
                     x_hc_tile,
                     HcMix(hc_attn_fn, hc_attn_scale, hc_attn_base),
                     QkvRope(attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv, freqs_cos, freqs_sin),
@@ -388,7 +388,7 @@ def prefill_layer_core(
                 )
             else:
                 prefill_attention_csa(
-                    hc_pre, rms_norm_shim, materialize_rope_rows_shim, qkv_proj_rope_shim, prefill_compressor_ratio4_shim, prefill_indexer_shim, prefill_sparse_attn_shim, hc_post_prefill_shim,
+                    hc_pre, rms_norm_shim, materialize_rope_rows_shim, qkv_proj_rope_shim_prefill, prefill_compressor_ratio4_shim, prefill_indexer_shim, prefill_sparse_attn_shim, hc_post_prefill_shim,
                     x_hc_tile,
                     HcMix(hc_attn_fn, hc_attn_scale, hc_attn_base),
                     QkvRope(attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv, freqs_cos, freqs_sin),
