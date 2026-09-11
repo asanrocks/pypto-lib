@@ -58,7 +58,9 @@ from decode_attention_hca import (
     MAIN_OUT_DIM as HCA_MAIN_OUT_DIM,
     attention_hca,
     build_tensor_specs as build_hca_tensor_specs,
+    compressor_ratio128_shim,
     golden_attention_hca,
+    sparse_attn_hca_shim,
 )
 from decode_attention_csa import (
     CMP_BLOCK_NUM as CSA_CMP_BLOCK_NUM,
@@ -241,6 +243,7 @@ def decode_layer(
         )
     elif layer_id % 2 == 1:
         attention_hca(
+            hc_pre, rms_norm_shim, qkv_proj_rope_shim, compressor_ratio128_shim, sparse_attn_hca_shim, hc_post_shim,
             x_hc, *hc, *qkv,
             *CmpWeights(hca_cmp_wkv, hca_cmp_wgate, hca_cmp_ape, hca_cmp_norm_w),
             *CmpState(hca_compress_state, hca_compress_state_block_table),

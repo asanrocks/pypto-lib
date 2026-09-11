@@ -292,9 +292,18 @@ asymmetrically on SSA loop-exit `__rv` version chains and breaks the
 auto-mapper's variable-consistency check at the entrances — a
 fold that rewrites which vars appear as reshape args needs
 mapper-awareness (or a loop-free restriction) before it can land. The
-remaining five attention drivers follow the landed `decode_attention_swa`
+remaining four attention drivers follow the landed `decode_attention_swa`
 shape; `hc_pre` needs no new hop (it already IS a jit-inline hop over its
 variants).
+
+**`decode_attention_hca` (landed 2026-09-10, second mid-level driver).**
+The swa recipe carried over unchanged — six leaf hops as leading
+callable args (`compressor_ratio128_shim` and `sparse_attn_hca_shim` are
+the new leaf hops; the compressor shim states concrete decode extents
+rather than the historical DYN symbols, and the sparse hop follows the
+expansion's flat-KV contract rather than the pre-flip paged ABI). No new
+compared-fact lessons: the module converged EQUAL_CANONICAL on the
+first attempt. IR rung: module EQUAL_CANONICAL, full sweep green.
 
 **`decode_attention_swa` (landed 2026-09-10, first mid-level driver via
 the shim hop).** The flip: the driver becomes `@pl.expand` with its five

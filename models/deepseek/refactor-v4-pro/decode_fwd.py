@@ -57,7 +57,7 @@ from decode_attention_hca import (
     COMPRESS_STATE_DIM as HCA_COMPRESS_STATE_DIM,
     COMPRESS_STATE_MAX_BLOCKS as HCA_COMPRESS_STATE_MAX_BLOCKS,
     MAIN_OUT_DIM as HCA_MAIN_OUT_DIM,
-    attention_hca,
+    attention_hca_shim,
     build_tensor_specs as build_hca_tensor_specs,
 )
 from decode_attention_csa import (
@@ -545,7 +545,7 @@ def decode_fwd(
         c_hca = hca_kind(hca_stacks, loop_i)
         cmp_kv_hca: pl.Tensor[[CSA_CMP_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], pl.BF16] = pl.slice(cmp_kv, [CSA_CMP_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], [hca_layer * CSA_CMP_BLOCK_NUM, 0, 0, 0])
         m_hca = layer_moe(moe_stacks, hca_layer)
-        hca_step(attention_hca, moe, ctx, h_hca, kv_cache_hca, o_hca, c_hca, cmp_kv_hca,
+        hca_step(attention_hca_shim, moe, ctx, h_hca, kv_cache_hca, o_hca, c_hca, cmp_kv_hca,
                  m_hca, hidden_mid, x_attn_hca, hidden, hca_layer, hca_moe_epoch)
     # Layer 42 (last CSA layer). FWD index (42 = FWD_LAST_LAYER), NOT
     # CSA_LAST_LAYER (20): the *_last slices below index per-FWD-layer stacked
