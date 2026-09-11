@@ -59,7 +59,15 @@ from moe import (
     build_tensor_specs as build_moe_tensor_specs,
     moe,
 )
-from config import FLASH as MODEL_CONFIG
+from schedule import (
+    CSA_LAST_ORDER,
+    CSA_NUM_LAYERS,
+    FWD_LAST_LAYER,
+    FWD_NUM_LAYERS,
+    HCA_NUM_LAYERS,
+    LAST_MOE_EPOCH,
+    attention_kind_for_layer,
+)
 from rank_dispatch import rank_loop
 from moe_ring import alloc_moe_ring
 from prefill_attention_swa import (
@@ -128,17 +136,9 @@ from packs import Pack
 from packs import MoeWindows
 from tensor_pack import layer_view
 
-MODEL_NUM_LAYERS = MODEL_CONFIG.num_hidden_layers
-FWD_NUM_LAYERS = 43
-CSA_NUM_LAYERS = 21
-HCA_NUM_LAYERS = 20
 HCA_COMPRESS_STATE_DIM = 2 * HCA_MAIN_OUT_DIM
 CSA_COMPRESS_STATE_DIM = 2 * CSA_MAIN_OUT_DIM
 CSA_INNER_COMPRESS_STATE_DIM = 2 * INNER_OUT_DIM
-FWD_LAST_LAYER = FWD_NUM_LAYERS - 1
-CSA_LAST_ORDER = CSA_NUM_LAYERS - 1
-LAST_MOE_EPOCH = 2 * HCA_NUM_LAYERS + 3
-assert MODEL_NUM_LAYERS == 43, "DeepSeek-V4 Flash hidden layer count changed"
 
 # T // 2 active tokens exceed several ring heaps while the 43-layer prefill
 # scope is open (measured live peaks: ring 1 ~348 MiB, ring 2 ~394 MiB against
@@ -881,16 +881,6 @@ def _ranked_x_hc_init(spec, n_ranks, active_tokens, torch):
     return init
 
 
-def _attention_kind_for_layer(layer_id):
-    ratio = MODEL_CONFIG.compress_ratios[layer_id]
-    if ratio == 0:
-        return "swa"
-    if ratio == 128:
-        return "hca"
-    if ratio == 4:
-        return "csa"
-    raise ValueError(f"unsupported DeepSeek V4 attention compress ratio {ratio} at layer {layer_id}")
-
 
 def build_single_layer_tensor_specs(start_pos=START_POS, num_tokens=T, layer_id=2):
     """Per-layer single-rank tensor specs: the base shapes/dtypes/inits that
@@ -904,7 +894,7 @@ def build_single_layer_tensor_specs(start_pos=START_POS, num_tokens=T, layer_id=
     swa = kind_specs(build_swa_attention_tensor_specs)
     hca = kind_specs(build_hca_attention_tensor_specs)
     csa = kind_specs(build_csa_attention_tensor_specs)
-    active_kind = _attention_kind_for_layer(layer_id)
+    active_kind = attention_kind_for_layer(layer_id)
     active = {"swa": swa, "hca": hca, "csa": csa}[active_kind]
     active_tokens = num_tokens
 

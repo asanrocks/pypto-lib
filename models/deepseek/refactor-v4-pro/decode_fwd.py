@@ -88,6 +88,14 @@ from decode_attention_csa import (
     build_tensor_specs as build_csa_tensor_specs,
 )
 from config import DECODE_START_POS, FLASH as MODEL_CONFIG
+from schedule import (
+    CSA_NUM_LAYERS,
+    FWD_LAST_LAYER,
+    FWD_NUM_LAYERS,
+    HCA_NUM_LAYERS,
+    attention_kind_for_layer,
+    validate_layer_id,
+)
 from rank_dispatch import rank_loop
 from moe_ring import alloc_moe_ring
 from moe import (
@@ -124,13 +132,6 @@ from packs import (
 )
 from tensor_pack import layer_view
 
-MODEL_NUM_LAYERS = MODEL_CONFIG.num_hidden_layers
-FWD_NUM_LAYERS = 43
-CSA_NUM_LAYERS = 21
-HCA_NUM_LAYERS = 20
-# FWD index of the last layer (indexes per-FWD-layer stacked weights, not csa order).
-FWD_LAST_LAYER = FWD_NUM_LAYERS - 1
-assert MODEL_NUM_LAYERS == 43, "DeepSeek-V4 Flash hidden layer count changed"
 
 CSA_LAYER_STACKED_NAMES = [
     "csa_cmp_wkv", "csa_cmp_wgate", "csa_cmp_ape", "csa_cmp_norm_w", "csa_compress_state",
@@ -921,24 +922,6 @@ def _ranked_init(single_spec, *, replicated=False):
     return init
 
 
-def _validate_layer_id(layer_id):
-    if not 0 <= layer_id < MODEL_CONFIG.num_hidden_layers:
-        raise ValueError(
-            f"layer_id must be in [0, {MODEL_CONFIG.num_hidden_layers - 1}] "
-            f"for {MODEL_CONFIG.name} hidden layers, got {layer_id}"
-        )
-
-
-def _attention_kind_for_layer(layer_id):
-    _validate_layer_id(layer_id)
-    ratio = MODEL_CONFIG.compress_ratios[layer_id]
-    if ratio == 0:
-        return "swa"
-    if ratio == 128:
-        return "hca"
-    if ratio == 4:
-        return "csa"
-    raise ValueError(f"unsupported compress ratio {ratio} for layer_id={layer_id}")
 
 
 def build_single_layer_tensor_specs(start_pos=DECODE_START_POS, layer_id=10):
@@ -948,7 +931,7 @@ def build_single_layer_tensor_specs(start_pos=DECODE_START_POS, layer_id=10):
     from decode_metadata import block_table
     from golden import ScalarSpec, TensorSpec
 
-    _validate_layer_id(layer_id)
+    validate_layer_id(layer_id)
 
     swa_specs = {
         spec.name: spec
@@ -967,7 +950,7 @@ def build_single_layer_tensor_specs(start_pos=DECODE_START_POS, layer_id=10):
     }
     moe_specs = build_moe_tensor_specs(layer_id)
     moe_tensor_specs = {spec.name: spec for spec in moe_specs if isinstance(spec, TensorSpec)}
-    attention_kind = _attention_kind_for_layer(layer_id)
+    attention_kind = attention_kind_for_layer(layer_id)
     active_specs = {
         "swa": swa_specs,
         "hca": hca_specs,

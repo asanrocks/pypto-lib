@@ -78,7 +78,7 @@ from packs import (
     RoutedExperts,
     SharedExperts,
 )
-from config import FLASH as MODEL_CONFIG
+from schedule import attention_kind_for_layer
 from rank_dispatch import rank_loop
 from moe_ring import alloc_moe_ring
 from hc_post import hc_post_prefill_shim
@@ -776,16 +776,6 @@ def _spec_value(spec, torch):
     return torch.zeros(spec.shape, dtype=spec.dtype)
 
 
-def _attention_kind_for_layer(layer_id):
-    ratio = MODEL_CONFIG.compress_ratios[layer_id]
-    if ratio == 0:
-        return "swa"
-    if ratio == 128:
-        return "hca"
-    if ratio == 4:
-        return "csa"
-    raise ValueError(f"unsupported DeepSeek V4 attention compress ratio {ratio} at layer {layer_id}")
-
 
 def _tile_token_meta(kind, context_len, valid_tok, torch):
     """Child-local [T] token metadata for one tile, via the fixed-T child builder.
@@ -899,7 +889,7 @@ def build_tensor_specs(layer_id=2, chunk_lens=DEFAULT_CHUNK_LENS, start_position
     import torch
     from golden import ScalarSpec, TensorSpec
 
-    kind = _attention_kind_for_layer(layer_id)
+    kind = attention_kind_for_layer(layer_id)
     seq_lens_t, chunk_lens_t, chunk_offsets_t, tile_offsets_t, total_tokens = _resolve_batch(
         chunk_lens, start_positions, torch)
     batch = len(chunk_lens_t)
@@ -1162,7 +1152,7 @@ def golden_prefill_layer(tensors):
     from golden import TensorSpec
 
     layer_id = int(tensors["layer_id"])
-    kind = _attention_kind_for_layer(layer_id)
+    kind = attention_kind_for_layer(layer_id)
     chunk_lens = tensors["chunk_lens"][0]
     chunk_offsets = tensors["chunk_offsets"][0]
     batch = chunk_lens.shape[0]

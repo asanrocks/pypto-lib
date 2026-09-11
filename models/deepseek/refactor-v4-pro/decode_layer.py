@@ -79,7 +79,8 @@ from decode_attention_csa import (
     build_tensor_specs as build_csa_tensor_specs,
     golden_attention_csa,
 )
-from config import DECODE_START_POS, FLASH as MODEL_CONFIG
+from config import DECODE_START_POS
+from schedule import attention_kind_for_layer, validate_layer_id
 from decode_steps import (
     StepCtx,
     csa_step,
@@ -615,7 +616,7 @@ def golden_decode_layer_csa(tensors):
 
 
 def golden_decode_layer_auto(tensors):
-    attention_mode = _attention_kind_for_layer(int(tensors["layer_id"]))
+    attention_mode = attention_kind_for_layer(int(tensors["layer_id"]))
     if attention_mode == "swa":
         golden_decode_layer(tensors)
     elif attention_mode == "hca":
@@ -670,24 +671,6 @@ def _ranked_init(single_spec, *, replicated=False):
     return init
 
 
-def _validate_layer_id(layer_id):
-    if not 0 <= layer_id < MODEL_CONFIG.num_hidden_layers:
-        raise ValueError(
-            f"layer_id must be in [0, {MODEL_CONFIG.num_hidden_layers - 1}] "
-            f"for {MODEL_CONFIG.name} hidden layers, got {layer_id}"
-        )
-
-
-def _attention_kind_for_layer(layer_id):
-    _validate_layer_id(layer_id)
-    ratio = MODEL_CONFIG.compress_ratios[layer_id]
-    if ratio == 0:
-        return "swa"
-    if ratio == 128:
-        return "hca"
-    if ratio == 4:
-        return "csa"
-    raise ValueError(f"unsupported compress ratio {ratio} for layer_id={layer_id}")
 
 
 def build_tensor_specs(start_pos=DECODE_START_POS, layer_id=10):
@@ -695,7 +678,7 @@ def build_tensor_specs(start_pos=DECODE_START_POS, layer_id=10):
     from decode_metadata import block_table
     from golden import ScalarSpec, TensorSpec
 
-    _validate_layer_id(layer_id)
+    validate_layer_id(layer_id)
 
     swa_specs = {
         spec.name: spec
@@ -714,7 +697,7 @@ def build_tensor_specs(start_pos=DECODE_START_POS, layer_id=10):
     }
     moe_specs = build_moe_tensor_specs(layer_id)
     moe_tensor_specs = {spec.name: spec for spec in moe_specs if isinstance(spec, TensorSpec)}
-    attention_kind = _attention_kind_for_layer(layer_id)
+    attention_kind = attention_kind_for_layer(layer_id)
     active_specs = {
         "swa": swa_specs,
         "hca": hca_specs,
