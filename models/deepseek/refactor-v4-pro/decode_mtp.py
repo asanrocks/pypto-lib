@@ -50,6 +50,11 @@ from decode_attention_swa import (
     attention_swa,
     build_tensor_specs as build_swa_tensor_specs,
     golden_attention_swa,
+    hc_post_shim,
+    hc_pre,
+    qkv_proj_rope_shim,
+    rms_norm_shim,
+    sparse_attn_swa_shim,
 )
 from hc_head import golden_hc_head, hc_head
 from moe import (
@@ -170,6 +175,7 @@ def mtp_decode_layer(
     )
     x_attn = pl.create_tensor([T, HC_MULT, D], dtype=pl.FP32)
     attention_swa(
+        hc_pre, rms_norm_shim, qkv_proj_rope_shim, sparse_attn_swa_shim, hc_post_shim,
         projected_hidden,
         *HcMix(hc_attn_fn, hc_attn_scale, hc_attn_base),
         *QkvRope(attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv, freqs_cos, freqs_sin),

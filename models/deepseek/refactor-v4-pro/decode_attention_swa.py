@@ -30,10 +30,10 @@ from config import (
     KV_ORI_TABLE_MAX_BLOCKS,
 )
 from hc_pre import hc_pre
-from hc_post import hc_post
-from qkv_proj_rope import QkvOut, QkvWeights, qkv_proj_rope
-from rmsnorm import rms_norm
-from decode_sparse_attn_swa import sparse_attn_swa
+from hc_post import hc_post_shim
+from qkv_proj_rope import qkv_proj_rope_shim
+from rmsnorm import rms_norm_shim
+from decode_sparse_attn_swa import sparse_attn_swa_shim
 from packs import HcMix, OProj, QkvRope, SwaKv
 
 
@@ -74,14 +74,141 @@ SPARSE_ROPE_TILE = 16
 SPARSE_ROPE_INTERLEAVE_TILE = 2 * SPARSE_ROPE_TILE
 NEG_INF = -1.0e20
 
-@pl.jit.inline
+@pl.expand
 def attention_swa(
+    hc_pre_fn,
+    rms_fn,
+    qkv_fn,
+    sparse_attn_fn,
+    hc_post_fn,
+    x_hc,
+    hc_attn_fn,
+    hc_attn_scale,
+    hc_attn_base,
+    attn_norm_w,
+    wq_a,
+    wq_b,
+    wq_b_scale,
+    wkv,
+    gamma_cq,
+    gamma_ckv,
+    freqs_cos,
+    freqs_sin,
+    kv_cache,
+    swa_slot_mapping,
+    swa_indices,
+    swa_lens,
+    position_ids,
+    attn_sink,
+    wo_a,
+    wo_b,
+    wo_b_scale,
+    x_out,
+    tokens=T,
+    batch=B,
+    seq=S,
+    d=D,
+    h=H,
+    head_dim=HEAD_DIM,
+    rope_dim=ROPE_HEAD_DIM,
+    q_lora=Q_LORA,
+    hc_mult=HC_MULT,
+    win=WIN,
+    block_num=ORI_BLOCK_NUM,
+    block_size=BLOCK_SIZE,
+):
+    """The SWA (ratio-0) decode attention block, as an expansion entrance
+    (the jit-shim hop over nested expansion callees).
+
+    An expansion body cannot call another expansion (one expansion at a
+    time per trace), so the five leaf blocks arrive as LEADING CALLABLE
+    ARGS — jit-inline hops whose own sub-kernel traces get fresh expansion
+    contexts (the ``decode_indexer`` pattern). The tier-2 cleanup prefix
+    inlines every hop away, so the net inlined program is the fully
+    flattened block. The value parameters keep the historical flat ABI
+    order (the pack unpacking at call sites binds unchanged); geometry is
+    host knobs lifted at the operand boundary.
+
+    Contract: ``x_hc``/``x_out`` are ``[tokens, hc_mult, d]`` FP32;
+    ``hc_attn_*`` is the ``HcMix`` group, ``attn_norm_w``..``freqs_sin``
+    the ``QkvRope`` group, ``kv_cache``..``position_ids`` the ``SwaKv``
+    group (a paged sliding-window cache of ``[block_num, block_size, 1,
+    head_dim]``), ``attn_sink`` is ``[h]``, and ``wo_*`` the ``OProj``
+    group. Staged contract: ``tokens == batch * seq``, ``tokens % 8 == 0``.
+    """
+    x_mixed = pl.create_tensor([tokens, d], dtype=pl.BF16)
+    post_t = pl.create_tensor([tokens, hc_mult], dtype=pl.FP32)
+    comb_t = pl.create_tensor([tokens, hc_mult * hc_mult], dtype=pl.FP32)
+    hc_pre_fn(x_hc, hc_attn_fn, hc_attn_scale, hc_attn_base, x_mixed, post_t, comb_t)
+
+    rope_cos_t = pl.create_tensor([tokens, rope_dim], dtype=pl.BF16)
+    rope_sin_t = pl.create_tensor([tokens, rope_dim], dtype=pl.BF16)
+    with pl.at(level=pl.Level.CORE_GROUP, name_hint="swa_rope_step"):
+        for b in pl.range(batch):
+            for s_idx in pl.range(seq):
+                t = b * seq + s_idx
+                pos_b = pl.cast(pl.read(position_ids, [t]), pl.INDEX)
+                cos_row = pl.cast(freqs_cos[pos_b : pos_b + 1, 0 : rope_dim], target_type=pl.FP32)
+                sin_row = pl.cast(freqs_sin[pos_b : pos_b + 1, 0 : rope_dim], target_type=pl.FP32)
+                rope_cos_t[t : t + 1, 0 : rope_dim] = pl.cast(cos_row, target_type=pl.BF16, mode="rint")
+                rope_sin_t[t : t + 1, 0 : rope_dim] = pl.cast(sin_row, target_type=pl.BF16, mode="rint")
+
+    x_normed_t = pl.create_tensor([tokens, d], dtype=pl.BF16)
+    rms_tid = rms_fn(x_mixed, attn_norm_w, x_normed_t)
+    # Defers kv_proj_matmul one hop behind rms_norm so qr_proj_matmul dispatches first.
+    late_dep = pl.system.task_dummy(deps=[rms_tid])
+    q = pl.create_tensor([tokens, h, head_dim], dtype=pl.BF16)
+    kv = pl.create_tensor([tokens, head_dim], dtype=pl.BF16)
+    qr = pl.create_tensor([tokens, q_lora], dtype=pl.INT8)
+    qr_scale = pl.create_tensor([tokens, 1], dtype=pl.FP32)
+    qkv_fn(
+        x_normed_t, wq_a, wq_b, wq_b_scale, wkv,
+        rope_cos_t, rope_sin_t,
+        gamma_cq, gamma_ckv,
+        q, kv, qr, qr_scale,
+        late_dep,
+    )
+
+    # Commit current decode KV and build its additive padding mask in one task.
+    # The SWA attention kernel reads every visible row through metadata-expanded
+    # physical cache indices, so all cache writes must complete before it starts.
+    kv_cache_flat = pl.reshape(kv_cache, [block_num * block_size, head_dim])
+    sparse_bias = pl.create_tensor([tokens, win], dtype=pl.FP32)
+    with pl.at(level=pl.Level.CORE_GROUP, name_hint="swa_cache_insert_valid_bias"):
+        for write_t in pl.range(tokens):
+            write_row_i64 = pl.read(swa_slot_mapping, [write_t])
+            if write_row_i64 >= 0:
+                write_row = pl.cast(write_row_i64, pl.INDEX)
+                kv_cache_flat[write_row : write_row + 1, 0 : head_dim] = kv[write_t : write_t + 1, 0 : head_dim]
+        v_col = pl.cast(pl.arange(0, [1, win], dtype=pl.INT32), target_type=pl.FP32)
+        v_col_m = pl.col_expand(pl.full([tokens, win], dtype=pl.FP32, value=0.0), v_col)
+        v_lens = pl.cast(pl.reshape(swa_lens[0:tokens], [tokens, 1]), target_type=pl.FP32)
+        v_valid = pl.minimum(
+            pl.maximum(pl.neg(pl.row_expand_sub(v_col_m, v_lens)), 0.0),
+            1.0,
+        )
+        sparse_bias[0:tokens, 0:win] = pl.mul(pl.sub(v_valid, 1.0), -NEG_INF)
+    attn_out = pl.create_tensor([tokens, d], dtype=pl.BF16)
+    sparse_attn_fn(
+        q, kv_cache_flat, swa_indices, sparse_bias,
+        attn_sink, rope_cos_t, rope_sin_t,
+        wo_a, wo_b, wo_b_scale, attn_out,
+    )
+
+    hc_post_fn(attn_out, x_hc, post_t, comb_t, x_out)
+    # The trailing value return is a compared fact: at a discarded call
+    # site it materializes as the bare-Var EvalStmt the inlined jit-inline
+    # baseline leaves behind (the manual-inline recipe), so it must NOT be
+    # dropped to a bare return.
+    return x_out
+
+
+@pl.jit.inline
+def attention_swa_shim(
     x_hc: pl.Tensor[[T, HC_MULT, D], pl.FP32],
-    # hc_pre weights
     hc_attn_fn: pl.Tensor[[MIX_HC, HC_DIM], pl.FP32],
     hc_attn_scale: pl.Tensor[[3], pl.FP32],
     hc_attn_base: pl.Tensor[[MIX_HC], pl.FP32],
-    # qkv_proj_rope weights
     attn_norm_w: pl.Tensor[[D], pl.BF16],
     wq_a: pl.Tensor[[D, Q_LORA], pl.BF16],
     wq_b: pl.Tensor[[Q_LORA, H * HEAD_DIM], pl.INT8],
@@ -91,80 +218,36 @@ def attention_swa(
     gamma_ckv: pl.Tensor[[HEAD_DIM], pl.BF16],
     freqs_cos: pl.Tensor[[MAX_SEQ_LEN, ROPE_HEAD_DIM], pl.BF16],
     freqs_sin: pl.Tensor[[MAX_SEQ_LEN, ROPE_HEAD_DIM], pl.BF16],
-    # KV cache (sliding-window only: [0, WIN) ori; no cmp portion)
     kv_cache: pl.Tensor[[ORI_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], pl.BF16],
     swa_slot_mapping: pl.Tensor[[T], pl.INT64],
     swa_indices: pl.Tensor[[T, WIN], pl.INT32],
     swa_lens: pl.Tensor[[T], pl.INT32],
     position_ids: pl.Tensor[[T], pl.INT32],
-    # sparse_attn
     attn_sink: pl.Tensor[[H], pl.FP32],
-    # o_proj
     wo_a: pl.Tensor[[O_GROUPS, O_LORA, O_GROUP_IN], pl.BF16],
     wo_b: pl.Tensor[[D, O_GROUPS * O_LORA], pl.INT8],
     wo_b_scale: pl.Tensor[[D], pl.FP32],
     x_out: pl.Tensor[[T, HC_MULT, D], pl.FP32],
 ):
-    x_mixed = pl.create_tensor([T, D], dtype=pl.BF16)
-    post_t = pl.create_tensor([T, HC_MULT], dtype=pl.FP32)
-    comb_t = pl.create_tensor([T, HC_MULT * HC_MULT], dtype=pl.FP32)
-    hc_pre(x_hc, hc_attn_fn, hc_attn_scale, hc_attn_base, x_mixed, post_t, comb_t)
+    """The jit-inline ABI hop over the ``attention_swa`` expansion.
 
-    rope_cos_t = pl.create_tensor([T, ROPE_HEAD_DIM], dtype=pl.BF16)
-    rope_sin_t = pl.create_tensor([T, ROPE_HEAD_DIM], dtype=pl.BF16)
-    with pl.at(level=pl.Level.CORE_GROUP, name_hint="swa_rope_step"):
-        for b in pl.range(B):
-            for s_idx in pl.range(S):
-                t = b * S + s_idx
-                pos_b = pl.cast(pl.read(position_ids, [t]), pl.INDEX)
-                cos_row = pl.cast(freqs_cos[pos_b : pos_b + 1, 0 : ROPE_HEAD_DIM], target_type=pl.FP32)
-                sin_row = pl.cast(freqs_sin[pos_b : pos_b + 1, 0 : ROPE_HEAD_DIM], target_type=pl.FP32)
-                rope_cos_t[t : t + 1, 0 : ROPE_HEAD_DIM] = pl.cast(cos_row, target_type=pl.BF16, mode="rint")
-                rope_sin_t[t : t + 1, 0 : ROPE_HEAD_DIM] = pl.cast(sin_row, target_type=pl.BF16, mode="rint")
-
-    x_normed_t = pl.create_tensor([T, D], dtype=pl.BF16)
-    rms_tid = rms_norm(x_mixed, attn_norm_w, x_normed_t)
-    # Defers kv_proj_matmul one hop behind rms_norm so qr_proj_matmul dispatches first.
-    late_dep = pl.system.task_dummy(deps=[rms_tid])
-    q = pl.create_tensor([T, H, HEAD_DIM], dtype=pl.BF16)
-    kv = pl.create_tensor([T, HEAD_DIM], dtype=pl.BF16)
-    qr = pl.create_tensor([T, Q_LORA], dtype=pl.INT8)
-    qr_scale = pl.create_tensor([T, 1], dtype=pl.FP32)
-    qkv_proj_rope(
-        x_normed_t,
-        QkvWeights(wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv),
-        rope_cos_t, rope_sin_t,
-        QkvOut(q, kv, qr, qr_scale),
-        late_dep,
+    For traced bodies that must call the block through a callable
+    argument (the FWD driver's step expansions) — an expansion body
+    cannot call another expansion, but it can call this jit-inline hop,
+    whose own sub-kernel trace gets a fresh expansion context. The
+    tier-2 cleanup prefix inlines the hop away. The flat parameters are
+    the historical jit-inline ABI verbatim.
+    """
+    attention_swa(
+        hc_pre, rms_norm_shim, qkv_proj_rope_shim, sparse_attn_swa_shim, hc_post_shim,
+        x_hc,
+        hc_attn_fn, hc_attn_scale, hc_attn_base,
+        attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv, freqs_cos, freqs_sin,
+        kv_cache, swa_slot_mapping, swa_indices, swa_lens, position_ids,
+        attn_sink,
+        wo_a, wo_b, wo_b_scale,
+        x_out,
     )
-
-    # Commit current decode KV and build its additive padding mask in one task.
-    # The SWA attention kernel reads every visible row through metadata-expanded
-    # physical cache indices, so all cache writes must complete before it starts.
-    kv_cache_flat = pl.reshape(kv_cache, [ORI_BLOCK_NUM * BLOCK_SIZE, HEAD_DIM])
-    sparse_bias = pl.create_tensor([T, WIN], dtype=pl.FP32)
-    with pl.at(level=pl.Level.CORE_GROUP, name_hint="swa_cache_insert_valid_bias"):
-        for write_t in pl.range(T):
-            write_row_i64 = pl.read(swa_slot_mapping, [write_t])
-            if write_row_i64 >= 0:
-                write_row = pl.cast(write_row_i64, pl.INDEX)
-                kv_cache_flat[write_row : write_row + 1, 0 : HEAD_DIM] = kv[write_t : write_t + 1, 0 : HEAD_DIM]
-        v_col = pl.cast(pl.arange(0, [1, WIN], dtype=pl.INT32), target_type=pl.FP32)
-        v_col_m = pl.col_expand(pl.full([T, WIN], dtype=pl.FP32, value=0.0), v_col)
-        v_lens = pl.cast(pl.reshape(swa_lens[0:T], [T, 1]), target_type=pl.FP32)
-        v_valid = pl.minimum(
-            pl.maximum(pl.neg(pl.row_expand_sub(v_col_m, v_lens)), 0.0),
-            1.0,
-        )
-        sparse_bias[0:T, 0:WIN] = pl.mul(pl.sub(v_valid, 1.0), -NEG_INF)
-    attn_out = pl.create_tensor([T, D], dtype=pl.BF16)
-    sparse_attn_swa(
-        q, kv_cache_flat, swa_indices, sparse_bias,
-        attn_sink, rope_cos_t, rope_sin_t,
-        OProj(wo_a, wo_b, wo_b_scale), attn_out,
-    )
-
-    hc_post(attn_out, x_hc, post_t, comb_t, x_out)
     return x_out
 
 
@@ -200,6 +283,7 @@ def attention_swa_test(
     x_out: pl.Out[pl.Tensor[[T, HC_MULT, D], pl.FP32]],
 ):
     attention_swa(
+        hc_pre, rms_norm_shim, qkv_proj_rope_shim, sparse_attn_swa_shim, hc_post_shim,
         x_hc,
         *HcMix(hc_attn_fn, hc_attn_scale, hc_attn_base),
         *QkvRope(attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv, freqs_cos, freqs_sin),

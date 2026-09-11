@@ -70,6 +70,28 @@ def hc_post(x, residual, post, comb, y, d=D, hc_mult=HC_MULT, t_tile=T_TILE):
     return y
 
 
+@pl.jit.inline
+def hc_post_shim(
+    x: pl.Tensor[[T_DYN, D], pl.BF16],
+    residual: pl.Tensor[[T_DYN, HC_MULT, D], pl.FP32],
+    post: pl.Tensor[[T_DYN, HC_MULT], pl.FP32],
+    comb: pl.Tensor[[T_DYN, HC_MULT * HC_MULT], pl.FP32],
+    y: pl.Tensor[[T_DYN, HC_MULT, D], pl.FP32],
+):
+    """The jit-inline ABI hop over the ``hc_post`` expansion.
+
+    A flipped driver's expansion body cannot call another expansion (one
+    expansion at a time per trace), but it CAN call a jit-inline callee
+    passed as an argument — and that callee's own sub-kernel trace gets a
+    fresh expansion context. The tier-2 cleanup prefix inlines this hop
+    away, so the net inlined program is the expansion body inside the
+    caller. The flat parameters are the historical jit-inline ABI
+    verbatim (the ``Out`` direction on ``y`` collapses to a plain ``In``
+    view here: the expansion writes through the caller's binding).
+    """
+    return hc_post(x, residual, post, comb, y)
+
+
 @pl.expand
 def hc_post_prefill(
     x, residual, post, comb, y, num_tokens,

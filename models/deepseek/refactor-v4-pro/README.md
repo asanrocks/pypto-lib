@@ -260,8 +260,8 @@ the touched module's entrance-parity record (see the ladder above).
 
 ## Parked units (attempted, reverted, root-caused)
 
-**The attention drivers (parked 2026-09-10; the indexer drivers
-landed via the jit-shim hop).** A module whose body calls an expansion
+**The attention drivers (parked 2026-09-10; `decode_attention_swa` landed
+same day — see below).** A module whose body calls an expansion
 callee cannot itself flip to `@pl.expand` directly: nested expansion is
 rejected (one expansion at a time per trace; probed — even
 callee-as-argument crossing hits the expansion-stack diagnostic, and a
@@ -292,11 +292,35 @@ asymmetrically on SSA loop-exit `__rv` version chains and breaks the
 auto-mapper's variable-consistency check at the entrances — a
 fold that rewrites which vars appear as reshape args needs
 mapper-awareness (or a loop-free restriction) before it can land. The
-six attention drivers follow the decode_indexer pattern; each needs
-one shim per expansion callee (`rmsnorm`/`qkv_proj_rope`/`hc_pre`/
-`hc_post`/compressor/sparse-attn), all as leading callable args — the
-same composition shape the fwd step expansions already use for
-`attention`/`moe_fn`.
+remaining five attention drivers follow the landed `decode_attention_swa`
+shape; `hc_pre` needs no new hop (it already IS a jit-inline hop over its
+variants).
+
+**`decode_attention_swa` (landed 2026-09-10, first mid-level driver via
+the shim hop).** The flip: the driver becomes `@pl.expand` with its five
+leaf blocks as LEADING CALLABLE ARGS (`hc_pre`, `rms_norm_shim`,
+`qkv_proj_rope_shim`, `sparse_attn_swa_shim`, `hc_post_shim`) — one
+jit-inline hop per expansion callee, hosted in the LEAF modules (the
+hop is the leaf's jit ABI over its expansion; flat params reconstruct
+the packs inside, exactly `_compressor_shim`'s shape) and re-exported
+through the driver module. The value parameters keep the historical
+flat ABI order so `*pack` call sites bind unchanged; geometry becomes
+defaulted host knobs (`tokens`/`batch`/`seq`/`d`/... — the driver body
+renames its refs to the knob names). Callers split three ways: jit
+bodies call the expansion directly with the shims prepended
+(`decode_mtp`, `decode_layer`); expansion bodies receive a DRIVER-level
+hop (`attention_swa_shim`, the historical flat jit ABI whose body calls
+the expansion) as their callable arg (`decode_fwd`'s `swa_step` sites —
+an expansion body cannot call another expansion, even through a
+crossing argument). One recipe fact the landing taught: **the trailing
+value return is a compared fact** — the qkv rule ("make the trailing
+return bare") applies only when the baseline jit-inline callee was
+VOID; a baseline whose callee RETURNED a value (here `return x_out`)
+leaves the materialized dead return as a bare-Var `EvalStmt` at every
+inlined call site, and the expansion must keep the value return to
+reproduce it (a bare return lands one statement short per occurrence;
+first probe DIFFER 115 vs 114). Landed refactor-only (no mirror): IR
+rung `EQUAL_CANONICAL` on the module, full sweep green (5/5 entrances).
 
 **`sparse_attn_swa` shape inference (parked 2026-09-10).** The landed flip
 (commit 1 of the unit) keeps `t` as an explicit host knob. Promoting the knob

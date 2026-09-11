@@ -41,6 +41,11 @@ from decode_attention_swa import (
     attention_swa,
     build_tensor_specs as build_attention_tensor_specs,
     golden_attention_swa,
+    hc_post_shim,
+    hc_pre,
+    qkv_proj_rope_shim,
+    rms_norm_shim,
+    sparse_attn_swa_shim,
 )
 from decode_attention_hca import (
     CMP_BLOCK_NUM as HCA_CMP_BLOCK_NUM,
@@ -229,6 +234,7 @@ def decode_layer(
     x_attn = pl.create_tensor([T, HC_MULT, D], dtype=pl.FP32)
     if layer_id < 2:
         attention_swa(
+            hc_pre, rms_norm_shim, qkv_proj_rope_shim, sparse_attn_swa_shim, hc_post_shim,
             x_hc, *hc, *qkv,
             *SwaKv(kv_cache, swa_slot_mapping, swa_indices, swa_lens, position_ids),
             attn_sink, *o, x_attn,

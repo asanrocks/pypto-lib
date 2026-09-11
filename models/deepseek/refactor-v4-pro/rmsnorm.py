@@ -67,6 +67,25 @@ def rms_norm(x, norm_w, x_normed, d=D, eps=EPS, d_tile=D_TILE, t_tile=T_TILE):
     return rms_tid
 
 
+@pl.jit.inline
+def rms_norm_shim(
+    x: pl.Tensor[[T_DYN, D], pl.BF16],
+    norm_w: pl.Tensor[[D], pl.BF16],
+    x_normed: pl.Tensor[[T_DYN, D], pl.BF16],
+):
+    """The jit-inline ABI hop over the ``rms_norm`` expansion.
+
+    A flipped driver's expansion body cannot call another expansion (one
+    expansion at a time per trace), but it CAN call a jit-inline callee
+    passed as an argument — and that callee's own sub-kernel trace gets a
+    fresh expansion context. The tier-2 cleanup prefix inlines this hop
+    away, so the net inlined program is the expansion body inside the
+    caller. The flat parameters and the TaskId return are the historical
+    jit-inline ABI verbatim.
+    """
+    return rms_norm(x, norm_w, x_normed)
+
+
 @pl.jit
 def rms_norm_test(
     x: pl.Tensor[[T_DYN, D], pl.BF16],

@@ -45,7 +45,7 @@ from decode_attention_swa import (
     ROPE_HEAD_DIM,
     T,
     WIN as SWA_WIN,
-    attention_swa,
+    attention_swa_shim,
     build_tensor_specs as build_attention_tensor_specs,
 )
 from decode_attention_hca import (
@@ -513,8 +513,8 @@ def decode_fwd(
     x_attn0: pl.Tensor[[T, HC_MULT, D], pl.FP32] = pl.create_tensor([T, HC_MULT, D], dtype=pl.FP32)
     x_attn1: pl.Tensor[[T, HC_MULT, D], pl.FP32] = pl.create_tensor([T, HC_MULT, D], dtype=pl.FP32)
     hidden: pl.Tensor[[T, HC_MULT, D], pl.FP32] = pl.create_tensor([T, HC_MULT, D], dtype=pl.FP32)
-    swa_step(attention_swa, moe, ctx, h0, kv_cache_l0, o0, m0, x_hc, x_attn0, hidden, pl.cast(0, pl.INT32), pl.cast(1, pl.INT32))
-    swa_step(attention_swa, moe, ctx, h1, kv_cache_l1, o1, m1, hidden, x_attn1, hidden, pl.cast(1, pl.INT32), pl.cast(2, pl.INT32))
+    swa_step(attention_swa_shim, moe, ctx, h0, kv_cache_l0, o0, m0, x_hc, x_attn0, hidden, pl.cast(0, pl.INT32), pl.cast(1, pl.INT32))
+    swa_step(attention_swa_shim, moe, ctx, h1, kv_cache_l1, o1, m1, hidden, x_attn1, hidden, pl.cast(1, pl.INT32), pl.cast(2, pl.INT32))
     # Layers 2..41: per iteration one CSA layer (even FWD id) then one HCA layer
     # (odd FWD id); the kind-specific compressor/indexer stacks are per-kind-layer.
     for loop_i in pl.range(HCA_NUM_LAYERS):
