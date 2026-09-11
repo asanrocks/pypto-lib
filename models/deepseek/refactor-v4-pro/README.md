@@ -275,8 +275,24 @@ entrance contract allows callables to cross as arguments, and the
 tier-2 prefix inlines the shim away, converging the net program
 EQUAL_CANONICAL on the first attempt. Packs cannot cross the jit ABI,
 so a shim's flat annotated parameters reconstruct them inside.
-`prefill_indexer` (calls `prefill_indexer_compressor`) and the six
-attention drivers follow the same pattern; each attention driver needs
+`prefill_indexer` is parked one step further (2026-09-10, root-caused):
+the tracing compressor's trailing view rebinds land MID-BODY on the
+OUTERMOST caller's params through two inline levels, and an expansion
+boundary cannot reproduce a cross-frame assign-through mid-body —
+moving the rebinds to the callers is a pure statement reorder (dead
+lets between def and the return's read) that the tier-2 prefix does
+not absorb, so the unit needs a MIRROR (the same compressor+indexer
+flip applied to the tracing corpus) plus its entrance-parity refresh.
+En route, two probes: the candidate-side prerequisites are identified
+(the score section must read the unpacked flats; the rebinds go
+after the topk section), and a tier-2 **reshape-chain fold**
+(reshape(reshape(x, s1), s2) → reshape(x, s2), sound because reshape
+preserves layout) was implemented and then REVERTED: it fires
+asymmetrically on SSA loop-exit `__rv` version chains and breaks the
+auto-mapper's variable-consistency check at the entrances — a
+fold that rewrites which vars appear as reshape args needs
+mapper-awareness (or a loop-free restriction) before it can land. The
+six attention drivers follow the decode_indexer pattern; each needs
 one shim per expansion callee (`rmsnorm`/`qkv_proj_rope`/`hc_pre`/
 `hc_post`/compressor/sparse-attn), all as leading callable args — the
 same composition shape the fwd step expansions already use for
