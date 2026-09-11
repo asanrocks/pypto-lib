@@ -16,7 +16,7 @@ window-ring sparse indices.
 
 import pypto.language as pl
 
-from packs import HcMix, OProj, QkvRope
+from packs import HcMix, OProj, PrefillSwaKv, QkvRope
 from config import (
     BLOCK_SIZE,
     FLASH as M,
@@ -118,26 +118,11 @@ def prefill_attention_swa(
     sparse_attn_fn,
     hc_post_fn,
     x_hc,
-    hc_attn_fn,
-    hc_attn_scale,
-    hc_attn_base,
-    attn_norm_w,
-    wq_a,
-    wq_b,
-    wq_b_scale,
-    wkv,
-    gamma_cq,
-    gamma_ckv,
-    freqs_cos,
-    freqs_sin,
-    kv_cache,
-    block_table,
-    ori_slot_mapping,
-    position_ids,
+    hc,
+    qkv,
+    swa_kv,
     attn_sink,
-    wo_a,
-    wo_b,
-    wo_b_scale,
+    o,
     x_out,
     num_tokens,
     tokens=T,
@@ -163,34 +148,36 @@ def prefill_attention_swa(
     ARGS — jit-inline hops whose own sub-kernel traces get fresh expansion
     contexts (the ``decode_indexer`` pattern). The tier-2 cleanup prefix
     inlines every hop away, so the net inlined program is the fully
-    flattened block. The value parameters keep the historical flat ABI
-    order (the pack unpacking at call sites binds unchanged); geometry is
+    flattened block. The value parameters are the block's operand groups
+    — ``HcMix``/``QkvRope``/``PrefillSwaKv``/``OProj`` — packs cross the
+    expansion edge and the body references fields directly; geometry is
     host knobs lifted at the operand boundary.
 
     Contract: ``x_hc``/``x_out`` are ``[tokens, hc_mult, d]`` FP32;
-    ``kv_cache`` is the paged sliding-window pool ``[block_num,
-    block_size, 1, head_dim]`` addressed by ``block_table``/``ori_slot_mapping``;
-    ``num_tokens`` is the staged active-prefix length. Staged contract:
-    ``tokens == batch * seq`` with the inactive tail zero-filled.
+    ``swa_kv.cache`` is the paged sliding-window pool ``[block_num,
+    block_size, 1, head_dim]`` addressed by ``swa_kv.block_table``/
+    ``swa_kv.ori_slot_mapping``; ``num_tokens`` is the staged active-prefix
+    length. Staged contract: ``tokens == batch * seq`` with the inactive
+    tail zero-filled.
     """
     x_mixed = pl.create_tensor([tokens, d], dtype=pl.BF16)
     post = pl.create_tensor([tokens, hc_mult], dtype=pl.FP32)
     comb = pl.create_tensor([tokens, hc_mult * hc_mult], dtype=pl.FP32)
     # Full prefill path mirrors the official block: hc_pre -> qkv/rope -> SWA
     # attention/o_proj -> KV writeback -> hc_post.
-    hc_pre_fn(x_hc, hc_attn_fn, hc_attn_scale, hc_attn_base, x_mixed, post, comb)
+    hc_pre_fn(x_hc, hc.fn, hc.scale, hc.base, x_mixed, post, comb)
 
     x_normed = pl.create_tensor([tokens, d], dtype=pl.BF16)
-    rms_tid = rms_fn(x_mixed, attn_norm_w, x_normed)
+    rms_tid = rms_fn(x_mixed, qkv.attn_norm_w, x_normed)
     # Defers kv_proj_matmul one hop behind rms_norm so qr_proj_matmul dispatches first.
     late_dep = pl.system.task_dummy(deps=[rms_tid])
 
     rope_cos_t = pl.create_tensor([tokens, rope_dim], dtype=pl.BF16)
     rope_sin_t = pl.create_tensor([tokens, rope_dim], dtype=pl.BF16)
     rope_rows_fn(
-        freqs_cos,
-        freqs_sin,
-        position_ids,
+        qkv.freqs_cos,
+        qkv.freqs_sin,
+        swa_kv.position_ids,
         num_tokens,
         rope_cos_t,
         rope_sin_t,
@@ -202,18 +189,18 @@ def prefill_attention_swa(
     qr = pl.create_tensor([tokens, q_lora], dtype=pl.INT8)
     qr_scale = pl.create_tensor([tokens, 1], dtype=pl.FP32)
     qkv_fn(
-        x_normed, wq_a, wq_b, wq_b_scale, wkv,
+        x_normed, qkv.wq_a, qkv.wq_b, qkv.wq_b_scale, qkv.wkv,
         rope_cos_t, rope_sin_t,
-        gamma_cq, gamma_ckv,
+        qkv.gamma_cq, qkv.gamma_ckv,
         q, kv, qr, qr_scale,
         late_dep,
     )
 
-    kv_cache_flat = pl.reshape(kv_cache, [block_num * block_size, head_dim])
+    kv_cache_flat = pl.reshape(swa_kv.cache, [block_num * block_size, head_dim])
     with pl.at(level=pl.Level.CORE_GROUP, name_hint="prefill_swa_cache_write"):
         for write_t in pl.range(tokens):
             if write_t < num_tokens:
-                write_row_raw = pl.read(ori_slot_mapping, [write_t])
+                write_row_raw = pl.read(swa_kv.ori_slot_mapping, [write_t])
                 if write_row_raw >= 0:
                     write_row = pl.cast(write_row_raw, pl.INDEX)
                     kv_cache_flat[write_row : write_row + 1, :] = kv[write_t : write_t + 1, :]
@@ -223,7 +210,7 @@ def prefill_attention_swa(
         for idx_t in pl.range(tokens):
             idx_row = pl.full([1, win], dtype=pl.INT32, value=-1)
             if idx_t < num_tokens:
-                abs_pos = pl.read(position_ids, [idx_t])
+                abs_pos = pl.read(swa_kv.position_ids, [idx_t])
                 window_valid = pl.min(pl.cast(win, pl.INT32), abs_pos + 1)
                 key_start_abs = abs_pos + 1 - window_valid
                 for win_col in pl.range(win):
@@ -231,7 +218,7 @@ def prefill_attention_swa(
                     if win_col_i32 < window_valid:
                         key_abs = key_start_abs + win_col_i32
                         blk_slot = key_abs // block_size
-                        blk = pl.read(block_table, [pl.cast(blk_slot, pl.INDEX)])
+                        blk = pl.read(swa_kv.block_table, [pl.cast(blk_slot, pl.INDEX)])
                         if blk >= 0:
                             row = pl.cast(blk * block_size + (key_abs - blk_slot * block_size), pl.INT32)
                             pl.write(idx_row, [0, win_col], row)
@@ -249,7 +236,7 @@ def prefill_attention_swa(
     attn_out = pl.create_tensor([tokens, d], dtype=pl.BF16)
     # Flatten the paged caches to rows: the sparse-attn block contracts over flat
     # KV rows; pool capacity stays here with the cache owner.
-    ori_kv_flat = pl.reshape(kv_cache, [ori_max_blocks * block_size, head_dim])
+    ori_kv_flat = pl.reshape(swa_kv.cache, [ori_max_blocks * block_size, head_dim])
     cmp_kv_flat = pl.reshape(cmp_kv_dummy, [cmp_block_num * block_size, head_dim])
     sparse_attn_fn(
         q, ori_kv_flat, swa_indices,
@@ -257,14 +244,14 @@ def prefill_attention_swa(
         cmp_indices_dummy,
         attn_sink, num_tokens,
         rope_cos_t, rope_sin_t,
-        wo_a, wo_b, wo_b_scale, attn_out,
+        o.wo_a, o.wo_b, o.wo_b_scale, attn_out,
     )
 
     hc_post_fn(attn_out, x_hc, post, comb, x_out, num_tokens)
     # The trailing multi-value return is a compared fact: at a discarded call
     # site it materializes the same dead artifacts the inlined jit-inline
     # baseline leaves behind (the manual-inline recipe).
-    return kv_cache, x_out
+    return swa_kv.cache, x_out
 
 
 @pl.jit.inline
@@ -305,12 +292,11 @@ def prefill_attention_swa_shim(
     prefill_attention_swa(
         hc_pre, rms_norm_shim, materialize_rope_rows_shim, qkv_proj_rope_shim, prefill_sparse_attn_shim, hc_post_prefill_shim,
         x_hc,
-        hc_attn_fn, hc_attn_scale, hc_attn_base,
-        attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv, freqs_cos, freqs_sin,
-        kv_cache, block_table, ori_slot_mapping,
-        position_ids,
+        HcMix(hc_attn_fn, hc_attn_scale, hc_attn_base),
+        QkvRope(attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv, freqs_cos, freqs_sin),
+        PrefillSwaKv(kv_cache, block_table, ori_slot_mapping, position_ids),
         attn_sink,
-        wo_a, wo_b, wo_b_scale,
+        OProj(wo_a, wo_b, wo_b_scale),
         x_out,
         num_tokens,
     )
@@ -346,11 +332,10 @@ def prefill_attention_swa_test(
     prefill_attention_swa(
         hc_pre, rms_norm_shim, materialize_rope_rows_shim, qkv_proj_rope_shim, prefill_sparse_attn_shim, hc_post_prefill_shim,
         x_hc,
-        *HcMix(hc_attn_fn, hc_attn_scale, hc_attn_base),
-        *QkvRope(attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv, freqs_cos, freqs_sin),
-        kv_cache, block_table, ori_slot_mapping,
-        position_ids,
-        attn_sink, *OProj(wo_a, wo_b, wo_b_scale),
+        HcMix(hc_attn_fn, hc_attn_scale, hc_attn_base),
+        QkvRope(attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv, freqs_cos, freqs_sin),
+        PrefillSwaKv(kv_cache, block_table, ori_slot_mapping, position_ids),
+        attn_sink, OProj(wo_a, wo_b, wo_b_scale),
         x_out, num_tokens,
     )
     return kv_cache, x_out

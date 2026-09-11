@@ -68,6 +68,7 @@ from packs import (
     MoeInputs,
     MoeWindows,
     OProj,
+    PrefillSwaKv,
     QkvRope,
     RoutedExperts,
     SharedExperts,
@@ -372,10 +373,9 @@ def prefill_layer_core(
             if layer_id < 2:
                 prefill_attention_swa(
                     hc_pre, rms_norm_shim, materialize_rope_rows_shim, qkv_proj_rope_shim, prefill_sparse_attn_shim, hc_post_prefill_shim,
-                    x_hc_tile, *hc, *qkv,
-                    kv_cache_req, ori_block_table_req, ori_slot_tile,
-                    position_ids_tile,
-                    attn_sink, *o,
+                    x_hc_tile, hc, qkv,
+                    PrefillSwaKv(kv_cache_req, ori_block_table_req, ori_slot_tile, position_ids_tile),
+                    attn_sink, o,
                     x_attn_tile, valid_n,
                 )
             elif layer_id % 2 == 1:
