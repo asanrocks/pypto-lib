@@ -142,6 +142,17 @@ class PrefillHcaSlots(Pack):
 
 
 @dataclasses.dataclass(frozen=True)
+class PrefillCsaSlots(Pack):
+    """Prefill CSA slot metadata: positions plus compressor/indexer/state write targets."""
+
+    position_ids: pl.Tensor[[Any], pl.INT32]
+    cmp_slot_mapping: pl.Tensor[[Any], pl.INT64]
+    idx_slot_mapping: pl.Tensor[[Any], pl.INT64]
+    state_slot_mapping: pl.Tensor[[Any], pl.INT64]
+    inner_state_slot_mapping: pl.Tensor[[Any], pl.INT64]
+
+
+@dataclasses.dataclass(frozen=True)
 class OProj(Pack):
     """The o_proj operand group (low-rank INT8 output projection)."""
 

@@ -75,6 +75,17 @@ from prefill_indexer import prefill_indexer_shim
 from prefill_sparse_attn import prefill_sparse_attn_shim
 from qkv_proj_rope import materialize_rope_rows_shim, qkv_proj_rope_shim
 from rmsnorm import rms_norm_shim
+from packs import (
+    CmpState,
+    CmpWeights,
+    HcMix,
+    IdxKv,
+    IdxWeights,
+    OProj,
+    PrefillCsaSlots,
+    PrefillKvPools,
+    QkvRope,
+)
 from prefill_attention_hca import (
     COMPRESS_RATIO as HCA_COMPRESS_RATIO,
     HCA_CMP_BLOCK_NUM,
@@ -375,20 +386,20 @@ def prefill_layer_core(
             else:
                 prefill_attention_csa(
                     hc_pre, rms_norm_shim, materialize_rope_rows_shim, qkv_proj_rope_shim, prefill_compressor_ratio4_shim, prefill_indexer_shim, prefill_sparse_attn_shim, hc_post_prefill_shim,
-                    x_hc_tile, hc_attn_fn, hc_attn_scale, hc_attn_base,
-                    attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv,
-                    freqs_cos, freqs_sin,
-                    csa_cmp_wkv, csa_cmp_wgate, csa_cmp_ape, csa_cmp_norm_w,
-                    csa_compress_state_req, csa_state_table_req,
-                    csa_hadamard_idx,
-                    csa_idx_wq_b, csa_idx_wq_b_scale, csa_weights_proj,
-                    csa_inner_wkv, csa_inner_wgate, csa_inner_ape, csa_inner_norm_w,
-                    csa_inner_compress_state_req, csa_inner_state_table_req,
-                    kv_cache_req, ori_block_table_req, ori_slot_tile,
-                    cmp_kv_req, cmp_block_table_req, idx_kv_cache_req, idx_kv_scale_req, idx_block_table_req,
-                    position_ids_tile, csa_cmp_slot_tile, csa_idx_slot_tile,
-                    csa_state_slot_tile, csa_inner_state_slot_tile,
-                    attn_sink, wo_a, wo_b, wo_b_scale,
+                    x_hc_tile,
+                    HcMix(hc_attn_fn, hc_attn_scale, hc_attn_base),
+                    QkvRope(attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv, freqs_cos, freqs_sin),
+                    CmpWeights(csa_cmp_wkv, csa_cmp_wgate, csa_cmp_ape, csa_cmp_norm_w),
+                    CmpState(csa_compress_state_req, csa_state_table_req),
+                    IdxWeights(csa_idx_wq_b, csa_idx_wq_b_scale, csa_weights_proj, csa_hadamard_idx),
+                    CmpWeights(csa_inner_wkv, csa_inner_wgate, csa_inner_ape, csa_inner_norm_w),
+                    CmpState(csa_inner_compress_state_req, csa_inner_state_table_req),
+                    PrefillKvPools(kv_cache_req, ori_slot_tile, ori_block_table_req, cmp_kv_req, cmp_block_table_req),
+                    IdxKv(idx_kv_cache_req, idx_kv_scale_req, idx_block_table_req),
+                    PrefillCsaSlots(position_ids_tile, csa_cmp_slot_tile, csa_idx_slot_tile,
+                                    csa_state_slot_tile, csa_inner_state_slot_tile),
+                    attn_sink,
+                    OProj(wo_a, wo_b, wo_b_scale),
                     x_attn_tile, valid_n,
                 )
 

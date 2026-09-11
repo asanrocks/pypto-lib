@@ -304,7 +304,7 @@
   "case": 0,
   "detail": "gather_kv: Structural equality assertion failed at: params; gather_kv_spmd: Structural equality assertion failed at: params; hc_post_prefill: Structural equality assertion failed at: params[2]; hc_post_prefill_spmd: Structural equality assertion failed at: params[2]",
   "module": "prefill_attention_csa",
-  "pinned": "2026-09-10T21:13:02",
+  "pinned": "2026-09-10T22:57:06",
   "tier": "eager",
   "verdict": "DIFFER"
  }

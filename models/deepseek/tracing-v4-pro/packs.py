@@ -109,6 +109,50 @@ class SwaKv(Pack):
 
 
 @dataclasses.dataclass(frozen=True)
+class PrefillSwaKv(Pack):
+    """The prefill sliding-window KV group: the paged cache, its block table,
+    the per-token write targets, and the positions. The prefill driver builds
+    the window indices itself, so there is no indices/lens pair here."""
+
+    cache: pl.Tensor[[Any, Any, Any, HEAD_DIM], pl.BF16]
+    block_table: pl.Tensor[[Any], pl.INT32]
+    ori_slot_mapping: pl.Tensor[[Any], pl.INT64]
+    position_ids: pl.Tensor[[Any], pl.INT32]
+
+
+@dataclasses.dataclass(frozen=True)
+class PrefillKvPools(Pack):
+    """The prefill paged KV pools: the ori window cache with its block table
+    and per-token write targets, and the compressed pool with its block table."""
+
+    cache: pl.Tensor[[Any, Any, Any, HEAD_DIM], pl.BF16]
+    ori_slot_mapping: pl.Tensor[[Any], pl.INT64]
+    ori_block_table: pl.Tensor[[Any], pl.INT32]
+    cmp_kv: pl.Tensor[[Any, Any, Any, HEAD_DIM], pl.BF16]
+    cmp_block_table: pl.Tensor[[Any], pl.INT32]
+
+
+@dataclasses.dataclass(frozen=True)
+class PrefillHcaSlots(Pack):
+    """Prefill HCA slot metadata: positions plus compressor/state write targets."""
+
+    position_ids: pl.Tensor[[Any], pl.INT32]
+    cmp_slot_mapping: pl.Tensor[[Any], pl.INT64]
+    state_slot_mapping: pl.Tensor[[Any], pl.INT64]
+
+
+@dataclasses.dataclass(frozen=True)
+class PrefillCsaSlots(Pack):
+    """Prefill CSA slot metadata: positions plus compressor/indexer/state write targets."""
+
+    position_ids: pl.Tensor[[Any], pl.INT32]
+    cmp_slot_mapping: pl.Tensor[[Any], pl.INT64]
+    idx_slot_mapping: pl.Tensor[[Any], pl.INT64]
+    state_slot_mapping: pl.Tensor[[Any], pl.INT64]
+    inner_state_slot_mapping: pl.Tensor[[Any], pl.INT64]
+
+
+@dataclasses.dataclass(frozen=True)
 class OProj(Pack):
     """The o_proj operand group (low-rank INT8 output projection)."""
 
