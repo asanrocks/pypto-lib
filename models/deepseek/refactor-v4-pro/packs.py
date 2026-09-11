@@ -121,6 +121,27 @@ class PrefillSwaKv(Pack):
 
 
 @dataclasses.dataclass(frozen=True)
+class PrefillKvPools(Pack):
+    """The prefill paged KV pools: the ori window cache with its block table
+    and per-token write targets, and the compressed pool with its block table."""
+
+    cache: pl.Tensor[[Any, Any, Any, HEAD_DIM], pl.BF16]
+    ori_slot_mapping: pl.Tensor[[Any], pl.INT64]
+    ori_block_table: pl.Tensor[[Any], pl.INT32]
+    cmp_kv: pl.Tensor[[Any, Any, Any, HEAD_DIM], pl.BF16]
+    cmp_block_table: pl.Tensor[[Any], pl.INT32]
+
+
+@dataclasses.dataclass(frozen=True)
+class PrefillHcaSlots(Pack):
+    """Prefill HCA slot metadata: positions plus compressor/state write targets."""
+
+    position_ids: pl.Tensor[[Any], pl.INT32]
+    cmp_slot_mapping: pl.Tensor[[Any], pl.INT64]
+    state_slot_mapping: pl.Tensor[[Any], pl.INT64]
+
+
+@dataclasses.dataclass(frozen=True)
 class OProj(Pack):
     """The o_proj operand group (low-rank INT8 output projection)."""
 

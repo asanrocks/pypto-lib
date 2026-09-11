@@ -19,7 +19,7 @@ import functools
 
 import pypto.language as pl
 
-from packs import CmpState, CmpWeights, HcMix, OProj, QkvRope
+from packs import CmpState, CmpWeights, HcMix, OProj, PrefillHcaSlots, PrefillKvPools, QkvRope
 from config import (
     BLOCK_SIZE,
     FLASH as M,
@@ -115,36 +115,14 @@ def prefill_attention_hca(
     sparse_attn_fn,
     hc_post_fn,
     x_hc,
-    hc_attn_fn,
-    hc_attn_scale,
-    hc_attn_base,
-    attn_norm_w,
-    wq_a,
-    wq_b,
-    wq_b_scale,
-    wkv,
-    gamma_cq,
-    gamma_ckv,
-    freqs_cos,
-    freqs_sin,
-    cmp_wkv,
-    cmp_wgate,
-    cmp_ape,
-    cmp_norm_w,
-    compress_state,
-    compress_state_block_table,
-    kv_cache,
-    ori_slot_mapping,
-    ori_block_table,
-    cmp_kv,
-    cmp_block_table,
-    position_ids,
-    cmp_slot_mapping,
-    state_slot_mapping,
+    hc,
+    qkv,
+    cmp_w,
+    cmp_state,
+    pools,
+    slots,
     attn_sink,
-    wo_a,
-    wo_b,
-    wo_b_scale,
+    o,
     x_out,
     num_tokens,
     tokens=T,
@@ -174,31 +152,33 @@ def prefill_attention_hca(
     ARGS — jit-inline hops whose own sub-kernel traces get fresh expansion
     contexts (the ``decode_indexer`` pattern). The tier-2 cleanup prefix
     inlines every hop away, so the net inlined program is the fully
-    flattened block. The value parameters keep the historical flat ABI
-    order (the pack unpacking at call sites binds unchanged); geometry is
-    host knobs lifted at the operand boundary.
+    flattened block. The value parameters are the block's operand groups
+    — ``HcMix``/``QkvRope``/``CmpWeights``/``CmpState``/``PrefillKvPools``/
+    ``PrefillHcaSlots``/``OProj`` — packs cross the expansion edge and the
+    body references fields directly; geometry is host knobs lifted at the
+    operand boundary.
 
-    Contract: ``x_hc``/``x_out`` are ``[tokens, hc_mult, d]`` FP32; the
-    weight/cache/slot groups follow the ``HcMix``/``QkvRope``/
-    ``CmpWeights``/``CmpState``/``OProj`` vocabularies; ``num_tokens`` is
-    the staged active-prefix length.
+    Contract: ``x_hc``/``x_out`` are ``[tokens, hc_mult, d]`` FP32;
+    ``num_tokens`` is the staged active-prefix length. The compressor's
+    flat outputs rebind body-local views of ``pools.cmp_kv``/
+    ``cmp_state.state`` after the call.
     """
     x_mixed = pl.create_tensor([tokens, d], dtype=pl.BF16)
     post = pl.create_tensor([tokens, hc_mult], dtype=pl.FP32)
     comb = pl.create_tensor([tokens, hc_mult * hc_mult], dtype=pl.FP32)
-    hc_pre_fn(x_hc, hc_attn_fn, hc_attn_scale, hc_attn_base, x_mixed, post, comb)
+    hc_pre_fn(x_hc, hc.fn, hc.scale, hc.base, x_mixed, post, comb)
 
     x_normed = pl.create_tensor([tokens, d], dtype=pl.BF16)
-    rms_tid = rms_fn(x_mixed, attn_norm_w, x_normed)
+    rms_tid = rms_fn(x_mixed, qkv.attn_norm_w, x_normed)
     # Defers kv_proj_matmul one hop behind rms_norm so qr_proj_matmul dispatches first.
     late_dep = pl.system.task_dummy(deps=[rms_tid])
 
     rope_cos_t = pl.create_tensor([tokens, rope_dim], dtype=pl.BF16)
     rope_sin_t = pl.create_tensor([tokens, rope_dim], dtype=pl.BF16)
     rope_rows_fn(
-        freqs_cos,
-        freqs_sin,
-        position_ids,
+        qkv.freqs_cos,
+        qkv.freqs_sin,
+        slots.position_ids,
         num_tokens,
         rope_cos_t,
         rope_sin_t,
@@ -209,28 +189,28 @@ def prefill_attention_hca(
     qr = pl.create_tensor([tokens, q_lora], dtype=pl.INT8)
     qr_scale = pl.create_tensor([tokens, 1], dtype=pl.FP32)
     qkv_fn(
-        x_normed, wq_a, wq_b, wq_b_scale, wkv,
+        x_normed, qkv.wq_a, qkv.wq_b, qkv.wq_b_scale, qkv.wkv,
         rope_cos_t, rope_sin_t,
-        gamma_cq, gamma_ckv,
+        qkv.gamma_cq, qkv.gamma_ckv,
         q, kv, qr, qr_scale,
         late_dep,
     )
 
-    kv_cache_flat = pl.reshape(kv_cache, [ori_block_num * block_size, head_dim])
+    kv_cache_flat = pl.reshape(pools.cache, [ori_block_num * block_size, head_dim])
     with pl.at(level=pl.Level.CORE_GROUP, name_hint="prefill_hca_cache_write"):
         for write_t in pl.range(tokens):
             if write_t < num_tokens:
-                write_row_raw = pl.read(ori_slot_mapping, [write_t])
+                write_row_raw = pl.read(pools.ori_slot_mapping, [write_t])
                 if write_row_raw >= 0:
                     write_row = pl.cast(write_row_raw, pl.INDEX)
                     kv_cache_flat[write_row : write_row + 1, :] = kv[write_t : write_t + 1, :]
 
     cmp_kv_flat, compress_state_flat = compressor_fn(
         x_normed,
-        compress_state, compress_state_block_table,
-        cmp_wkv, cmp_wgate, cmp_ape, cmp_norm_w,
-        freqs_cos, freqs_sin, cmp_kv,
-        position_ids, num_tokens, cmp_slot_mapping, state_slot_mapping,
+        cmp_state.state, cmp_state.block_table,
+        cmp_w.wkv, cmp_w.wgate, cmp_w.ape, cmp_w.norm_w,
+        qkv.freqs_cos, qkv.freqs_sin, pools.cmp_kv,
+        slots.position_ids, num_tokens, slots.cmp_slot_mapping, slots.state_slot_mapping,
     )
     cmp_kv = pl.reshape(cmp_kv_flat, [cmp_block_num, block_size, 1, head_dim])
     compress_state = pl.reshape(
@@ -244,7 +224,7 @@ def prefill_attention_hca(
             swa_row = pl.full([1, win], dtype=pl.INT32, value=-1)
             cmp_row = pl.full([1, idx_topk], dtype=pl.INT32, value=-1)
             if idx_t < num_tokens:
-                abs_pos = pl.read(position_ids, [idx_t])
+                abs_pos = pl.read(slots.position_ids, [idx_t])
                 window_valid = pl.min(pl.cast(win, pl.INT32), abs_pos + 1)
                 key_start_abs = abs_pos + 1 - window_valid
                 for win_col in pl.range(win):
@@ -252,7 +232,7 @@ def prefill_attention_hca(
                     if win_col_i32 < window_valid:
                         key_abs = key_start_abs + win_col_i32
                         blk_slot = key_abs // block_size
-                        blk = pl.read(ori_block_table, [pl.cast(blk_slot, pl.INDEX)])
+                        blk = pl.read(pools.ori_block_table, [pl.cast(blk_slot, pl.INDEX)])
                         if blk >= 0:
                             row = pl.cast(blk * block_size + (key_abs - blk_slot * block_size), pl.INT32)
                             pl.write(swa_row, [0, win_col], row)
@@ -268,15 +248,15 @@ def prefill_attention_hca(
     attn_out = pl.create_tensor([tokens, d], dtype=pl.BF16)
     # Flatten the paged caches to rows: the sparse-attn block contracts over flat
     # KV rows; pool capacity stays here with the cache owner.
-    ori_kv_flat = pl.reshape(kv_cache, [ori_max_blocks * block_size, head_dim])
+    ori_kv_flat = pl.reshape(pools.cache, [ori_max_blocks * block_size, head_dim])
     cmp_kv_flat = pl.reshape(cmp_kv, [cmp_max_blocks * block_size, head_dim])
     sparse_attn_fn(
         q, ori_kv_flat, swa_indices,
-        cmp_kv_flat, cmp_block_table,
+        cmp_kv_flat, pools.cmp_block_table,
         cmp_indices,
         attn_sink, num_tokens,
         rope_cos_t, rope_sin_t,
-        wo_a, wo_b, wo_b_scale, attn_out,
+        o.wo_a, o.wo_b, o.wo_b_scale, attn_out,
     )
 
     hc_post_fn(attn_out, x_hc, post, comb, x_out, num_tokens)
@@ -336,15 +316,14 @@ def prefill_attention_hca_shim(
     prefill_attention_hca(
         hc_pre, rms_norm_shim, materialize_rope_rows_shim, qkv_proj_rope_shim, prefill_compressor_ratio128_shim, prefill_sparse_attn_shim, hc_post_prefill_shim,
         x_hc,
-        hc_attn_fn, hc_attn_scale, hc_attn_base,
-        attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv, freqs_cos, freqs_sin,
-        cmp_wkv, cmp_wgate, cmp_ape, cmp_norm_w,
-        compress_state, compress_state_block_table,
-        kv_cache, ori_slot_mapping, ori_block_table,
-        cmp_kv, cmp_block_table,
-        position_ids, cmp_slot_mapping, state_slot_mapping,
+        HcMix(hc_attn_fn, hc_attn_scale, hc_attn_base),
+        QkvRope(attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv, freqs_cos, freqs_sin),
+        CmpWeights(cmp_wkv, cmp_wgate, cmp_ape, cmp_norm_w),
+        CmpState(compress_state, compress_state_block_table),
+        PrefillKvPools(kv_cache, ori_slot_mapping, ori_block_table, cmp_kv, cmp_block_table),
+        PrefillHcaSlots(position_ids, cmp_slot_mapping, state_slot_mapping),
         attn_sink,
-        wo_a, wo_b, wo_b_scale,
+        OProj(wo_a, wo_b, wo_b_scale),
         x_out,
         num_tokens,
     )
@@ -392,14 +371,13 @@ def prefill_attention_hca_test(
     prefill_attention_hca(
         hc_pre, rms_norm_shim, materialize_rope_rows_shim, qkv_proj_rope_shim, prefill_compressor_ratio128_shim, prefill_sparse_attn_shim, hc_post_prefill_shim,
         x_hc,
-        *HcMix(hc_attn_fn, hc_attn_scale, hc_attn_base),
-        *QkvRope(attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv, freqs_cos, freqs_sin),
-        *CmpWeights(cmp_wkv, cmp_wgate, cmp_ape, cmp_norm_w),
-        *CmpState(compress_state, compress_state_block_table),
-        kv_cache, ori_slot_mapping, ori_block_table,
-        cmp_kv, cmp_block_table,
-        position_ids, cmp_slot_mapping, state_slot_mapping,
-        attn_sink, *OProj(wo_a, wo_b, wo_b_scale),
+        HcMix(hc_attn_fn, hc_attn_scale, hc_attn_base),
+        QkvRope(attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv, freqs_cos, freqs_sin),
+        CmpWeights(cmp_wkv, cmp_wgate, cmp_ape, cmp_norm_w),
+        CmpState(compress_state, compress_state_block_table),
+        PrefillKvPools(kv_cache, ori_slot_mapping, ori_block_table, cmp_kv, cmp_block_table),
+        PrefillHcaSlots(position_ids, cmp_slot_mapping, state_slot_mapping),
+        attn_sink, OProj(wo_a, wo_b, wo_b_scale),
         x_out, num_tokens,
     )
     return x_out
