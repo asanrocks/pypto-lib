@@ -59,6 +59,8 @@ from moe import (
     moe,
 )
 from mtp_projection import _quantize_weight_per_out, golden_mtp_projection, mtp_projection
+from hc_post import hc_post_prefill_shim
+from hc_pre import hc_pre
 from prefill_attention_swa import (
     BLOCK_NUM,
     BLOCK_SIZE,
@@ -72,11 +74,13 @@ from prefill_attention_swa import (
     ROPE_HEAD_DIM,
     golden_prefill_attention_swa,
     prefill_attention_swa,
+    prefill_sparse_attn_shim,
 )
+from qkv_proj_rope import materialize_rope_rows_shim, qkv_proj_rope_shim
 from prefill_fwd import build_single_layer_tensor_specs
 # operand packs of the rank-stacked L3 params (rank views unpacked per dispatch)
 from packs import HcMix, MoeInputs, MoeWindows, OProj, QkvRope, RoutedExperts, SharedExperts
-from rmsnorm import golden_rms_norm, rms_norm
+from rmsnorm import golden_rms_norm, rms_norm, rms_norm_shim
 
 
 T = PREFILL_TOKENS
@@ -166,6 +170,7 @@ def mtp_prefill_fwd(
     )
 
     prefill_attention_swa(
+        hc_pre, rms_norm_shim, materialize_rope_rows_shim, qkv_proj_rope_shim, prefill_sparse_attn_shim, hc_post_prefill_shim,
         projected,
         *HcMix(hc_attn_fn, hc_attn_scale, hc_attn_base),
         *QkvRope(attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv, freqs_cos, freqs_sin),

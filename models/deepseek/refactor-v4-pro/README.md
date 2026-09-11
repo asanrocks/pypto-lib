@@ -292,9 +292,9 @@ asymmetrically on SSA loop-exit `__rv` version chains and breaks the
 auto-mapper's variable-consistency check at the entrances — a
 fold that rewrites which vars appear as reshape args needs
 mapper-awareness (or a loop-free restriction) before it can land. The
-remaining attention driver trio (the prefill pair) follows the landed
-`decode_attention_swa` shape; `hc_pre` needs no new hop (it already IS
-a jit-inline hop over its variants).
+remaining attention driver pair (`prefill_attention_hca`/`_csa`) follows
+the landed shapes; `hc_pre` needs no new hop (it already IS a jit-inline
+hop over its variants).
 
 **`decode_attention_csa` (landed 2026-09-10, the two-level shim chain).**
 The swa/hca recipe carried over with two additions. The two-level chain
@@ -311,6 +311,26 @@ compared entrance (first probe: a 73-statement section missing,
 DIFFER 410 vs 337). Fix: bind the hop's call first, then reshape — the
 extra alias-let folds in the cleanup prefix. IR rung: module
 EQUAL_CANONICAL, full sweep green.
+
+**`prefill_attention_swa` (landed 2026-09-10, first prefill driver).**
+The recipe carries across phases; two prefill-specific facts. (1) The
+rope-row gather is its own leaf — `materialize_rope_rows` needs its own
+hop (hosted in `qkv_proj_rope`), so the prefill drivers take six leading
+callable args. (2) **The dead-return EvalStmt artifact originates at the
+LEAF call, not the driver's own return**: the tracing baseline's canon
+carries one `EvalStmt(x_out)` traced natively inside the driver body —
+the discarded call to the (value-returning) `hc_post_prefill` expansion
+materializes the callee's return as a bare-Var EvalStmt in the caller's
+trace, and the driver's own discarded tuple return is dropped by the
+inliner (no artifact). So the hop must DISCARD the expansion's value
+and return its own param (`hc_post_prefill(...)` then `return y`) — the
+discarded call inside the hop's trace reproduces the artifact at the
+same position, while a used return (`return hc_post_prefill(...)`, the
+`_compressor_shim` shape) swallows it and lands one statement short.
+This is the complement of the decode-swa landing (where the driver's
+own value return reproduces the same-position artifact); both converge
+because the artifact lands after the hc_post body in either mechanism.
+IR rung: module EQUAL_CANONICAL, full sweep green.
 
 **`decode_attention_hca` (landed 2026-09-10, second mid-level driver).**
 The swa recipe carried over unchanged — six leaf hops as leading

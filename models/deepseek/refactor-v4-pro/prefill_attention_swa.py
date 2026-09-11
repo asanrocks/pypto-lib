@@ -29,20 +29,18 @@ from config import (
     PREFILL_ORI_MAX_BLOCKS,
     PREFILL_SEQ,
 )
-from hc_post import golden_hc_post_prefill, hc_post_prefill
+from hc_post import golden_hc_post_prefill, hc_post_prefill_shim
 from hc_pre import golden_hc_pre, hc_pre
 from qkv_proj_rope import (
-    QkvOut,
-    QkvWeights,
     golden_qkv_proj_rope,
-    materialize_rope_rows,
-    qkv_proj_rope,
+    materialize_rope_rows_shim,
+    qkv_proj_rope_shim,
 )
-from rmsnorm import golden_rms_norm, rms_norm
+from rmsnorm import golden_rms_norm, rms_norm_shim
 from prefill_sparse_attn import (
     _quant_w_per_channel,
     golden_prefill_sparse_attn,
-    prefill_sparse_attn,
+    prefill_sparse_attn_shim,
 )
 
 
@@ -111,8 +109,166 @@ assert SPARSE_ORI_BLOCK_NUM == BLOCK_NUM
 assert SPARSE_ORI_MAX_BLOCKS <= BLOCK_NUM
 
 
-@pl.jit.inline
+@pl.expand
 def prefill_attention_swa(
+    hc_pre_fn,
+    rms_fn,
+    rope_rows_fn,
+    qkv_fn,
+    sparse_attn_fn,
+    hc_post_fn,
+    x_hc,
+    hc_attn_fn,
+    hc_attn_scale,
+    hc_attn_base,
+    attn_norm_w,
+    wq_a,
+    wq_b,
+    wq_b_scale,
+    wkv,
+    gamma_cq,
+    gamma_ckv,
+    freqs_cos,
+    freqs_sin,
+    kv_cache,
+    block_table,
+    ori_slot_mapping,
+    position_ids,
+    attn_sink,
+    wo_a,
+    wo_b,
+    wo_b_scale,
+    x_out,
+    num_tokens,
+    tokens=T,
+    d=D,
+    h=H,
+    head_dim=HEAD_DIM,
+    rope_dim=ROPE_HEAD_DIM,
+    q_lora=Q_LORA,
+    hc_mult=HC_MULT,
+    win=WIN,
+    block_num=BLOCK_NUM,
+    block_size=BLOCK_SIZE,
+    ori_max_blocks=SPARSE_ORI_MAX_BLOCKS,
+    cmp_block_num=CMP_BLOCK_NUM,
+    cmp_max_blocks=SPARSE_CMP_MAX_BLOCKS,
+    idx_topk=IDX_TOPK,
+):
+    """The SWA (ratio-0) prefill attention block, as an expansion entrance
+    (the jit-shim hop over nested expansion callees).
+
+    An expansion body cannot call another expansion (one expansion at a
+    time per trace), so the six leaf blocks arrive as LEADING CALLABLE
+    ARGS — jit-inline hops whose own sub-kernel traces get fresh expansion
+    contexts (the ``decode_indexer`` pattern). The tier-2 cleanup prefix
+    inlines every hop away, so the net inlined program is the fully
+    flattened block. The value parameters keep the historical flat ABI
+    order (the pack unpacking at call sites binds unchanged); geometry is
+    host knobs lifted at the operand boundary.
+
+    Contract: ``x_hc``/``x_out`` are ``[tokens, hc_mult, d]`` FP32;
+    ``kv_cache`` is the paged sliding-window pool ``[block_num,
+    block_size, 1, head_dim]`` addressed by ``block_table``/``ori_slot_mapping``;
+    ``num_tokens`` is the staged active-prefix length. Staged contract:
+    ``tokens == batch * seq`` with the inactive tail zero-filled.
+    """
+    x_mixed = pl.create_tensor([tokens, d], dtype=pl.BF16)
+    post = pl.create_tensor([tokens, hc_mult], dtype=pl.FP32)
+    comb = pl.create_tensor([tokens, hc_mult * hc_mult], dtype=pl.FP32)
+    # Full prefill path mirrors the official block: hc_pre -> qkv/rope -> SWA
+    # attention/o_proj -> KV writeback -> hc_post.
+    hc_pre_fn(x_hc, hc_attn_fn, hc_attn_scale, hc_attn_base, x_mixed, post, comb)
+
+    x_normed = pl.create_tensor([tokens, d], dtype=pl.BF16)
+    rms_tid = rms_fn(x_mixed, attn_norm_w, x_normed)
+    # Defers kv_proj_matmul one hop behind rms_norm so qr_proj_matmul dispatches first.
+    late_dep = pl.system.task_dummy(deps=[rms_tid])
+
+    rope_cos_t = pl.create_tensor([tokens, rope_dim], dtype=pl.BF16)
+    rope_sin_t = pl.create_tensor([tokens, rope_dim], dtype=pl.BF16)
+    rope_rows_fn(
+        freqs_cos,
+        freqs_sin,
+        position_ids,
+        num_tokens,
+        rope_cos_t,
+        rope_sin_t,
+    )
+
+    # Reuse the shared prefill QKV/RoPE projection to stay aligned with decode.
+    q = pl.create_tensor([tokens, h, head_dim], dtype=pl.BF16)
+    kv = pl.create_tensor([tokens, head_dim], dtype=pl.BF16)
+    qr = pl.create_tensor([tokens, q_lora], dtype=pl.INT8)
+    qr_scale = pl.create_tensor([tokens, 1], dtype=pl.FP32)
+    qkv_fn(
+        x_normed, wq_a, wq_b, wq_b_scale, wkv,
+        rope_cos_t, rope_sin_t,
+        gamma_cq, gamma_ckv,
+        q, kv, qr, qr_scale,
+        late_dep,
+    )
+
+    kv_cache_flat = pl.reshape(kv_cache, [block_num * block_size, head_dim])
+    with pl.at(level=pl.Level.CORE_GROUP, name_hint="prefill_swa_cache_write"):
+        for write_t in pl.range(tokens):
+            if write_t < num_tokens:
+                write_row_raw = pl.read(ori_slot_mapping, [write_t])
+                if write_row_raw >= 0:
+                    write_row = pl.cast(write_row_raw, pl.INDEX)
+                    kv_cache_flat[write_row : write_row + 1, :] = kv[write_t : write_t + 1, :]
+
+    swa_indices = pl.create_tensor([tokens, win], dtype=pl.INT32)
+    with pl.at(level=pl.Level.CORE_GROUP, name_hint="prefill_swa_window_indices"):
+        for idx_t in pl.range(tokens):
+            idx_row = pl.full([1, win], dtype=pl.INT32, value=-1)
+            if idx_t < num_tokens:
+                abs_pos = pl.read(position_ids, [idx_t])
+                window_valid = pl.min(pl.cast(win, pl.INT32), abs_pos + 1)
+                key_start_abs = abs_pos + 1 - window_valid
+                for win_col in pl.range(win):
+                    win_col_i32 = pl.cast(win_col, pl.INT32)
+                    if win_col_i32 < window_valid:
+                        key_abs = key_start_abs + win_col_i32
+                        blk_slot = key_abs // block_size
+                        blk = pl.read(block_table, [pl.cast(blk_slot, pl.INDEX)])
+                        if blk >= 0:
+                            row = pl.cast(blk * block_size + (key_abs - blk_slot * block_size), pl.INT32)
+                            pl.write(idx_row, [0, win_col], row)
+            swa_indices = pl.assemble(swa_indices, idx_row, [idx_t, 0])
+
+    cmp_block_table_dummy = pl.create_tensor([cmp_max_blocks], dtype=pl.INT32)
+    with pl.at(level=pl.Level.CORE_GROUP, name_hint="prefill_swa_dummy_cmp_table"):
+        for dummy_blk in pl.range(cmp_max_blocks):
+            pl.write(cmp_block_table_dummy, [dummy_blk], pl.cast(0, pl.INT32))
+    cmp_kv_dummy = pl.create_tensor([cmp_block_num, block_size, 1, head_dim], dtype=pl.BF16)
+    cmp_indices_dummy = pl.create_tensor([tokens, idx_topk], dtype=pl.INT32)
+    with pl.at(level=pl.Level.CORE_GROUP, name_hint="prefill_swa_empty_cmp_meta"):
+        for cmp_t in pl.range(tokens):
+            cmp_indices_dummy[cmp_t:cmp_t + 1, 0:idx_topk] = pl.full([1, idx_topk], dtype=pl.INT32, value=-1)
+    attn_out = pl.create_tensor([tokens, d], dtype=pl.BF16)
+    # Flatten the paged caches to rows: the sparse-attn block contracts over flat
+    # KV rows; pool capacity stays here with the cache owner.
+    ori_kv_flat = pl.reshape(kv_cache, [ori_max_blocks * block_size, head_dim])
+    cmp_kv_flat = pl.reshape(cmp_kv_dummy, [cmp_block_num * block_size, head_dim])
+    sparse_attn_fn(
+        q, ori_kv_flat, swa_indices,
+        cmp_kv_flat, cmp_block_table_dummy,
+        cmp_indices_dummy,
+        attn_sink, num_tokens,
+        rope_cos_t, rope_sin_t,
+        wo_a, wo_b, wo_b_scale, attn_out,
+    )
+
+    hc_post_fn(attn_out, x_hc, post, comb, x_out, num_tokens)
+    # The trailing multi-value return is a compared fact: at a discarded call
+    # site it materializes the same dead artifacts the inlined jit-inline
+    # baseline leaves behind (the manual-inline recipe).
+    return kv_cache, x_out
+
+
+@pl.jit.inline
+def prefill_attention_swa_shim(
     x_hc: pl.Tensor[[T, HC_MULT, D], pl.FP32],
     hc_attn_fn: pl.Tensor[[MIX_HC, HC_DIM], pl.FP32],
     hc_attn_scale: pl.Tensor[[3], pl.FP32],
@@ -137,94 +293,27 @@ def prefill_attention_swa(
     x_out: pl.Out[pl.Tensor[[T, HC_MULT, D], pl.FP32]],
     num_tokens: pl.Scalar[pl.INT32],
 ):
-    x_mixed = pl.create_tensor([T, D], dtype=pl.BF16)
-    post = pl.create_tensor([T, HC_MULT], dtype=pl.FP32)
-    comb = pl.create_tensor([T, HC_MULT * HC_MULT], dtype=pl.FP32)
-    # Full prefill path mirrors the official block: hc_pre -> qkv/rope -> SWA
-    # attention/o_proj -> KV writeback -> hc_post.
-    hc_pre(x_hc, hc_attn_fn, hc_attn_scale, hc_attn_base, x_mixed, post, comb)
+    """The jit-inline ABI hop over the ``prefill_attention_swa`` expansion.
 
-    x_normed = pl.create_tensor([T, D], dtype=pl.BF16)
-    rms_tid = rms_norm(x_mixed, attn_norm_w, x_normed)
-    # Defers kv_proj_matmul one hop behind rms_norm so qr_proj_matmul dispatches first.
-    late_dep = pl.system.task_dummy(deps=[rms_tid])
-
-    rope_cos_t = pl.create_tensor([T, ROPE_HEAD_DIM], dtype=pl.BF16)
-    rope_sin_t = pl.create_tensor([T, ROPE_HEAD_DIM], dtype=pl.BF16)
-    materialize_rope_rows(
-        freqs_cos,
-        freqs_sin,
+    For traced bodies that must call the block through a callable argument
+    (the FWD driver's step expansions) — an expansion body cannot call
+    another expansion, but it can call this jit-inline hop, whose own
+    sub-kernel trace gets a fresh expansion context. The tier-2 cleanup
+    prefix inlines the hop away. The flat parameters are the historical
+    jit-inline ABI verbatim.
+    """
+    prefill_attention_swa(
+        hc_pre, rms_norm_shim, materialize_rope_rows_shim, qkv_proj_rope_shim, prefill_sparse_attn_shim, hc_post_prefill_shim,
+        x_hc,
+        hc_attn_fn, hc_attn_scale, hc_attn_base,
+        attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv, freqs_cos, freqs_sin,
+        kv_cache, block_table, ori_slot_mapping,
         position_ids,
+        attn_sink,
+        wo_a, wo_b, wo_b_scale,
+        x_out,
         num_tokens,
-        rope_cos_t,
-        rope_sin_t,
     )
-
-    # Reuse the shared prefill QKV/RoPE projection to stay aligned with decode.
-    q = pl.create_tensor([T, H, HEAD_DIM], dtype=pl.BF16)
-    kv = pl.create_tensor([T, HEAD_DIM], dtype=pl.BF16)
-    qr = pl.create_tensor([T, Q_LORA], dtype=pl.INT8)
-    qr_scale = pl.create_tensor([T, 1], dtype=pl.FP32)
-    qkv_proj_rope(
-        x_normed,
-        QkvWeights(wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv),
-        rope_cos_t, rope_sin_t,
-        QkvOut(q, kv, qr, qr_scale),
-        late_dep,
-    )
-
-    kv_cache_flat = pl.reshape(kv_cache, [BLOCK_NUM * BLOCK_SIZE, HEAD_DIM])
-    with pl.at(level=pl.Level.CORE_GROUP, name_hint="prefill_swa_cache_write"):
-        for write_t in pl.range(T):
-            if write_t < num_tokens:
-                write_row_raw = pl.read(ori_slot_mapping, [write_t])
-                if write_row_raw >= 0:
-                    write_row = pl.cast(write_row_raw, pl.INDEX)
-                    kv_cache_flat[write_row : write_row + 1, :] = kv[write_t : write_t + 1, :]
-
-    swa_indices = pl.create_tensor([T, WIN], dtype=pl.INT32)
-    with pl.at(level=pl.Level.CORE_GROUP, name_hint="prefill_swa_window_indices"):
-        for idx_t in pl.range(T):
-            idx_row = pl.full([1, WIN], dtype=pl.INT32, value=-1)
-            if idx_t < num_tokens:
-                abs_pos = pl.read(position_ids, [idx_t])
-                window_valid = pl.min(pl.cast(WIN, pl.INT32), abs_pos + 1)
-                key_start_abs = abs_pos + 1 - window_valid
-                for win_col in pl.range(WIN):
-                    win_col_i32 = pl.cast(win_col, pl.INT32)
-                    if win_col_i32 < window_valid:
-                        key_abs = key_start_abs + win_col_i32
-                        blk_slot = key_abs // BLOCK_SIZE
-                        blk = pl.read(block_table, [pl.cast(blk_slot, pl.INDEX)])
-                        if blk >= 0:
-                            row = pl.cast(blk * BLOCK_SIZE + (key_abs - blk_slot * BLOCK_SIZE), pl.INT32)
-                            pl.write(idx_row, [0, win_col], row)
-            swa_indices = pl.assemble(swa_indices, idx_row, [idx_t, 0])
-
-    cmp_block_table_dummy = pl.create_tensor([SPARSE_CMP_MAX_BLOCKS], dtype=pl.INT32)
-    with pl.at(level=pl.Level.CORE_GROUP, name_hint="prefill_swa_dummy_cmp_table"):
-        for dummy_blk in pl.range(SPARSE_CMP_MAX_BLOCKS):
-            pl.write(cmp_block_table_dummy, [dummy_blk], pl.cast(0, pl.INT32))
-    cmp_kv_dummy = pl.create_tensor([CMP_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], dtype=pl.BF16)
-    cmp_indices_dummy = pl.create_tensor([T, IDX_TOPK], dtype=pl.INT32)
-    with pl.at(level=pl.Level.CORE_GROUP, name_hint="prefill_swa_empty_cmp_meta"):
-        for cmp_t in pl.range(T):
-            cmp_indices_dummy[cmp_t:cmp_t + 1, 0:IDX_TOPK] = pl.full([1, IDX_TOPK], dtype=pl.INT32, value=-1)
-    attn_out = pl.create_tensor([T, D], dtype=pl.BF16)
-    # Flatten the paged caches to rows: the sparse-attn block contracts over flat
-    # KV rows; pool capacity stays here with the cache owner.
-    ori_kv_flat = pl.reshape(kv_cache, [SPARSE_ORI_MAX_BLOCKS * BLOCK_SIZE, HEAD_DIM])
-    cmp_kv_flat = pl.reshape(cmp_kv_dummy, [CMP_BLOCK_NUM * BLOCK_SIZE, HEAD_DIM])
-    prefill_sparse_attn(
-        q, ori_kv_flat, swa_indices,
-        cmp_kv_flat, cmp_block_table_dummy,
-        cmp_indices_dummy,
-        attn_sink, num_tokens,
-        rope_cos_t, rope_sin_t,
-        OProj(wo_a, wo_b, wo_b_scale), attn_out,
-    )
-
-    hc_post_prefill(attn_out, x_hc, post, comb, x_out, num_tokens)
     return kv_cache, x_out
 
 
@@ -255,6 +344,7 @@ def prefill_attention_swa_test(
     num_tokens: pl.Scalar[pl.INT32],
 ):
     prefill_attention_swa(
+        hc_pre, rms_norm_shim, materialize_rope_rows_shim, qkv_proj_rope_shim, prefill_sparse_attn_shim, hc_post_prefill_shim,
         x_hc,
         *HcMix(hc_attn_fn, hc_attn_scale, hc_attn_base),
         *QkvRope(attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv, freqs_cos, freqs_sin),

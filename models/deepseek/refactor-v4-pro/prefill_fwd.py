@@ -63,7 +63,7 @@ from config import FLASH as MODEL_CONFIG
 from rank_dispatch import rank_loop
 from prefill_attention_swa import (
     build_tensor_specs as build_swa_attention_tensor_specs,
-    prefill_attention_swa,
+    prefill_attention_swa_shim,
 )
 from prefill_attention_hca import (
     COMPRESS_RATIO as HCA_COMPRESS_RATIO,
@@ -544,14 +544,14 @@ def prefill_fwd(
     o0 = attn_out(attn_stacks, 0)
     m0 = layer_moe(moe_stacks, 0)
     x_attn0: pl.Tensor[[T, HC_MULT, D], pl.FP32] = pl.create_tensor([T, HC_MULT, D], dtype=pl.FP32)
-    swa_step(prefill_attention_swa, moe, ctx, h0, kv_cache_l0, o0, m0,
+    swa_step(prefill_attention_swa_shim, moe, ctx, h0, kv_cache_l0, o0, m0,
              x_hc, x_attn0, hidden, pl.cast(0, pl.INT32), pl.cast(1, pl.INT32))
     h1 = attn_head(attn_stacks, 1)
     kv_cache_l1: pl.Tensor[[CSA_ORI_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], pl.BF16] = pl.slice(kv_cache, [CSA_ORI_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], [1 * CSA_ORI_BLOCK_NUM, 0, 0, 0])
     o1 = attn_out(attn_stacks, 1)
     m1 = layer_moe(moe_stacks, 1)
     x_attn1: pl.Tensor[[T, HC_MULT, D], pl.FP32] = pl.create_tensor([T, HC_MULT, D], dtype=pl.FP32)
-    swa_step(prefill_attention_swa, moe, ctx, h1, kv_cache_l1, o1, m1,
+    swa_step(prefill_attention_swa_shim, moe, ctx, h1, kv_cache_l1, o1, m1,
              hidden, x_attn1, hidden, pl.cast(1, pl.INT32), pl.cast(2, pl.INT32))
     # Layers 2..41: per iteration one CSA layer (even FWD id) then one HCA layer
     # (odd FWD id); the kind-specific compressor/indexer stacks are per-kind-layer.

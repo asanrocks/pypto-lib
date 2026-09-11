@@ -74,12 +74,17 @@ from packs import (
 )
 from config import FLASH as MODEL_CONFIG
 from rank_dispatch import rank_loop
+from hc_post import hc_post_prefill_shim
+from hc_pre import hc_pre
+from qkv_proj_rope import materialize_rope_rows_shim, qkv_proj_rope_shim
+from rmsnorm import rms_norm_shim
 from prefill_attention_swa import (
     BLOCK_NUM as SWA_ORI_BLOCK_NUM,
     BLOCK_SIZE as SWA_BLOCK_SIZE,
     build_tensor_specs as build_swa_attention_tensor_specs,
     golden_prefill_attention_swa,
     prefill_attention_swa,
+    prefill_sparse_attn_shim,
 )
 from prefill_attention_hca import (
     COMPRESS_RATIO as HCA_COMPRESS_RATIO,
@@ -363,6 +368,7 @@ def prefill_layer_core(
             x_attn_tile = pl.create_tensor([TOK_TILE, HC_MULT, D], dtype=pl.FP32)
             if layer_id < 2:
                 prefill_attention_swa(
+                    hc_pre, rms_norm_shim, materialize_rope_rows_shim, qkv_proj_rope_shim, prefill_sparse_attn_shim, hc_post_prefill_shim,
                     x_hc_tile, *hc, *qkv,
                     kv_cache_req, ori_block_table_req, ori_slot_tile,
                     position_ids_tile,

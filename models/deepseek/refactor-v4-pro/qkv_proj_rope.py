@@ -119,6 +119,29 @@ def materialize_rope_rows(freqs_cos, freqs_sin, position_ids, num_tokens, rope_c
                 rope_cos_t[rope_t : rope_t + 1, 0:rope_dim] = freqs_cos[rope_pos : rope_pos + 1, 0:rope_dim]
                 rope_sin_t[rope_t : rope_t + 1, 0:rope_dim] = freqs_sin[rope_pos : rope_pos + 1, 0:rope_dim]
 
+
+
+@pl.jit.inline
+def materialize_rope_rows_shim(
+    freqs_cos: pl.Tensor[[MAX_SEQ_LEN, ROPE_DIM], pl.BF16],
+    freqs_sin: pl.Tensor[[MAX_SEQ_LEN, ROPE_DIM], pl.BF16],
+    position_ids: pl.Tensor[[T_DYN], pl.INT32],
+    num_tokens: pl.Scalar[pl.INT32],
+    rope_cos_t: pl.Tensor[[T_DYN, ROPE_DIM], pl.BF16],
+    rope_sin_t: pl.Tensor[[T_DYN, ROPE_DIM], pl.BF16],
+):
+    """The jit-inline ABI hop over the ``materialize_rope_rows`` expansion.
+
+    A flipped driver's expansion body cannot call another expansion (one
+    expansion at a time per trace), but it CAN call a jit-inline callee
+    passed as an argument — and that callee's own sub-kernel trace gets a
+    fresh expansion context. The tier-2 cleanup prefix inlines this hop
+    away, so the net inlined program is the expansion body inside the
+    caller. The flat parameters are the historical jit-inline ABI
+    verbatim.
+    """
+    materialize_rope_rows(freqs_cos, freqs_sin, position_ids, num_tokens, rope_cos_t, rope_sin_t)
+
 @pl.expand
 def qkv_proj_rope(
     x,

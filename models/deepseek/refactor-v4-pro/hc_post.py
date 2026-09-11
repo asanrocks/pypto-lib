@@ -149,6 +149,36 @@ def hc_post_prefill(
     return y
 
 
+@pl.jit.inline
+def hc_post_prefill_shim(
+    x: pl.Tensor[[T_DYN, D], pl.BF16],
+    residual: pl.Tensor[[T_DYN, HC_MULT, D], pl.FP32],
+    post: pl.Tensor[[T_DYN, HC_MULT], pl.FP32],
+    comb: pl.Tensor[[T_DYN, HC_MULT * HC_MULT], pl.FP32],
+    y: pl.Tensor[[T_DYN, HC_MULT, D], pl.FP32],
+    num_tokens: pl.Scalar[pl.INT32],
+):
+    """The jit-inline ABI hop over the ``hc_post_prefill`` expansion.
+
+    A flipped driver's expansion body cannot call another expansion (one
+    expansion at a time per trace), but it CAN call a jit-inline callee
+    passed as an argument — and that callee's own sub-kernel trace gets a
+    fresh expansion context. The tier-2 cleanup prefix inlines this hop
+    away, so the net inlined program is the expansion body inside the
+    caller. The flat parameters are the historical jit-inline ABI
+    verbatim (the ``Out`` direction on ``y`` collapses to a plain ``In``
+    view here: the expansion writes through the caller's binding).
+
+    The call DISCARDS the expansion's value and the shim returns its own
+    param: the expansion's discarded value-return materializes as the
+    bare-Var ``EvalStmt(y)`` inside this hop's trace, reproducing the
+    artifact the inlined jit-inline baseline leaves at the same position
+    (a used return would swallow it and land one statement short).
+    """
+    hc_post_prefill(x, residual, post, comb, y, num_tokens)
+    return y
+
+
 @pl.jit
 def hc_post_test(
     x: pl.Tensor[[T_DYN, D], pl.BF16],
