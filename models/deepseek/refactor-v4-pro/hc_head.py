@@ -11,15 +11,13 @@
 
 import pypto.language as pl
 
-from config import FLASH as M, DECODE_BATCH, DECODE_SEQ, PREFILL_BATCH, PREFILL_SEQ
+from config import FLASH as M, DECODE_TOKENS
 
 
-
-
-B = DECODE_BATCH
-S = DECODE_SEQ
-T = B * S
-T_MAX = max(DECODE_BATCH * DECODE_SEQ, PREFILL_BATCH * PREFILL_SEQ)
+# Fixture geometry (the leaf test surface below). The kernel body reads its
+# whole geometry from its operands — including the staging capacity, which is
+# why no token-count global survives here.
+T = DECODE_TOKENS
 D = M.hidden_size
 HC_MULT = M.hc_mult
 HC_DIM = M.hc_dim
@@ -51,16 +49,9 @@ LINEAR_K_CHUNK = 256  # cube K-fragment per matmul call; keeps Mat at 352KB (< 5
 LINEAR_OK = 8
 LINEAR_K_PER_SPLIT = HC_DIM // LINEAR_OK
 assert HC_DIM % LINEAR_OK == 0 and LINEAR_K_PER_SPLIT % LINEAR_K_CHUNK == 0
-# The 4-way reduce (pre0..pre3 / x_h0..x_h3) is hardcoded for HC_MULT == 4, and the
-# fixed-size token tiles must evenly divide T or tail rows are silently dropped.
-assert HC_MULT == 4, f"hc_head reduce is hardcoded for HC_MULT == 4, got {HC_MULT}"
-assert (DECODE_BATCH * DECODE_SEQ) % T_TILE == 0 and (PREFILL_BATCH * PREFILL_SEQ) % T_TILE == 0
-assert (DECODE_BATCH * DECODE_SEQ) % TRANSPOSE_T_TILE == 0 and (PREFILL_BATCH * PREFILL_SEQ) % TRANSPOSE_T_TILE == 0
-assert DECODE_BATCH * DECODE_SEQ <= LINEAR_T_TILE
-assert T_MAX % LINEAR_T_TILE == 0
 
 @pl.expand
-def hc_head(x_hc, hc_head_fn, hc_head_scale, hc_head_base, y, eps=EPS, hc_eps=HC_EPS, t_max=T_MAX):
+def hc_head(x_hc, hc_head_fn, hc_head_scale, hc_head_base, y, eps=EPS, hc_eps=HC_EPS):
     """The hyper-connections head: rms-norm the hc stack, project it through
     ``hc_head_fn``, and reduce the per-head gates onto the model stream.
 
@@ -69,10 +60,11 @@ def hc_head(x_hc, hc_head_fn, hc_head_scale, hc_head_base, y, eps=EPS, hc_eps=HC
     ``hc_head_base`` is ``[hc_mult]``; ``y`` is ``[T, d]`` BF16. ``hc_mult``
     and ``d`` are read from ``x_hc``'s static shape. The 4-way reduce is
     hardcoded for ``hc_mult == 4``; the fixed-size token tiles must divide
-    ``T`` and ``T <= t_max`` (the staging-buffer bound, a host knob). The
+    ``T``; the staging capacity is derived from the static token extent
+    (rounded up to the cube token tile), never a knob. The
     tiling policy below is the block's own scheduling decision.
     """
-    _, hc_mult, d = pl.tensor.static_shape(x_hc)
+    t_live, hc_mult, d = pl.tensor.static_shape(x_hc)
     hc_dim = hc_mult * d
     hc_dim_inv = 1.0 / hc_dim
     # tiling
@@ -88,9 +80,13 @@ def hc_head(x_hc, hc_head_fn, hc_head_scale, hc_head_base, y, eps=EPS, hc_eps=HC
     d_blocks = d // d_chunk
     linear_k_per_split = hc_dim // linear_ok
     linear_chunks_per_split = linear_k_per_split // linear_k_chunk
+    # The 4-way reduce (pre0..pre3 / x_h0..x_h3) hardcodes hc_mult == 4, and the
+    # fixed-size token tiles must evenly divide T or tail rows are silently dropped.
     assert hc_mult == 4, f"hc_head reduce is hardcoded for hc_mult == 4, got {hc_mult}"
     assert hc_dim % linear_ok == 0 and linear_k_per_split % linear_k_chunk == 0
-    assert t_max % linear_t_tile == 0
+    assert t_live % t_tile == 0 and t_live % transpose_t_tile == 0
+    # staging capacity: the caller's live token rows, padded to the cube tile
+    t_max = ((t_live + linear_t_tile - 1) // linear_t_tile) * linear_t_tile
 
     t_dim = pl.tensor.dim(x_hc, 0)
     t_linear = pl.max(t_dim, linear_t_tile)

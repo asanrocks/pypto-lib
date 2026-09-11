@@ -85,6 +85,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Tracing-corpus per-entrance device golden run")
     parser.add_argument("module", help="module name under models/deepseek/tracing-v4-pro")
     parser.add_argument("--case", type=int, default=None, help="run only the Nth captured case")
+    parser.add_argument("--module-arg", action="append", default=None,
+                        help="forward an arg to the module __main__ (repeatable, `=` form for flags: --module-arg=--ep --module-arg=2 — "
+                             "moe.py reads --ep from argv at import, so this also sets the EP world)")
     parser.add_argument("--device", type=str, default=None, help="comma ids (default: $TASK_DEVICE / 0,1)")
     parser.add_argument("--compile-only", action="store_true", default=False)
     parser.add_argument("--ptoas-root", type=str, default=None)
@@ -114,7 +117,7 @@ def main() -> int:
 
     capture, real_run = _capture_full()
     try:
-        module_globals = _run_module_main(args.module, TRACING_DIR)
+        module_globals = _run_module_main(args.module, TRACING_DIR, args.module_arg)
     except SystemExit as e:  # argparse / guarded exits: treat as no-entrance
         raise SystemExit(f"error: module {args.module} __main__ exited early: {e}") from e
     cases = [c for c in capture if c.get("fn") is not None or c.get("program") is not None]
@@ -203,11 +206,11 @@ def main() -> int:
 
 
 
-def _run_module_main(module: str, corpus_dir: pathlib.Path) -> dict[str, Any]:
+def _run_module_main(module: str, corpus_dir: pathlib.Path, extra_args: list[str] | None = None) -> dict[str, Any]:
     """Execute <corpus_dir>/<module>.py as __main__ with golden capture on.
     Returns the module namespace (run_path's globals)."""
     saved_argv = sys.argv
-    sys.argv = [str(corpus_dir / f"{module}.py")]
+    sys.argv = [str(corpus_dir / f"{module}.py"), *(extra_args or [])]
     try:
         return runpy.run_path(str(corpus_dir / f"{module}.py"), run_name="__main__")
     finally:
