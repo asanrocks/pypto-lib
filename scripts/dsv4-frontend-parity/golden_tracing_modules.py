@@ -10,8 +10,8 @@
 
 The generic form of ``golden_tracing.py``: instead of hand-assembling
 ``l3_moe``, it captures any tracing-corpus module's own ``__main__``
-``golden.run_jit`` invocation (the same capture ``check_entrance_parity.py``
-uses), builds the tracing program with the checker's lanes, and hands it to
+``golden.run_jit`` invocation, builds the tracing program with the
+golden path's corpus_build helpers, and hands it to
 ``golden.run`` — compile, dispatch, validate against the module's own torch
 golden.
 
@@ -96,7 +96,7 @@ def main() -> int:
                         help="inject enable_scope_stats into runtime_cfg (survives fatal runs)")
     args = parser.parse_args()
 
-    import check_entrance_parity as C
+    import corpus_build as C
     import golden_tracing as G
 
     G.ensure_ptoas(args.ptoas_root)

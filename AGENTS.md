@@ -76,13 +76,22 @@ Every executable kernel or model script generally accepts
 
 ### DeepSeek v4-pro corpora
 
-`models/deepseek/` carries three corpora in a verification ladder:
-`v4-pro` (AST, frozen) → `tracing-v4-pro` (tracing baseline) →
-`refactor-v4-pro` (the active refactor; see its `README.md` for the pack
-vocabulary, layering views, and the IR seam rules). The oracle is
-`scripts/dsv4-frontend-parity/check_refactor_parity.py` — every
-refactor-v4-pro commit must verify green: `EQUAL` (pre-pass already
-matches) or `EQUAL_CANONICAL` (matches through the canonical form — the
-expected landing for internal-boundary refactors; the tier is
-diagnostic, not severity); `scripts/dsv4-frontend-parity/README.md`
-covers the full ladder.
+`models/deepseek/` carries the v4-pro corpora in two roles:
+
+- **The active redo pair** — `v4-pro-baseline` (trusted via device
+  goldens; edited only through the mirror protocol) and
+  `v4-pro-refactored` (accumulates the re-ported optimizations).
+  Verification is `scripts/model-verify/verify.py` — the sole method:
+  one eager trace per encoded entrance megakernel, compared through the
+  RAW / OPT / PTOAS ladder (pre-pass IR, post-Default-pipeline IR, ptoas
+  post-optimization dumps — first match wins, every level equally
+  green). Its README documents the strategy, the mirror protocol, and
+  the known limitations.
+- **Frozen references** — `v4-pro` (the AST corpus), `tracing-v4-pro`,
+  and `refactor-v4-pro` (the committed optimizations being re-ported
+  into `v4-pro-refactored`; see its README for the porting backlog).
+
+The old verification ladder (the IR-edge checker, the entrance-parity
+manifest, the tier-2 Python folds) is retired; the golden machinery
+(`scripts/dsv4-frontend-parity/golden_*`) remains as the baseline's
+trust anchor.

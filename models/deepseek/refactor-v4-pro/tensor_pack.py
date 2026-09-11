@@ -33,8 +33,9 @@ them:
 Why source generation instead of a generic slicing loop: bindings are a
 compared fact. A loop body rebinds one local (one ``AssignStmt`` target),
 while the hand-written bodies bind one local per field — only generated
-source reproduces the per-field binding structure, and the IR-equality
-oracle (``check_refactor_parity.py``) holds it to that. The generated
+source reproduces the per-field binding structure. (The retired
+IR-equality oracle enforced this; the current verifier's RAW level
+still compares pre-pass structure.) The generated
 source is kept on the wrapper as ``__source__`` for inspection.
 """
 
