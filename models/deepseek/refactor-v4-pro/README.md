@@ -230,6 +230,26 @@ rank-stacked host params this way. Nested packs flatten recursively.
 Parameter directions (`In`/`Out`/`InOut`) live in the flat signatures —
 packs carry values only.
 
+**The driver expansion edge is the block ABI (2026-09-10, all six
+attention drivers).** The `@pl.expand` entrance's value parameters are
+its operand groups — packs cross the expansion edge (the jit ABI
+cannot), and the body references fields directly (`hc.fn`,
+`qkv.wq_a`, `pools.cmp_kv`), so no per-field copy-lets are emitted. The
+shim keeps the historical flat ABI verbatim and builds the packs
+(borrowing the flip's flat-order-preserving discipline, so external
+callers bind unchanged). Caller discipline, enforced by the ladder: at
+**refactor-side** call sites either form is fine (tier-2 folds the
+unpack's copy-lets), but at **mirrored tracing-side** call sites packs
+must be passed as objects — the Default pipeline of the golden rung
+does not fold copy-lets, so an unpacked call site is a new divergence
+class vs AST. The vocabulary: decode drivers take
+`HcMix`/`QkvRope`/`SwaKv`/`KvPools`/`HcaSlots`/`CsaSlots`/`IdxKv`/
+`CmpWeights`/`CmpState`/`IdxWeights`/`SeqMeta`/`OProj`; prefill drivers
+add `PrefillSwaKv` (the prefill SWA cache group — the driver builds its
+window indices itself, so no decode-style indices/lens pair),
+`PrefillKvPools` (ori cache + block table + slots, cmp pool + table),
+and the per-kind `PrefillHcaSlots`/`PrefillCsaSlots`.
+
 **`tensor_pack.py` — layer views generated from pack geometry.** The
 stacked ABI tensors *are* the materialized tensor pack: a view pack's
 leaf annotations declare the concrete per-layer geometry, the stacks
