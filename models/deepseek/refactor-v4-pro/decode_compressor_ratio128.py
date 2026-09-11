@@ -100,13 +100,8 @@ def compressor_ratio128(
     cmp_slot_mapping,
     state_slot_mapping,
     late_dep,
-    d=D,
-    head_dim=HEAD_DIM,
-    rope_head_dim=ROPE_HEAD_DIM,
     eps=EPS,
     fp32_neg_inf=FP32_NEG_INF,
-    state_block_size=COMPRESS_STATE_BLOCK_SIZE,
-    block_size=BLOCK_SIZE,
     pool_head_tile=POOL_HEAD_TILE,
 ):
     """The ratio-128 non-overlap KV compressor, as an expansion entrance
@@ -133,6 +128,11 @@ def compressor_ratio128(
     non-overlap.
     """
     # derived geometry (ratio-128 non-overlap compressor)
+    d = pl.tensor.static_dim(x, 2)
+    head_dim = pl.tensor.static_dim(kv, 2)
+    rope_head_dim = 2 * pl.tensor.static_dim(cos, 1)
+    state_block_size = pl.tensor.static_dim(cs.state, 1)
+    block_size = pl.tensor.static_dim(cmp_kv_cache, 1)
     head_dim_inv = 1.0 / head_dim
     nope_dim = head_dim - rope_head_dim
     out_dim = head_dim

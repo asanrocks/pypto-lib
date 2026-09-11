@@ -83,7 +83,6 @@ def prefill_compressor_ratio4(
     fp32_neg_inf=FP32_NEG_INF,
     state_block_size=CSA_STATE_BLOCK_SIZE,
     state_block_num=CSA_STATE_BLOCK_NUM,
-    state_max_blocks=CSA_STATE_MAX_BLOCKS,
     cmp_block_num=PREFILL_CMP_BLOCK_NUM,
     block_size=BLOCK_SIZE,
 ):
@@ -105,6 +104,10 @@ def prefill_compressor_ratio4(
     caller rebinds+reshapes the views from the call (the inlined
     callee's trailing assign-through rebinds).
     """
+    # Geometry stays a static parameter contract, NOT operand inference:
+    # the prefill layer core is a dynamic-extent world (PREFILL_TOKENS_DYN)
+    # and the jit-inline shim specializes per caller arg types, so the
+    # operands arrive with dynamic extents while the capacities are static.
     # derived geometry (ratio-4 overlapping compressor)
     head_dim_inv = 1.0 / head_dim
     nope_dim = head_dim - rope_head_dim

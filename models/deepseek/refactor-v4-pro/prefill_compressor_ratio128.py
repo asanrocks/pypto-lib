@@ -83,7 +83,6 @@ def prefill_compressor_ratio128(
     eps=EPS,
     state_block_size=HCA_STATE_BLOCK_SIZE,
     state_block_num=HCA_STATE_BLOCK_NUM,
-    state_max_blocks=HCA_STATE_MAX_BLOCKS,
     cmp_block_num=HCA_CMP_BLOCK_NUM,
     block_size=BLOCK_SIZE,
 ):
@@ -107,6 +106,9 @@ def prefill_compressor_ratio128(
     views from the call (the inlined callee's trailing assign-through
     rebinds).
     """
+    # Geometry stays a static parameter contract, NOT operand inference —
+    # see prefill_compressor_ratio4 (the prefill layer core is a
+    # dynamic-extent world; capacities are static, operand extents are not).
     # derived geometry (ratio-128 compressor)
     nope_dim = head_dim - rope_head_dim
     rope_half = rope_head_dim // 2

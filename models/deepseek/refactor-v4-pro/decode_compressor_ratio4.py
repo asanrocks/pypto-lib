@@ -76,18 +76,8 @@ def compressor_ratio4(
     cmp_slot_mapping,
     state_slot_mapping,
     late_dep,
-    b=B,
-    s=S,
-    d=D,
-    head_dim=HEAD_DIM,
-    rope_head_dim=ROPE_HEAD_DIM,
     eps=EPS,
     fp32_neg_inf=FP32_NEG_INF,
-    state_block_size=COMPRESS_STATE_BLOCK_SIZE,
-    state_block_num=COMPRESS_STATE_BLOCK_NUM,
-    state_max_blocks=COMPRESS_STATE_MAX_BLOCKS,
-    cmp_block_num=CMP_BLOCK_NUM,
-    block_size=BLOCK_SIZE,
 ):
     """The ratio-4 overlapping KV compressor, as an expansion entrance (the
     body emits at each call site; the flat jit-inline ABI is gone — ``cs``
@@ -101,9 +91,20 @@ def compressor_ratio4(
     APE rows, ``[head_dim]`` norm), ``cos``/``sin`` are ``[b, rope_head_dim //
     2]`` FP32, ``cmp_kv_cache`` is the ``[cmp_block_num, block_size, 1,
     head_dim]`` BF16 pool, the mappings are ``[b, s]``, and ``late_dep`` is
-    the caller's barrier. Staged contract: ``b <= 16`` (one RMS block) and
+    the caller's barrier. The geometry is read from the operands' static
+    shapes. Staged contract: ``b <= 16`` (one RMS block) and
     ``b * s <= 16`` (one GEMM M tile); ``compress_ratio == 4`` with overlap.
     """
+    # geometry from the operands' static shapes
+    b = pl.tensor.static_dim(x, 0)
+    s = pl.tensor.static_dim(x, 1)
+    d = pl.tensor.static_dim(x, 2)
+    head_dim = pl.tensor.static_dim(kv, 2)
+    rope_head_dim = 2 * pl.tensor.static_dim(cos, 1)
+    state_block_num = pl.tensor.static_dim(cs.state, 0)
+    state_block_size = pl.tensor.static_dim(cs.state, 1)
+    cmp_block_num = pl.tensor.static_dim(cmp_kv_cache, 0)
+    block_size = pl.tensor.static_dim(cmp_kv_cache, 1)
     # derived geometry (ratio-4 overlapping compressor)
     out_dim = 2 * head_dim
     state_dim = 2 * out_dim
