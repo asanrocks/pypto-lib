@@ -232,6 +232,8 @@ class HcaStacks(Pack):
 
 csa_kind = layer_view(
     "csa_kind", CsaStacks, CsaKindView, env=globals(),
+    # the historical hand-written slice factored the indexer scale stride
+    stride_exprs={"csa_idx_wq_b_scale": "CSA_IDX_N_HEADS * CSA_IDX_HEAD_DIM"},
     doc="Slice one CSA kind-layer's compressor/indexer groups (i = kind-layer index).",
 )
 

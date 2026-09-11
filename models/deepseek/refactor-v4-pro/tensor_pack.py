@@ -141,15 +141,28 @@ def _ctor_src(cls: type, names: Iterator[str], top: bool) -> str:
 
 
 def _view_source(
-    name: str, run: list[str], leaves: list[tuple[str, list[int], Any]], view_cls: type, doc: str | None
+    name: str,
+    run: list[str],
+    leaves: list[tuple[str, list[int], Any]],
+    view_cls: type,
+    doc: str | None,
+    stride_exprs: dict[str, str] | None = None,
 ) -> str:
-    """Generate the expansion body: one slice binding per leaf, then the construction."""
+    """Generate the expansion body: one slice binding per leaf, then the construction.
+
+    ``stride_exprs`` optionally spells a leaf's dim-0 stride as a source
+    expression (``"H * HEAD_DIM"``) instead of the folded ``shape[0]``
+    literal — used where the historical hand-written slice factored the
+    stride, so the emitted expression tree matches the IR-equality oracle.
+    """
+    stride_exprs = stride_exprs or {}
     lines = [f"def {name}(s, layer):"]
     if doc:
         lines.append(f"    {doc!r}")
     for (_, shape, _), fname in zip(leaves, run):
         shape_src = "[" + ", ".join(str(d) for d in shape) + "]"
-        offset = "[" + ", ".join([f"layer * {shape[0]}"] + ["0"] * (len(shape) - 1)) + "]"
+        stride = stride_exprs.get(fname, str(shape[0]))
+        offset = "[" + ", ".join([f"layer * {stride}"] + ["0"] * (len(shape) - 1)) + "]"
         lines.append(f"    {fname} = pl.slice(s.{fname}, {shape_src}, {offset})")
     lines.append("    return " + _ctor_src(view_cls, iter(run), top=True))
     return "\n".join(lines) + "\n"
@@ -163,6 +176,7 @@ def layer_view(
     env: dict[str, Any],
     first: str | None = None,
     doc: str | None = None,
+    stride_exprs: dict[str, str] | None = None,
 ) -> Any:
     """Build one layer-view expansion over ``stacks_cls`` returning ``view_cls``.
 
@@ -172,12 +186,13 @@ def layer_view(
     used, so the IR-equality oracle sees the same program. ``env`` is the
     defining module's globals (the generated source resolves ``pl`` and the
     pack classes there); ``first`` anchors the view's field run on the
-    stacks class (defaults to its first field). The wrapper rejects host
-    calls, matching ``@pl.expand``.
+    stacks class (defaults to its first field). ``stride_exprs`` overrides
+    selected leaves' dim-0 stride with a factored source expression. The
+    wrapper rejects host calls, matching ``@pl.expand``.
     """
     leaves = view_leaves(view_cls)
     run = _stacks_run(stacks_cls, leaves, first)
-    source = _view_source(name, run, leaves, view_cls, doc)
+    source = _view_source(name, run, leaves, view_cls, doc, stride_exprs)
     body = TracedCallable.from_string(source, name=name, filename=f"<tensor_pack:{name}>", environment=env)
 
     def wrapper(*args: Any, **kwargs: Any) -> Any:

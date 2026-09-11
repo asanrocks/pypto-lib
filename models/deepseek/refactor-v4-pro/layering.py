@@ -164,6 +164,9 @@ attn_head = layer_view(
     AttnStacks,
     AttnHead,
     env=globals(),
+    # the historical hand-written slices factored this stride (H * HEAD_DIM);
+    # spelling it factored keeps the emitted expression tree identical
+    stride_exprs={"wq_b_scale": "H * HEAD_DIM"},
     doc="Slice one FWD layer's mixing + qkv projection weights (11 statements).",
 )
 
