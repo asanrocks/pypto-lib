@@ -102,17 +102,25 @@ from moe import (
 assert HCA_CMP_BLOCK_NUM == CSA_CMP_BLOCK_NUM, "unified host shares cmp_kv between HCA and CSA"
 assert HCA_CMP_MAX_BLOCKS == CSA_CMP_MAX_BLOCKS, "unified host shares cmp_block_table between HCA and CSA"
 
+from decode_steps import (
+    CsaIdxW,  # noqa: F401 — re-exported for the generated csa_kind view body's env
+    CsaInnerCmp,  # noqa: F401 — re-exported for the generated csa_kind view body's env
+    CsaKindView,
+    CsaMainCmp,  # noqa: F401 — re-exported for the generated csa_kind view body's env
+    HcaKindView,
+    HcaMainCmp,  # noqa: F401 — re-exported for the generated hca_kind view body's env
+    StepCtx,
+    csa_step,
+    hca_step,
+    swa_step,
+)
 from layering import AttnStacks, MoeStacks, attn_cmp_kv, attn_head, attn_kv, attn_out, layer_moe
 from packs import (
-    CmpState,
     CsaSlots,
     HcaSlots,
-    IdxKv,
-    KvPools,
     MoeWindows,
     Pack,
     SeqMeta,
-    SwaKv,
 )
 from tensor_pack import layer_view
 
@@ -212,47 +220,6 @@ class CsaIdxPools(Pack):
 
 
 @dataclasses.dataclass(frozen=True)
-class CsaMainCmp(Pack):
-    """One CSA kind-layer's main compressor weights (concrete decode geometry)."""
-
-    wkv: pl.Tensor[[CSA_MAIN_OUT_DIM, D], pl.BF16]
-    wgate: pl.Tensor[[CSA_MAIN_OUT_DIM, D], pl.BF16]
-    ape: pl.Tensor[[CSA_COMPRESS_RATIO, CSA_MAIN_OUT_DIM], pl.FP32]
-    norm_w: pl.Tensor[[HEAD_DIM], pl.BF16]
-
-
-@dataclasses.dataclass(frozen=True)
-class CsaIdxW(Pack):
-    """One CSA kind-layer's indexer weights (concrete decode geometry)."""
-
-    wq_b: pl.Tensor[[Q_LORA, CSA_IDX_N_HEADS * CSA_IDX_HEAD_DIM], pl.INT8]
-    wq_b_scale: pl.Tensor[[CSA_IDX_N_HEADS * CSA_IDX_HEAD_DIM], pl.FP32]
-    weights_proj: pl.Tensor[[D, CSA_IDX_N_HEADS], pl.BF16]
-    hadamard_idx: pl.Tensor[[CSA_IDX_HEAD_DIM, CSA_IDX_HEAD_DIM], pl.BF16]
-
-
-@dataclasses.dataclass(frozen=True)
-class CsaInnerCmp(Pack):
-    """One CSA kind-layer's inner compressor weights (concrete decode geometry)."""
-
-    wkv: pl.Tensor[[CSA_INNER_OUT_DIM, D], pl.BF16]
-    wgate: pl.Tensor[[CSA_INNER_OUT_DIM, D], pl.BF16]
-    ape: pl.Tensor[[CSA_COMPRESS_RATIO, CSA_INNER_OUT_DIM], pl.FP32]
-    norm_w: pl.Tensor[[CSA_IDX_HEAD_DIM], pl.BF16]
-
-
-@dataclasses.dataclass(frozen=True)
-class CsaKindView(Pack):
-    """One CSA kind-layer's operand groups (block tables joined at the call)."""
-
-    main_w: CsaMainCmp
-    main_state: pl.Tensor[[CSA_MAIN_STATE_BLOCK_NUM, CSA_MAIN_STATE_BLOCK_SIZE, CSA_MAIN_STATE_DIM], pl.FP32]
-    idx_w: CsaIdxW
-    inner_w: CsaInnerCmp
-    inner_state: pl.Tensor[[CSA_INNER_STATE_BLOCK_NUM, CSA_INNER_STATE_BLOCK_SIZE, CSA_INNER_STATE_DIM], pl.FP32]
-
-
-@dataclasses.dataclass(frozen=True)
 class HcaStacks(Pack):
     """The per-HCA-layer-stacked compressor weights (decode_fwd's params)."""
 
@@ -261,24 +228,6 @@ class HcaStacks(Pack):
     hca_cmp_ape: pl.Tensor[[Any, HCA_MAIN_OUT_DIM], pl.FP32]
     hca_cmp_norm_w: pl.Tensor[[Any], pl.BF16]
     hca_compress_state: pl.Tensor[[Any, HCA_COMPRESS_STATE_BLOCK_SIZE, HCA_COMPRESS_STATE_DIM], pl.FP32]
-
-
-@dataclasses.dataclass(frozen=True)
-class HcaMainCmp(Pack):
-    """One HCA kind-layer's compressor weights (concrete decode geometry)."""
-
-    wkv: pl.Tensor[[HCA_MAIN_OUT_DIM, D], pl.BF16]
-    wgate: pl.Tensor[[HCA_MAIN_OUT_DIM, D], pl.BF16]
-    ape: pl.Tensor[[HCA_COMPRESS_RATIO, HCA_MAIN_OUT_DIM], pl.FP32]
-    norm_w: pl.Tensor[[HEAD_DIM], pl.BF16]
-
-
-@dataclasses.dataclass(frozen=True)
-class HcaKindView(Pack):
-    """One HCA kind-layer's operand groups (block table joined at the call)."""
-
-    main_w: HcaMainCmp
-    main_state: pl.Tensor[[HCA_COMPRESS_STATE_BLOCK_NUM, HCA_COMPRESS_STATE_BLOCK_SIZE, HCA_COMPRESS_STATE_DIM], pl.FP32]
 
 
 csa_kind = layer_view(
@@ -295,93 +244,6 @@ hca_kind = layer_view(
     "hca_kind", HcaStacks, HcaKindView, env=globals(),
     doc="Slice one HCA kind-layer's compressor groups (i = kind-layer index).",
 )
-
-
-# ---- the layer-step vocabulary --------------------------------------------
-
-
-@dataclasses.dataclass(frozen=True)
-class StepCtx:
-    """The cross-step operand groups every layer step consumes (built once).
-
-    Values only — the per-step views (attn_head / kv slice / attn_out / kind
-    view / layer_moe products) are built by the driver and passed alongside;
-    expansions cannot nest, so the step bodies take their views pre-built.
-    """
-
-    freqs_cos: pl.Tensor[[MAX_SEQ_LEN, ROPE_HEAD_DIM], pl.BF16]
-    freqs_sin: pl.Tensor[[MAX_SEQ_LEN, ROPE_HEAD_DIM], pl.BF16]
-    swa_slot_mapping: pl.Tensor[[T], pl.INT64]
-    swa_indices: pl.Tensor[[T, SWA_WIN], pl.INT32]
-    swa_lens: pl.Tensor[[T], pl.INT32]
-    position_ids: pl.Tensor[[T], pl.INT32]
-    csa_slots: CsaSlots
-    hca_slots: HcaSlots
-    seq: SeqMeta
-    moe_windows: MoeWindows
-    input_ids: pl.Tensor[[T], pl.INT64]
-    csa_state_table: pl.Tensor[[B, CSA_MAIN_STATE_MAX_BLOCKS], pl.INT32]
-    csa_inner_state_table: pl.Tensor[[B, CSA_INNER_STATE_MAX_BLOCKS], pl.INT32]
-    hca_state_table: pl.Tensor[[B, HCA_COMPRESS_STATE_MAX_BLOCKS], pl.INT32]
-    cmp_block_table: pl.Tensor[[B, CSA_CMP_MAX_BLOCKS], pl.INT32]
-    idx_block_table: pl.Tensor[[B, CSA_IDX_CACHE_MAX_BLOCKS], pl.INT32]
-    num_tokens: pl.Scalar[pl.INT32]
-    my_rank: pl.Scalar[pl.INT32]
-
-
-@pl.expand
-def swa_step(attention, moe_fn, ctx, h, kv, o, m, x_in, x_attn, x_hidden, layer_id, epoch):
-    """One SWA (ratio-0) layer: attention, then MoE, each in its own scope."""
-    with pl.scope():
-        attention(
-            x_in, *h.hc, *h.qkv, ctx.freqs_cos, ctx.freqs_sin,
-            *SwaKv(kv, ctx.swa_slot_mapping, ctx.swa_indices, ctx.swa_lens, ctx.position_ids),
-            o.attn_sink, *o.o, x_attn,
-        )
-    with pl.scope():
-        moe_fn(
-            x_attn, *m.hc, *m.router, ctx.input_ids, *m.routed, *m.shared, x_hidden, *ctx.moe_windows,
-            layer_id, ctx.num_tokens, ctx.my_rank, epoch,
-        )
-
-
-@pl.expand
-def csa_step(attention, moe_fn, ctx, h, kv, o, c, cmp_kv, idx_kv_cache, idx_kv_scale, m, x_in, x_attn, x_hidden, layer_id, epoch):
-    """One CSA (ratio-4) layer: attention, then MoE, each in its own scope."""
-    with pl.scope():
-        attention(
-            x_in, *h.hc, *h.qkv, ctx.freqs_cos, ctx.freqs_sin,
-            *c.main_w, *CmpState(c.main_state, ctx.csa_state_table),
-            *c.idx_w,
-            *c.inner_w, *CmpState(c.inner_state, ctx.csa_inner_state_table),
-            *KvPools(kv, cmp_kv, ctx.cmp_block_table),
-            *IdxKv(idx_kv_cache, idx_kv_scale, ctx.idx_block_table),
-            *ctx.csa_slots, *ctx.seq,
-            o.attn_sink, *o.o, x_attn,
-        )
-    with pl.scope():
-        moe_fn(
-            x_attn, *m.hc, *m.router, ctx.input_ids, *m.routed, *m.shared, x_hidden, *ctx.moe_windows,
-            layer_id, ctx.num_tokens, ctx.my_rank, epoch,
-        )
-
-
-@pl.expand
-def hca_step(attention, moe_fn, ctx, h, kv, o, c, cmp_kv, m, x_in, x_attn, x_hidden, layer_id, epoch):
-    """One HCA (ratio-128) layer: attention, then MoE, each in its own scope."""
-    with pl.scope():
-        attention(
-            x_in, *h.hc, *h.qkv, ctx.freqs_cos, ctx.freqs_sin,
-            *c.main_w, *CmpState(c.main_state, ctx.hca_state_table),
-            *KvPools(kv, cmp_kv, ctx.cmp_block_table),
-            *ctx.hca_slots, *ctx.seq,
-            o.attn_sink, *o.o, x_attn,
-        )
-    with pl.scope():
-        moe_fn(
-            x_attn, *m.hc, *m.router, ctx.input_ids, *m.routed, *m.shared, x_hidden, *ctx.moe_windows,
-            layer_id, ctx.num_tokens, ctx.my_rank, epoch,
-        )
 
 
 @pl.jit(auto_scope=False)

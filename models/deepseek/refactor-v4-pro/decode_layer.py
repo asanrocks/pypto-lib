@@ -19,6 +19,7 @@ import pypto.language.distributed as pld
 from pypto.ir.distributed_compiled_program import DistributedConfig
 
 from decode_attention_swa import (
+    attention_swa_shim,
     B,
     BLOCK_SIZE,
     D,
@@ -38,16 +39,11 @@ from decode_attention_swa import (
     ROPE_HEAD_DIM,
     T,
     WIN as SWA_WIN,
-    attention_swa,
     build_tensor_specs as build_attention_tensor_specs,
     golden_attention_swa,
-    hc_post_shim,
-    hc_pre,
-    qkv_proj_rope_shim,
-    rms_norm_shim,
-    sparse_attn_swa_shim,
 )
 from decode_attention_hca import (
+    attention_hca_shim,
     CMP_BLOCK_NUM as HCA_CMP_BLOCK_NUM,
     CMP_MAX_BLOCKS as HCA_CMP_MAX_BLOCKS,
     COMPRESS_RATIO as HCA_COMPRESS_RATIO,
@@ -56,13 +52,11 @@ from decode_attention_hca import (
     COMPRESS_STATE_DIM as HCA_COMPRESS_STATE_DIM,
     COMPRESS_STATE_MAX_BLOCKS as HCA_COMPRESS_STATE_MAX_BLOCKS,
     MAIN_OUT_DIM as HCA_MAIN_OUT_DIM,
-    attention_hca,
     build_tensor_specs as build_hca_tensor_specs,
-    compressor_ratio128_shim,
     golden_attention_hca,
-    sparse_attn_hca_shim,
 )
 from decode_attention_csa import (
+    attention_csa_shim,
     CMP_BLOCK_NUM as CSA_CMP_BLOCK_NUM,
     CMP_MAX_BLOCKS as CSA_CMP_MAX_BLOCKS,
     COMPRESS_RATIO as CSA_COMPRESS_RATIO,
@@ -80,14 +74,27 @@ from decode_attention_csa import (
     MAIN_STATE_BLOCK_SIZE as CSA_MAIN_STATE_BLOCK_SIZE,
     MAIN_STATE_DIM as CSA_MAIN_STATE_DIM,
     MAIN_STATE_MAX_BLOCKS as CSA_MAIN_STATE_MAX_BLOCKS,
-    attention_csa,
     build_tensor_specs as build_csa_tensor_specs,
-    compressor_ratio4_shim,
     golden_attention_csa,
-    indexer_shim,
-    sparse_attn_shim,
 )
 from config import DECODE_START_POS, FLASH as MODEL_CONFIG
+from decode_steps import (
+    CsaKindView,
+    HcaKindView,
+    StepCtx,
+    csa_step,
+    hca_step,
+    swa_step,
+)
+from layering import (
+    AttnHead,
+    AttnOut,
+    MoeRouter,
+    MoeView,
+    QkvProj,
+    RoutedView,
+    SharedView,
+)
 from rank_dispatch import rank_loop
 from moe_ring import alloc_moe_ring
 from moe import (
@@ -116,9 +123,7 @@ from packs import (  # noqa: E402
     CsaSlots,
     HcMix,
     HcaSlots,
-    IdxKv,
     IdxWeights,
-    KvPools,
     MoeInputs,
     MoeWindows,
     OProj,
@@ -126,11 +131,10 @@ from packs import (  # noqa: E402
     RoutedExperts,
     SeqMeta,
     SharedExperts,
-    SwaKv,
 )
 
 
-@pl.jit
+@pl.jit(auto_scope=False)
 def decode_layer(
     x_hc: pl.Tensor[[T, HC_MULT, D], pl.FP32],
     hc_attn_fn: pl.Tensor[[MIX_HC, HC_DIM], pl.FP32],
@@ -233,62 +237,65 @@ def decode_layer(
     hc_mult: int = HC_MULT,
     d: int = D,
 ) -> pl.Tensor[[T, HC_MULT, D], pl.FP32]:
-    # Operand groups built once, shared across the attention-kind dispatch and MoE.
+    # The layer composition is the shared step vocabulary (decode_steps):
+    # per-kind attention (via the flat shim hops) then MoE, each in its own
+    # scope. The operand groups below are the same packs the packed forward
+    # driver slices from its stacked weights — one composition, two hosts.
     hc = HcMix(hc_attn_fn, hc_attn_scale, hc_attn_base)
-    qkv = QkvRope(attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv, freqs_cos, freqs_sin)
+    qkv_proj = QkvProj(attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv)
     o = OProj(wo_a, wo_b, wo_b_scale)
-    pools = KvPools(kv_cache, cmp_kv, cmp_block_table)
-    seq = SeqMeta(position_ids, kv_seq_lens)
+
+    ctx = StepCtx(
+        freqs_cos=freqs_cos, freqs_sin=freqs_sin,
+        swa_slot_mapping=swa_slot_mapping, swa_indices=swa_indices, swa_lens=swa_lens,
+        position_ids=position_ids,
+        csa_slots=CsaSlots(
+            ori_slot_mapping, window_swa_indices, window_swa_lens,
+            csa_cmp_slot_mapping, csa_idx_slot_mapping,
+            csa_state_slot_mapping, csa_inner_state_slot_mapping,
+        ),
+        hca_slots=HcaSlots(ori_slot_mapping, window_swa_indices, window_swa_lens, hca_cmp_slot_mapping, hca_state_slot_mapping),
+        seq=SeqMeta(position_ids, kv_seq_lens),
+        moe_windows=MoeWindows(recv_meta, recv_x, recv_aux, recv_route, arrived, data_arrived, routed_y_buf, combine_arrived),
+        input_ids=input_ids,
+        csa_state_table=csa_compress_state_block_table,
+        csa_inner_state_table=csa_inner_compress_state_block_table,
+        hca_state_table=hca_compress_state_block_table,
+        cmp_block_table=cmp_block_table,
+        idx_block_table=idx_block_table,
+        num_tokens=pl.const(t, pl.INT32),
+        my_rank=my_rank,
+    )
+    h = AttnHead(hc=hc, qkv=qkv_proj)
+    out = AttnOut(attn_sink=attn_sink, o=o)
+    m = MoeView(
+        hc=HcMix(hc_ffn_fn, hc_ffn_scale, hc_ffn_base),
+        router=MoeRouter(norm_w, gate_w, gate_bias, tid2eid),
+        routed=RoutedView(routed_w1, routed_w1_scale, routed_w3, routed_w3_scale, routed_w2, routed_w2_scale),
+        shared=SharedView(shared_w1, shared_w1_scale, shared_w3, shared_w3_scale, shared_w2, shared_w2_scale),
+    )
 
     x_attn = pl.create_tensor([t, hc_mult, d], dtype=pl.FP32)
     if layer_id < 2:
-        attention_swa(
-            hc_pre, rms_norm_shim, qkv_proj_rope_shim, sparse_attn_swa_shim, hc_post_shim,
-            x_hc, hc, qkv,
-            SwaKv(kv_cache, swa_slot_mapping, swa_indices, swa_lens, position_ids),
-            attn_sink, o, x_attn,
-        )
+        swa_step(attention_swa_shim, moe, ctx, h, kv_cache, out, m,
+                 x_hc, x_attn, x_next, layer_id, pl.const(1, pl.INT32))
     elif layer_id % 2 == 1:
-        attention_hca(
-            hc_pre, rms_norm_shim, qkv_proj_rope_shim, compressor_ratio128_shim, sparse_attn_hca_shim, hc_post_shim,
-            x_hc, hc, qkv,
-            CmpWeights(hca_cmp_wkv, hca_cmp_wgate, hca_cmp_ape, hca_cmp_norm_w),
-            CmpState(hca_compress_state, hca_compress_state_block_table),
-            pools,
-            HcaSlots(ori_slot_mapping, window_swa_indices, window_swa_lens, hca_cmp_slot_mapping, hca_state_slot_mapping),
-            seq,
-            attn_sink, o, x_attn,
+        c_hca = HcaKindView(
+            main_w=CmpWeights(hca_cmp_wkv, hca_cmp_wgate, hca_cmp_ape, hca_cmp_norm_w),
+            main_state=hca_compress_state,
         )
+        hca_step(attention_hca_shim, moe, ctx, h, kv_cache, out, c_hca, cmp_kv, m,
+                 x_hc, x_attn, x_next, layer_id, pl.const(1, pl.INT32))
     else:
-        attention_csa(
-            hc_pre, rms_norm_shim, qkv_proj_rope_shim, compressor_ratio4_shim, indexer_shim, sparse_attn_shim, hc_post_shim,
-            x_hc, hc, qkv,
-            CmpWeights(csa_cmp_wkv, csa_cmp_wgate, csa_cmp_ape, csa_cmp_norm_w),
-            CmpState(csa_compress_state, csa_compress_state_block_table),
-            IdxWeights(csa_idx_wq_b, csa_idx_wq_b_scale, csa_weights_proj, csa_hadamard_idx),
-            CmpWeights(csa_inner_wkv, csa_inner_wgate, csa_inner_ape, csa_inner_norm_w),
-            CmpState(csa_inner_compress_state, csa_inner_compress_state_block_table),
-            pools,
-            IdxKv(idx_kv_cache, idx_kv_scale, idx_block_table),
-            CsaSlots(
-                ori_slot_mapping, window_swa_indices, window_swa_lens,
-                csa_cmp_slot_mapping, csa_idx_slot_mapping,
-                csa_state_slot_mapping, csa_inner_state_slot_mapping,
-            ),
-            seq,
-            attn_sink, o, x_attn,
+        c_csa = CsaKindView(
+            main_w=CmpWeights(csa_cmp_wkv, csa_cmp_wgate, csa_cmp_ape, csa_cmp_norm_w),
+            main_state=csa_compress_state,
+            idx_w=IdxWeights(csa_idx_wq_b, csa_idx_wq_b_scale, csa_weights_proj, csa_hadamard_idx),
+            inner_w=CmpWeights(csa_inner_wkv, csa_inner_wgate, csa_inner_ape, csa_inner_norm_w),
+            inner_state=csa_inner_compress_state,
         )
-
-    moe(
-        x_attn,
-        *HcMix(hc_ffn_fn, hc_ffn_scale, hc_ffn_base),
-        *MoeInputs(norm_w, gate_w, gate_bias, tid2eid, input_ids),
-        *RoutedExperts(routed_w1, routed_w1_scale, routed_w3, routed_w3_scale, routed_w2, routed_w2_scale),
-        *SharedExperts(shared_w1, shared_w1_scale, shared_w3, shared_w3_scale, shared_w2, shared_w2_scale),
-        x_next,
-        *MoeWindows(recv_meta, recv_x, recv_aux, recv_route, arrived, data_arrived, routed_y_buf, combine_arrived),
-        layer_id, pl.cast(t, pl.INT32), my_rank, pl.const(1, pl.INT32),
-    )
+        csa_step(attention_csa_shim, moe, ctx, h, kv_cache, out, c_csa, cmp_kv, idx_kv_cache, idx_kv_scale, m,
+                 x_hc, x_attn, x_next, layer_id, pl.const(1, pl.INT32))
     return x_next
 
 

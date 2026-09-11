@@ -112,8 +112,10 @@ def discover_entrances(corpus_dir: pathlib.Path) -> dict[str, list[str]]:
     """module -> its entrance megakernels, from the corpus's own declaration.
 
     Scans each module's source for ``fn =`` bindings naming ``l3_*`` tokens
-    (comments stripped) — the same bindings its ``run_jit`` calls use.  A
-    module with no such binding has only leaf tests, no entrance.
+    (comments stripped) — the same bindings its ``run_jit`` calls use.
+    Indirect bindings (``host_fn = l3_x`` then ``fn=host_fn``) resolve
+    through one assignment level; a module with no such binding has only
+    leaf tests, no entrance.
     """
     import re
 
@@ -121,11 +123,20 @@ def discover_entrances(corpus_dir: pathlib.Path) -> dict[str, list[str]]:
     for p in sorted(corpus_dir.glob("*.py")):
         if p.name in _SKIP_FILES:
             continue
+        lines = [re.sub(r"#.*$", "", ln) for ln in p.read_text().splitlines()]
+        # one level of indirection: name -> the l3_* it aliases
+        aliases: dict[str, str] = {}
+        for ln in lines:
+            m = re.match(r"\s*(\w+)\s*=\s*(l3_\w+)\b", ln)
+            if m and m.group(1) != m.group(2):
+                aliases[m.group(1)] = m.group(2)
         fns: set[str] = set()
-        for ln in p.read_text().splitlines():
-            ln = re.sub(r"#.*$", "", ln)
+        for ln in lines:
             if re.search(r"\bfn\s*=", ln) and "golden_fn" not in ln:
                 fns |= set(re.findall(r"\bl3_\w+\b", ln))
+                m = re.search(r"\bfn\s*=\s*(\w+)\b", ln)
+                if m and m.group(1) in aliases:
+                    fns.add(aliases[m.group(1)])
         if fns:
             out[p.stem] = sorted(fns)
     return out
