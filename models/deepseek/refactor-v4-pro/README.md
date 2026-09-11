@@ -12,31 +12,52 @@ the verifier — the corpora stay in lockstep. See
 
 ## The source-level mechanisms
 
-Four mechanisms, all transparent to the collected IR (the old README's
-full record — the IR seam rules, the manual-inline recipe, the parked-unit
-root-causes — lives in git history under this path; it documented the
-retired verifier's constraints, several of which no longer bind):
+All transparent to the collected IR (the old README's full record — the
+IR seam rules, the manual-inline recipe, the parked-unit root-causes —
+lives in git history under this path; it documented the retired
+verifier's constraints, several of which no longer bind):
 
-- **`packs.py`** — the dataclass ABI vocabulary. Kernel signatures stay
-  flat; a pack is the source-level grouping above that ABI, constructed
-  from flat parameters, unpacked at call sites with `*pack` in field
-  order. Nested packs flatten recursively; directions live in the flat
-  signatures. Also hosts the `Staging` policy dataclass (caller-tweakable
-  staging capacity — see the capacity rule below).
+- **`packs.py`** — the dataclass ABI vocabulary, model-agnostic. Kernel
+  signatures stay flat; a pack is the source-level grouping above that
+  ABI, constructed from flat parameters, unpacked at call sites with
+  `*pack` in field order. Nested packs flatten recursively; directions
+  live in the flat signatures. Annotations state rank and dtype only
+  (`Any` marks a model- or instance-dependent extent); each pack's
+  docstring carries its shape contract — the module reads no config, so
+  any same-shaped model shares the vocabulary. Also hosts the `Staging`
+  policy dataclass (caller-tweakable staging capacity — see the capacity
+  rule below).
+- **`schedule.py`** — the model's layer schedule in one place: the layer
+  counts derived from `MODEL_CONFIG.compress_ratios`, the
+  compress-ratio→attention-kind lookup, layer-id validation, and the MTP
+  layer constants. The pattern check at import pins the structure the
+  kernels encode as dispatch arithmetic (`layer_id < 2` swa,
+  csa-even/hca-odd alternating, final csa, trailing MTP entry) to the
+  config table.
 - **`tensor_pack.py`** — layer views generated from pack geometry via
   `layer_view(name, Stacks, View)`, prepared over the public entrance
   foundation (`TracedCallable.from_string` + `current_trace().expand`).
-- **`layering.py`** — per-layer weight views over the stacked FWD tensors;
-  the kind-specific views are `layer_view` products over driver-local
-  stacks packs.
+- **`layering.py`** — the composite per-layer views over the stacked FWD
+  tensors (`AttnHead`/`AttnOut`/`MoeView` group several blocks' operand
+  views) plus the driver stacking ABI (`AttnStacks`/`MoeStacks`). The
+  leaf views live with the blocks that own their geometry
+  (`QkvProj` in `qkv_proj_rope`, `MoeRouter` in `gate`, the kind views in
+  the attention-kind modules, `HcMixView`/`OProjView` re-exported from
+  here for the generated view bodies). Its import block orders moe
+  before gate — load-bearing: several drivers import layering before
+  moe, and moe's import-time EP shrink must precede gate's read of the
+  expert count.
 - **`decode_steps.py` / `prefill_steps.py`** — the layer-step vocabulary:
   `SwaCtx`/`StepCtx` (the cross-step operand groups, keyword-constructed —
   positional construction breaks under the base/subclass field order) and
   the per-kind step expansions (attention shim + MoE, each in its own
   scope). One composition per attention kind per phase, shared by the
   packed forward drivers, the single-layer kernels and the MTP layers.
-  `prefill_layer_core` deliberately stays on its own per-tile composition —
-  chunked prefill slices per request, a different granularity.
+  The steps are config-free and import no attention module — they wire
+  pre-built operand views (the kind views the attention-kind modules
+  own). `prefill_layer_core` deliberately stays on its own per-tile
+  composition — chunked prefill slices per request, a different
+  granularity.
 - **`moe_ring.py`** — the MoE exchange-window ring: `alloc_moe_ring()` is an
   expansion (a plain helper would leave the alloc expressions detached),
   `ring.views()` the per-rank windows; every `l3_*` orchestrator uses it.
@@ -101,8 +122,9 @@ enforced or checkable by tooling in `scripts/model-verify/`:
 - **View-only per-layer slicing.** The FWD drivers contain no hand-written
   `pl.slice` — every per-layer weight/pool view goes through the
   `layer_view` vocabulary (`attn_head`/`attn_kv`/`attn_cmp_kv`/`attn_out`/
-  `layer_moe` in `layering.py`, the kind views driver-locally), emitted at
-  each call's statement position so the IR statement order is preserved.
+  `layer_moe` in `layering.py`, the kind views driver-locally sliced over
+  driver-local stacks packs), emitted at each call's statement position so
+  the IR statement order is preserved.
 
 One sharp edge learned the hard way: moving a stacked pool into a pack
 that a driver splats (`*attn_stacks[r]`) reorders the driver's flat ABI —
