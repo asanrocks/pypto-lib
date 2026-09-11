@@ -151,7 +151,10 @@ assert D % D_SPMD == 0 and D_SPMD % D_CHUNK == 0
 
 
 @pl.expand
-def _hc_pre_syncall(x, hc_fn, hc_scale, hc_base, x_mixed, post, comb, d=D, hc_mult=HC_MULT, mix_hc=MIX_HC, sinkhorn_iters=HC_SINKHORN_ITER, hc_eps=HC_EPS, norm_eps=NORM_EPS, num_cores=NUM_CORES):
+def _hc_pre_syncall(x, hc_fn, hc_scale, hc_base, x_mixed, post, comb, sinkhorn_iters=HC_SINKHORN_ITER, hc_eps=HC_EPS, norm_eps=NORM_EPS, num_cores=NUM_CORES):
+    hc_mult = pl.tensor.static_dim(x, 1)
+    d = pl.tensor.static_dim(x, 2)
+    mix_hc = pl.tensor.static_dim(hc_fn, 0)
     hc_dim = hc_mult * d
     hc_dim_inv = 1.0 / hc_dim
     # tiling policy (the block's own scheduling decision; shared across the two
@@ -433,7 +436,7 @@ def _hc_pre_syncall(x, hc_fn, hc_scale, hc_base, x_mixed, post, comb, d=D, hc_mu
     return
 
 @pl.expand
-def _hc_pre_separate(x, hc_fn, hc_scale, hc_base, x_mixed, post, comb, d=D, hc_mult=HC_MULT, mix_hc=MIX_HC, sinkhorn_iters=HC_SINKHORN_ITER, hc_eps=HC_EPS, norm_eps=NORM_EPS, num_cores=NUM_CORES):
+def _hc_pre_separate(x, hc_fn, hc_scale, hc_base, x_mixed, post, comb, sinkhorn_iters=HC_SINKHORN_ITER, hc_eps=HC_EPS, norm_eps=NORM_EPS, num_cores=NUM_CORES):
     """Multi-scope (separate-task) hc_pre -- the pre-#684 structure, applied to ALL T.
 
     Identical math to _hc_pre_syncall, but each work-type is its OWN pl.spmd task instead
@@ -445,6 +448,9 @@ def _hc_pre_separate(x, hc_fn, hc_scale, hc_base, x_mixed, post, comb, d=D, hc_m
     buffers are sized to the dynamic t_linear (the 8->16 padded row count), not a static
     T_MAX. Kept as a switchable alternative to the fused kernel (perf is not the goal here).
     """
+    hc_mult = pl.tensor.static_dim(x, 1)
+    d = pl.tensor.static_dim(x, 2)
+    mix_hc = pl.tensor.static_dim(hc_fn, 0)
     hc_dim = hc_mult * d
     hc_dim_inv = 1.0 / hc_dim
     # tiling policy (the block's own scheduling decision; shared across the two

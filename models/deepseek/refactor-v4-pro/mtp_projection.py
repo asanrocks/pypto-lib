@@ -54,8 +54,6 @@ def mtp_projection(
     h_proj_w_scale,
     h_proj_smooth,
     hidden_states_out,
-    d=D,
-    hc_mult=HC_MULT,
     eps=EPS,
     int8_scale_max=INT8_SCALE_MAX,
     int8_amax_eps=INT8_AMAX_EPS,
@@ -68,9 +66,13 @@ def mtp_projection(
     Contract: ``hidden_states`` is ``[T, d]`` BF16; ``prev_hidden_states`` and
     ``hidden_states_out`` are ``[T, hc_mult, d]`` FP32; the norm weights and
     smooth vectors are ``[d]``; the projection weights are ``[d, d]`` INT8 with
-    per-output-row ``[d]`` FP32 scales. ``T % t_tile == 0``. ``hidden_states_out``
-    is written through a reshape view (the caller's binding).
+    per-output-row ``[d]`` FP32 scales. ``hc_mult`` and ``d`` are read from
+    ``prev_hidden_states``'s static shape. ``T % t_tile == 0``.
+    ``hidden_states_out`` is written through a reshape view (the caller's
+    binding).
     """
+    hc_mult = pl.tensor.static_dim(prev_hidden_states, 1)
+    d = pl.tensor.static_dim(prev_hidden_states, 2)
     # derived geometry
     hc_dim = hc_mult * d
     d_inv = 1.0 / d

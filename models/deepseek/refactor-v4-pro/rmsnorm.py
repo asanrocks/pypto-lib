@@ -32,14 +32,15 @@ assert (PREFILL_BATCH * PREFILL_SEQ) % T_TILE == 0
 
 
 @pl.expand
-def rms_norm(x, norm_w, x_normed, d=D, eps=EPS, d_tile=D_TILE, t_tile=T_TILE):
+def rms_norm(x, norm_w, x_normed, eps=EPS, d_tile=D_TILE, t_tile=T_TILE):
     """Normalize token-major activations as an expansion entrance.
 
     Contract: ``x``/``x_normed`` are ``[T, d]``, ``norm_w`` is ``[d]``, all
-    BF16, with ``d % d_tile == 0`` and ``T % t_tile == 0``. The annotations
-    the jit-inline ABI used to state are now this documentation — geometry
-    and tiling are host knobs lifted at the operand boundary.
+    BF16, with ``d % d_tile == 0`` and ``T % t_tile == 0``. ``d`` is read
+    from ``norm_w``'s static shape; the token extent stays a staged runtime
+    dim; tiling is a host knob.
     """
+    d = pl.tensor.static_dim(norm_w, 0)
     t_dim = pl.tensor.dim(x, 0)
     # Capture form (not `for ... in pl.spmd`): callers need the producer TaskId to
     # hang a `pl.system.task_dummy` barrier off it and defer non-critical consumers.

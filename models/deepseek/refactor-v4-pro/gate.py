@@ -47,13 +47,8 @@ def gate(
     x_norm_scale,
     indices,
     weights,
-    t=T,
-    d=D,
-    n_experts=N_EXPERTS,
-    topk=TOPK,
     route_scale=ROUTE_SCALE,
     norm_eps=NORM_EPS,
-    vocab=VOCAB,
     n_hash_layers=N_HASH_LAYERS,
     fp32_neg_inf=FP32_NEG_INF,
     int8_scale_max=INT8_SCALE_MAX,
@@ -71,8 +66,15 @@ def gate(
     live), ``tid2eid`` is ``[vocab, topk]`` INT32, ``input_ids`` is
     ``[t]`` INT64, and the four outputs are ``x_norm_i8`` ``[t, d]`` INT8,
     ``x_norm_scale`` ``[t, 1]`` FP32, ``indices``/``weights``
-    ``[t, topk]`` INT32/FP32 — all written whole.
+    ``[t, topk]`` INT32/FP32 — all written whole. The geometry (``t``,
+    ``d``, ``n_experts``, ``topk``, ``vocab``) is read from the operands'
+    static shapes; the remaining parameters are algorithm scalars.
     """
+    t = pl.tensor.static_dim(x_mixed, 0)
+    d = pl.tensor.static_dim(x_mixed, 1)
+    n_experts = pl.tensor.static_dim(gate_w, 0)
+    topk = pl.tensor.static_dim(indices, 1)
+    vocab = pl.tensor.static_dim(tid2eid, 0)
     # tiling policy (the block's own scheduling decision)
     t_tile = 8
     gate_t_tile = 8

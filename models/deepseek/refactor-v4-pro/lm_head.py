@@ -88,9 +88,6 @@ def lm_head(
     hidden_states,
     lm_head_weight,
     logits_shard,
-    d=D,
-    vocab_per_tp=VOCAB_PER_TP,
-    t_max=T_MAX,
 ):
     """The TP-shard logits projection, as an expansion entrance (the body
     emits at each call site; the flat jit-inline ABI is gone).
@@ -99,8 +96,13 @@ def lm_head(
     read from the operand); ``lm_head_weight`` is the ``[vocab_per_tp,
     d]`` BF16 TP shard; ``logits_shard`` is the ``[t_max, vocab_per_tp]``
     FP32 output buffer (``t_max`` is the padded token capacity; rows
-    beyond T stay unwritten). Returns ``logits_shard``.
+    beyond T stay unwritten). The geometry (``d``, ``vocab_per_tp``,
+    ``t_max``) is read from the operands' static shapes. Returns
+    ``logits_shard``.
     """
+    d = pl.tensor.static_dim(lm_head_weight, 1)
+    vocab_per_tp = pl.tensor.static_dim(lm_head_weight, 0)
+    t_max = pl.tensor.static_dim(logits_shard, 0)
     # tiling policy (the block's own scheduling decision)
     k_chunk = 128  # K tile width; d / 128 = 32 matmul accumulation blocks.
     matmul_t_tile = 16

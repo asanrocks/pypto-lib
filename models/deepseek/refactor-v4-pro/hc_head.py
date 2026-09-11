@@ -67,17 +67,20 @@ assert DECODE_BATCH * DECODE_SEQ <= LINEAR_T_TILE
 assert T_MAX % LINEAR_T_TILE == 0
 
 @pl.expand
-def hc_head(x_hc, hc_head_fn, hc_head_scale, hc_head_base, y, d=D, hc_mult=HC_MULT, eps=EPS, hc_eps=HC_EPS, t_max=T_MAX):
+def hc_head(x_hc, hc_head_fn, hc_head_scale, hc_head_base, y, eps=EPS, hc_eps=HC_EPS, t_max=T_MAX):
     """The hyper-connections head: rms-norm the hc stack, project it through
     ``hc_head_fn``, and reduce the per-head gates onto the model stream.
 
     Contract: ``x_hc`` is ``[T, hc_mult, d]`` FP32; ``hc_head_fn`` is
     ``[hc_mult, hc_mult * d]``; ``hc_head_scale`` is ``[1]``;
-    ``hc_head_base`` is ``[hc_mult]``; ``y`` is ``[T, d]`` BF16. The 4-way
-    reduce is hardcoded for ``hc_mult == 4``; the fixed-size token tiles
-    must divide ``T`` and ``T <= t_max`` (the staging-buffer bound). The
+    ``hc_head_base`` is ``[hc_mult]``; ``y`` is ``[T, d]`` BF16. ``hc_mult``
+    and ``d`` are read from ``x_hc``'s static shape. The 4-way reduce is
+    hardcoded for ``hc_mult == 4``; the fixed-size token tiles must divide
+    ``T`` and ``T <= t_max`` (the staging-buffer bound, a host knob). The
     tiling policy below is the block's own scheduling decision.
     """
+    hc_mult = pl.tensor.static_dim(x_hc, 1)
+    d = pl.tensor.static_dim(x_hc, 2)
     hc_dim = hc_mult * d
     hc_dim_inv = 1.0 / hc_dim
     # tiling
