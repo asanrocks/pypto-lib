@@ -260,6 +260,34 @@ the touched module's entrance-parity record (see the ladder above).
 
 ## Parked units (attempted, reverted, root-caused)
 
+**`prefill_attention_csa` (parked 2026-09-10; the same wall as
+`prefill_indexer`, now precisely characterized).** The flip reached a
+fully kind-identical canon (327 vs 327 statements, every scope aligned)
+and failed only in the auto-mapper: ``Variable mapping inconsistent``
+at the wrapper's return. The root cause: the driver's OWN param rebinds
+— ``cmp_kv = pl.reshape(cmp_kv_flat, [paged])`` (same for
+``compress_state``, plus the indexer's InOut writes to
+``idx_kv_cache``/``idx_kv_scale``) — are cross-frame assign-throughs on
+the jit-inline baseline: the inlined callee's rebinds land ON THE
+CALLER's param vars mid-body, so the wrapper's return reads
+``cmp_kv__ssa_v1`` while the expansion boundary rebinds into its own
+fresh lexical frame (two distinct vars where the baseline has one var
+with two SSA versions; the wrapper's return reads the un-rebound v0).
+The auto-mapper cannot partition one baseline var's uses across two
+candidate vars. This generalizes the `prefill_indexer` park: the wall is
+not the compressor's trailing rebinds specifically — ANY live param
+rebind inside a jit-inline driver (the view round-trip of an Out param
+is the corpus's idiom for exactly this) is a mirror-required compared
+fact. The mirror unit: flip `prefill_attention_csa` (plus
+`prefill_indexer` and `prefill_compressor_ratio4`) in BOTH corpora —
+tier-1 EQUAL follows from identical source — with the entrance-parity
+refresh in the same unit and the device golden owed where the refreshed
+records pin DIFFER on the extent-fold class. En-route validation: the
+still-jit-inline `prefill_indexer` crosses as a leading callable arg
+with NO hop (the hop is only needed for expansion callees), and the
+debugging recipe — dump_fn_diff.py's kind-sequence walk survives the
+printer crash that breaks inspect_module_diff.py on unrolled loops.
+
 **The attention drivers (parked 2026-09-10; `decode_attention_swa` landed
 same day — see below).** A module whose body calls an expansion
 callee cannot itself flip to `@pl.expand` directly: nested expansion is
