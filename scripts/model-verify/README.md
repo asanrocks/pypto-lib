@@ -53,6 +53,10 @@ first-mismatch location, plus a module rollup.
   references, `pl.dynamic` extent symbols), never module constants or
   config imports. The refactored corpus is kept at zero; the baseline
   predates the sweep and is not expected to pass.
+- **Round checklist**: `ruff check models/deepseek/refactor-v4-pro/` after
+  every source edit — the verifier traces kernels but never executes the
+  golden/test helpers, so a broken fixture is invisible to it (this bit
+  once: a body-region rename overreached into goldens; F821 caught it).
 - **Structural divergence** (FAIL where the change is intended): mirror the
   change into `tracing-v4-pro`, re-run the baseline goldens until PASS,
   re-run `verify.py` — the corpora must return to lockstep. Baseline edits
