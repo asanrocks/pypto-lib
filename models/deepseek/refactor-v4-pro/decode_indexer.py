@@ -61,6 +61,8 @@ INNER_STATE_DIM = 2 * INNER_OUT_DIM
 
 IDX_KV_LEN = MAX_SEQ_LEN // COMPRESS_RATIO
 IDX_CACHE_BLOCK_NUM = DECODE_IDX_BLOCK_NUM
+# SCORE_LEN aliases feed only the annotation/fixture surface (shims, tests,
+# golden builders); the kernel body reads its own ``idx_kv_len`` contract knob.
 SCORE_LEN = IDX_KV_LEN
 INDEXER_SCORE_LEN = SCORE_LEN
 # tiling kept module-level where the fixture harness states it
@@ -338,7 +340,7 @@ def indexer(
     kv_cache_i8_flat = pl.reshape(idx_kv_cache, [idx_cache_block_num * block_size, idx_head_dim])
     kv_scale_flat = pl.reshape(idx_kv_scale, [idx_cache_block_num * block_size, 1])
     idx_block_table_flat = pl.reshape(idx_block_table, [b * idx_table_max_blocks])
-    score_flat = pl.reshape(score, [t, SCORE_LEN])
+    score_flat = pl.reshape(score, [t, idx_kv_len])
 
     # No score_init: reduce writes the valid region; the tail is never read (topk re-masks).
     # Two GM-handoff stages: matmul (cube, reads paged C8 directly) -> reduce (vec).
@@ -371,7 +373,7 @@ def indexer(
         tok_s = tg - tok_b * s
         clen_b = pl.read(kv_seq_lens, [tok_b]) // compress_ratio
         pos_t = pl.read(position_ids, [tok_b, tok_s])
-        visible_len_t = pl.min(pl.min(clen_b, (pos_t + 1) // compress_ratio), SCORE_LEN)
+        visible_len_t = pl.min(pl.min(clen_b, (pos_t + 1) // compress_ratio), idx_kv_len)
         cblk_t = (visible_len_t + reduce_tile - 1) // reduce_tile
         tb = tok_b * s
         qb = tok_b * s * idx_n_heads
@@ -404,21 +406,21 @@ def indexer(
             )
             score_flat[tb + tok_s : tb + tok_s + 1, cache0 : cache0 + reduce_tile] = weighted_score_valid_s
 
-    topk_idxs_flat = pl.reshape(topk_idxs, [t, SCORE_LEN])
+    topk_idxs_flat = pl.reshape(topk_idxs, [t, idx_kv_len])
     for t in pl.spmd(t, name_hint="topk", allow_early_resolve=True):
-        invalid_idxs = pl.full([1, SCORE_LEN], dtype=pl.INT32, value=-1)
+        invalid_idxs = pl.full([1, idx_kv_len], dtype=pl.INT32, value=-1)
         topk_idxs_flat[t : t + 1, :] = invalid_idxs
         batch_idx = t // s
         token_s = t - batch_idx * s
         cache_len_b = pl.read(kv_seq_lens, [batch_idx]) // compress_ratio
         pos_t = pl.read(position_ids, [batch_idx, token_s])
-        visible_len_t = pl.min(pl.min(cache_len_b, (pos_t + 1) // compress_ratio), SCORE_LEN)
+        visible_len_t = pl.min(pl.min(cache_len_b, (pos_t + 1) // compress_ratio), idx_kv_len)
         if visible_len_t > 0:
             offset_i32 = pl.cast(offset, target_type=pl.INT32)
-            score_full_raw = score_flat[t : t + 1, 0:SCORE_LEN]
+            score_full_raw = score_flat[t : t + 1, 0:idx_kv_len]
             score_full = pl.fillpad(pl.set_validshape(score_full_raw, 1, visible_len_t), pad_value=pl.PadValue.min)
-            score_full = pl.maximum(score_full, pl.full([1, SCORE_LEN], dtype=pl.FP32, value=fp32_neg_inf))
-            idx_init = pl.arange(0, [1, SCORE_LEN], dtype=pl.UINT32)
+            score_full = pl.maximum(score_full, pl.full([1, idx_kv_len], dtype=pl.FP32, value=fp32_neg_inf))
+            idx_init = pl.arange(0, [1, idx_kv_len], dtype=pl.UINT32)
             sorted_full = pl.sort32(score_full, idx_init)
             sorted_full = pl.mrgsort(sorted_full, block_len=64)
             sorted_full = pl.mrgsort(sorted_full, block_len=256)
