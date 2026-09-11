@@ -28,6 +28,17 @@ retired verifier's constraints, several of which no longer bind):
 - **`layering.py`** — per-layer weight views over the stacked FWD tensors;
   the kind-specific views are `layer_view` products over driver-local
   stacks packs.
+- **`decode_steps.py` / `prefill_steps.py`** — the layer-step vocabulary:
+  `SwaCtx`/`StepCtx` (the cross-step operand groups, keyword-constructed —
+  positional construction breaks under the base/subclass field order) and
+  the per-kind step expansions (attention shim + MoE, each in its own
+  scope). One composition per attention kind per phase, shared by the
+  packed forward drivers, the single-layer kernels and the MTP layers.
+  `prefill_layer_core` deliberately stays on its own per-tile composition —
+  chunked prefill slices per request, a different granularity.
+- **`moe_ring.py`** — the MoE exchange-window ring: `alloc_moe_ring()` is an
+  expansion (a plain helper would leave the alloc expressions detached),
+  `ring.views()` the per-rank windows; every `l3_*` orchestrator uses it.
 - **`rank_dispatch.py`** — the generic L3 rank loop: every `l3_*`
   orchestrator is window allocs once, then `rank_loop(body)` running
   `body(r)` per rank.
