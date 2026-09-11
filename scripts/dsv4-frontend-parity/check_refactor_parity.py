@@ -120,6 +120,39 @@ SIDES = (("baseline", BASELINE_DIR), ("candidate", CANDIDATE_DIR))
 # decode kernel, hence both fwd drivers plus the MTP pair.
 ENTRANCE_MODULES = ("decode_fwd", "prefill_fwd", "decode_mtp", "prefill_mtp", "lm_head")
 
+# Kernel modules are byte-identical between the corpora (the mirror stages —
+# see the refactor corpus README). The deliberate exceptions: the four
+# orchestration modules + moe.py (the refactor side carries the step-expansion
+# structure and the moe pack-unpack call sites — Default-pipeline divergences
+# vs AST, not mirrorable without golden debt; moe.py additionally mutates
+# config at import, the last-sweep scope), the tracing-only verify_parity.py
+# script, and the refactor-only layering/tensor_pack view machinery (the
+# tracing FWDs slice inline). A module outside this set drifting between the
+# corpora is a lockstep regression: a unit landed on one side only and
+# silently gave up tier-1. Extend this set only as a conscious policy decision.
+LOCKSTEP_EXEMPT = frozenset({
+    "decode_fwd", "decode_layer", "decode_mtp",
+    "prefill_fwd", "prefill_layer", "prefill_mtp",
+    "moe", "verify_parity", "layering", "tensor_pack",
+})
+
+
+def _lockstep_drift() -> list[str]:
+    """Kernel modules present in both corpora but not byte-identical (or
+    present on one side only), outside the deliberate-exception set."""
+    drifted: list[str] = []
+    names = {p.name for p in BASELINE_DIR.glob("*.py")} | {
+        p.name for p in CANDIDATE_DIR.glob("*.py")
+    }
+    for name in sorted(names):
+        stem = name[:-3] if name.endswith(".py") else name
+        if name.startswith("_") or stem in LOCKSTEP_EXEMPT:
+            continue
+        base, cand = BASELINE_DIR / name, CANDIDATE_DIR / name
+        if not (base.exists() and cand.exists()) or base.read_bytes() != cand.read_bytes():
+            drifted.append(stem)
+    return drifted
+
 
 class _Tier2Folder(IRMutator):
     """The tier-2 folds the cleanup prefix lacks (both symmetric, sound):
@@ -625,6 +658,15 @@ def run_sweep(modules: list[str], compare_all: bool = False) -> int:
         if gap:
             ok = False
             print(f"UNCOVERED (no entrance exercises these kernels): {', '.join(sorted(gap))}")
+        drift = _lockstep_drift()
+        if drift:
+            ok = False
+            print(
+                f"LOCKSTEP DRIFT (kernel modules not byte-identical between corpora, "
+                f"not in the deliberate set): {', '.join(drift)}"
+            )
+        else:
+            print(f"lockstep: kernel modules byte-identical ({len(LOCKSTEP_EXEMPT)} deliberate exceptions)")
     green = summary.get("EQUAL", 0) + summary.get("EQUAL_CANONICAL", 0)
     print(
         f"TOTAL: {sum(summary.values())} cases: green={green} "

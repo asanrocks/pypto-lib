@@ -348,6 +348,13 @@ sweep before committing). Live-only, no pinning: a refactor whose
 result needs pinning has failed. A mirrored unit additionally refreshes
 the touched module's entrance-parity record (see the ladder above).
 
+The full sweep also enforces **kernel lockstep**: every kernel module
+must be byte-identical between the corpora (the deliberate exceptions —
+the orchestration modules, moe.py, the one-side-only scripts — are an
+explicit allowlist in the verifier). A unit that lands on one side only
+shows up as LOCKSTEP DRIFT and fails the gate; mirror the change or
+extend the allowlist as a conscious policy decision.
+
 ## Parked units (attempted, reverted, root-caused)
 
 **`prefill_attention_csa` (parked 2026-09-10; UN-PARKED same day via the
