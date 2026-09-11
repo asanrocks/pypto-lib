@@ -93,7 +93,6 @@ def prefill_indexer_compressor(
     fp32_neg_inf=FP32_NEG_INF,
     state_block_size=INNER_STATE_BLOCK_SIZE,
     state_block_num=INNER_STATE_BLOCK_NUM,
-    state_max_blocks=INNER_STATE_MAX_BLOCKS,
     idx_cache_block_num=PREFILL_IDX_BLOCK_NUM,
     idx_table_max_blocks=IDX_CACHE_MAX_BLOCKS,
     block_size=BLOCK_SIZE,
