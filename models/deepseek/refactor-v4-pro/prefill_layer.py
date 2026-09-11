@@ -98,6 +98,7 @@ from prefill_attention_hca import (
     golden_prefill_attention_hca,
     prefill_attention_hca,
 )
+from prefill_compressor_ratio128 import prefill_compressor_ratio128_shim
 from prefill_attention_csa import (
     BLOCK_SIZE,
     COMPRESS_RATIO as CSA_COMPRESS_RATIO,
@@ -377,6 +378,7 @@ def prefill_layer_core(
                 )
             elif layer_id % 2 == 1:
                 prefill_attention_hca(
+                    hc_pre, rms_norm_shim, materialize_rope_rows_shim, qkv_proj_rope_shim, prefill_compressor_ratio128_shim, prefill_sparse_attn_shim, hc_post_prefill_shim,
                     x_hc_tile, *hc, *qkv,
                     *CmpWeights(hca_cmp_wkv, hca_cmp_wgate, hca_cmp_ape, hca_cmp_norm_w),
                     *CmpState(hca_compress_state_req, hca_state_table_req),

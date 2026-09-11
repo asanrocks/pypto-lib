@@ -332,6 +332,23 @@ own value return reproduces the same-position artifact); both converge
 because the artifact lands after the hc_post body in either mechanism.
 IR rung: module EQUAL_CANONICAL, full sweep green.
 
+**`prefill_attention_hca` (landed 2026-09-10).** The swa recipe plus the
+ratio-128 compressor hop (`prefill_compressor_ratio128_shim` — the
+tuple raw-flats return passes through the hop unchanged; the caller
+keeps the paged-view rebinds). One refinement of the artifact rule,
+resolving the decode/prefill asymmetry: **the driver expansion's
+trailing return must be bare on the prefill path** — there the T-side
+artifact comes from the `hc_post_prefill` leaf (reproduced inside the
+hop), and the jit-inline baseline drops the driver's own discarded
+return, so a driver value return adds a SECOND artifact and diverges
+(two `EvalStmt(x_out)` vs one). On the decode path the T-side `hc_post`
+call yields no artifact, so the driver's value return is the one that
+reproduces it. The rule: count the T-side artifacts per site and give
+the expansion exactly that many — the leaf hops and the driver's own
+return are the two knobs. (The swa prefill driver's tuple return was
+accidentally correct: a discarded tuple return materializes nothing.)
+IR rung: module EQUAL_CANONICAL, full sweep green.
+
 **`decode_attention_hca` (landed 2026-09-10, second mid-level driver).**
 The swa recipe carried over unchanged — six leaf hops as leading
 callable args (`compressor_ratio128_shim` and `sparse_attn_hca_shim` are

@@ -72,7 +72,7 @@ from prefill_attention_hca import (
     HCA_STATE_MAX_BLOCKS,
     MAIN_OUT_DIM as HCA_MAIN_OUT_DIM,
     build_tensor_specs as build_hca_attention_tensor_specs,
-    prefill_attention_hca,
+    prefill_attention_hca_shim,
 )
 from prefill_attention_csa import (
     BLOCK_SIZE,
@@ -580,7 +580,7 @@ def prefill_fwd(
         o_hca = attn_out(attn_stacks, hca_layer)
         m_hca = layer_moe(moe_stacks, hca_layer)
         x_attn_hca: pl.Tensor[[T, HC_MULT, D], pl.FP32] = pl.create_tensor([T, HC_MULT, D], dtype=pl.FP32)
-        hca_step(prefill_attention_hca, moe, ctx, h_hca, kv_cache_hca, o_hca, c_hca, cmp_kv_hca,
+        hca_step(prefill_attention_hca_shim, moe, ctx, h_hca, kv_cache_hca, o_hca, c_hca, cmp_kv_hca,
                  m_hca, hidden_mid, x_attn_hca, hidden, hca_layer, hca_moe_epoch)
     # Layer 42 (last CSA layer). FWD index (42 = FWD_LAST_LAYER) for the
     # per-FWD-layer stacks; csa-stacked weights use the kind order (csa_order_last).
