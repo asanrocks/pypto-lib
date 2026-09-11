@@ -155,15 +155,6 @@ def prefill_attention_csa(
     x_out,
     num_tokens,
     tokens=T,
-    d=D,
-    h=H,
-    head_dim=HEAD_DIM,
-    rope_dim=ROPE_HEAD_DIM,
-    half_rope=HALF_ROPE,
-    q_lora=Q_LORA,
-    hc_mult=HC_MULT,
-    idx_head_dim=IDX_HEAD_DIM,
-    idx_n_heads=IDX_N_HEADS,
     score_cap=INDEXER_SCORE_CAP,
     idx_topk=IDX_TOPK,
     win=WIN,
@@ -199,6 +190,17 @@ def prefill_attention_csa(
     flat outputs rebind body-local views of ``pools.cmp_kv``/
     ``cmp_state.state`` after the call.
     """
+    # weight-derived geometry from the operand groups (static in both the
+    # static and dynamic-extent worlds); token/cache capacities stay params
+    hc_mult = pl.tensor.static_dim(x_hc, 1)
+    d = pl.tensor.static_dim(x_hc, 2)
+    h = pl.tensor.static_dim(attn_sink, 0)
+    head_dim = pl.tensor.static_dim(qkv.wkv, 1)
+    rope_dim = pl.tensor.static_dim(qkv.freqs_cos, 1)
+    half_rope = rope_dim // 2
+    q_lora = pl.tensor.static_dim(qkv.wq_a, 1)
+    idx_head_dim = pl.tensor.static_dim(idx_w.hadamard_idx, 0)
+    idx_n_heads = pl.tensor.static_dim(idx_w.weights_proj, 1)
     x_mixed = pl.create_tensor([tokens, d], dtype=pl.BF16)
     post = pl.create_tensor([tokens, hc_mult], dtype=pl.FP32)
     comb = pl.create_tensor([tokens, hc_mult * hc_mult], dtype=pl.FP32)

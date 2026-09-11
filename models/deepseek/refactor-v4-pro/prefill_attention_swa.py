@@ -126,12 +126,6 @@ def prefill_attention_swa(
     x_out,
     num_tokens,
     tokens=T,
-    d=D,
-    h=H,
-    head_dim=HEAD_DIM,
-    rope_dim=ROPE_HEAD_DIM,
-    q_lora=Q_LORA,
-    hc_mult=HC_MULT,
     win=WIN,
     block_num=BLOCK_NUM,
     block_size=BLOCK_SIZE,
@@ -160,6 +154,14 @@ def prefill_attention_swa(
     length. Staged contract: ``tokens == batch * seq`` with the inactive
     tail zero-filled.
     """
+    # weight-derived geometry from the operand groups (static in both the
+    # static and dynamic-extent worlds); token/cache capacities stay params
+    hc_mult = pl.tensor.static_dim(x_hc, 1)
+    d = pl.tensor.static_dim(x_hc, 2)
+    h = pl.tensor.static_dim(attn_sink, 0)
+    head_dim = pl.tensor.static_dim(qkv.wkv, 1)
+    rope_dim = pl.tensor.static_dim(qkv.freqs_cos, 1)
+    q_lora = pl.tensor.static_dim(qkv.wq_a, 1)
     x_mixed = pl.create_tensor([tokens, d], dtype=pl.BF16)
     post = pl.create_tensor([tokens, hc_mult], dtype=pl.FP32)
     comb = pl.create_tensor([tokens, hc_mult * hc_mult], dtype=pl.FP32)
