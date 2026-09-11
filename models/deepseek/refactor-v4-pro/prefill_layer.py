@@ -285,8 +285,6 @@ def prefill_layer_core(
     hca_state_max_blocks: int = HCA_STATE_MAX_BLOCKS,
     csa_state_max_blocks: int = CSA_STATE_MAX_BLOCKS,
     inner_state_max_blocks: int = INNER_STATE_MAX_BLOCKS,
-    hc_mult: int = HC_MULT,
-    d: int = D,
 ) -> pl.Tensor[[PREFILL_TOKENS_DYN, HC_MULT, D], pl.FP32]:
     x_hc.bind_dynamic(0, PREFILL_TOKENS_DYN)
     ori_slot_mapping.bind_dynamic(0, PREFILL_TOKENS_DYN)
@@ -316,6 +314,11 @@ def prefill_layer_core(
     csa_compress_state_block_table.bind_dynamic(0, PREFILL_CSA_STATE_TABLE_DYN)
     csa_inner_compress_state.bind_dynamic(0, PREFILL_INNER_STATE_BLOCKS_DYN)
     csa_inner_compress_state_block_table.bind_dynamic(0, PREFILL_INNER_STATE_TABLE_DYN)
+    # Weight-like trailing dims stay inferable in the dynamic world: the hc
+    # stack's static trailing extents carry hc_mult/d (the token axis alone
+    # is dynamic — its bound is the caller's capacity policy, not a knob here).
+    hc_mult = pl.tensor.static_dim(x_hc, 1)
+    d = pl.tensor.static_dim(x_hc, 2)
     # Loop-invariant operand groups (plain host construction — no IR).
     hc = HcMix(hc_attn_fn, hc_attn_scale, hc_attn_base)
     qkv = QkvRope(attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv, freqs_cos, freqs_sin)
@@ -593,7 +596,6 @@ def l3_prefill_layer(
             rank,
             TOK_TILE, ORI_TABLE_BLOCKS, CMP_TABLE_BLOCKS, IDX_TABLE_BLOCKS,
             HCA_STATE_MAX_BLOCKS, CSA_STATE_MAX_BLOCKS, INNER_STATE_MAX_BLOCKS,
-            HC_MULT, D,
             device=rank,
         )
     )
