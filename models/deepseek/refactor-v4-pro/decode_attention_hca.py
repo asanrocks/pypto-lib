@@ -205,8 +205,8 @@ def attention_hca(
     state_slot_mapping_bsd = pl.reshape(state_slot_mapping, [B, S])
     compressor_ratio128(
         x_normed_bsd, cmp_kv_proj,
-        compress_state, compress_state_block_table,
-        cmp_wkv, cmp_wgate, cmp_ape, cmp_norm_w,
+        CmpState(compress_state, compress_state_block_table),
+        CmpWeights(cmp_wkv, cmp_wgate, cmp_ape, cmp_norm_w),
         cmp_cos, cmp_sin, cmp_kv,
         position_ids_bsd, cmp_slot_mapping_bsd, state_slot_mapping_bsd,
         late_dep,

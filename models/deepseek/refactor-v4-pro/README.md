@@ -307,16 +307,22 @@ Recipe knowledge banked en route (recorded above): the scratch-typing rule
 and derives an Unroll carry), and the pad-knob pattern (host facts for
 zero-fill extents in tiled scopes).
 
-**`compressor_ratio128` flip (parked 2026-09-10, verifier knowledge kept).**
-The mechanical flip (packs + knobs, the ratio4 recipe) converges to the
-last statement: with the tier-2 dim-read fold (below) the statement
-structure matches exactly, but the auto-mapper cannot pair the
-symbol-derived dataflow chains — each corpus module creates its own
-`pl.dynamic` extent-symbol objects (`B_DYN`, ...), and lets like
-`t_matmul = max(bs, 16)` over those symbols do not map across corpora
-("Variable mapping inconsistent"). Landing needs either symbol-name-based
-mapping in the comparer or a per-module instrument that unifies the symbol
-objects. The verifier keeps the fold (sound, symmetric, no regressions).
+**`compressor_ratio128` flip (parked 2026-09-10; landed 2026-09-10).** The
+park's blocker — the auto-mapper failing to pair symbol-derived dataflow
+chains ("Variable mapping inconsistent") — was stale: the `DynVar`
+name-interning registry (``DynVar._BY_NAME``, same-named `pl.dynamic`
+symbols unwrap to one `ir.Var`) landed in pypto-2 after the park, and
+the chains map once both corpora share symbol objects. The landed shape
+adds one recipe fact: **when the inlined callee's trailing view rebind
+landed as a fresh dead let (the return discarded, so the inliner kept
+the callee's local instead of assigning through), keep the rebind in
+the expansion body and return bare** — the view let reproduces the
+baseline's dead let at every call site, and the callers stay plain
+statement calls (no caller-side dim re-derivation, which would mint
+either unfolded dim-call extents or extra const-valued lets). The
+contrast with the compressor_ratio4 shape (raw-flats return + caller
+rebind) is exactly the assign-through-vs-fresh-let distinction in the
+inlined baseline.
 
 
 **`mtp_projection` (parked 2026-09-10; landed same day).** The first
