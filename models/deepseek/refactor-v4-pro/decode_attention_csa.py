@@ -125,53 +125,19 @@ def attention_csa(
     sparse_attn_fn,
     hc_post_fn,
     x_hc,
-    hc_attn_fn,
-    hc_attn_scale,
-    hc_attn_base,
-    attn_norm_w,
-    wq_a,
-    wq_b,
-    wq_b_scale,
-    wkv,
-    gamma_cq,
-    gamma_ckv,
-    freqs_cos,
-    freqs_sin,
-    cmp_wkv,
-    cmp_wgate,
-    cmp_ape,
-    cmp_norm_w,
-    compress_state,
-    compress_state_block_table,
-    idx_wq_b,
-    idx_wq_b_scale,
-    weights_proj,
-    hadamard_idx,
-    inner_wkv,
-    inner_wgate,
-    inner_ape,
-    inner_norm_w,
-    inner_compress_state,
-    inner_compress_state_block_table,
-    kv_cache,
-    cmp_kv,
-    cmp_block_table,
-    idx_kv_cache,
-    idx_kv_scale,
-    idx_block_table,
-    ori_slot_mapping,
-    window_swa_indices,
-    window_swa_lens,
-    cmp_slot_mapping,
-    idx_slot_mapping,
-    state_slot_mapping,
-    inner_state_slot_mapping,
-    position_ids,
-    kv_seq_lens,
+    hc,
+    qkv,
+    cmp_w,
+    cmp_state,
+    idx_w,
+    inner_w,
+    inner_state,
+    pools,
+    idx,
+    slots,
+    meta,
     attn_sink,
-    wo_a,
-    wo_b,
-    wo_b_scale,
+    o,
     x_out,
     tokens=T,
     batch=B,
@@ -199,21 +165,23 @@ def attention_csa(
     own ``_compressor_shim`` internally, so the two-level shim chain
     resolves inside the hop). The tier-2 cleanup prefix inlines every hop
     away, so the net inlined program is the fully flattened block. The
-    value parameters keep the historical flat ABI order (the pack
-    unpacking at call sites binds unchanged); geometry is host knobs
-    lifted at the operand boundary.
+    value parameters are the block's operand groups — ``HcMix``/
+    ``QkvRope``/``CmpWeights``/``CmpState``/``IdxWeights``/``IdxKv``/
+    ``KvPools``/``CsaSlots``/``SeqMeta``/``OProj`` — packs cross the
+    expansion edge and the body references fields directly; geometry is
+    host knobs lifted at the operand boundary.
 
-    Contract: ``x_hc``/``x_out`` are ``[tokens, hc_mult, d]`` FP32; the
-    weight/cache/slot groups follow the ``HcMix``/``QkvRope``/
-    ``CmpWeights``/``CmpState``/``IdxWeights``/``IdxKv``/``KvPools``/
-    ``CsaSlots``/``SeqMeta``/``OProj`` vocabularies. Staged contract:
-    ``tokens == batch * seq``, ``tokens % 8 == 0``.
+    Contract: ``x_hc``/``x_out`` are ``[tokens, hc_mult, d]`` FP32;
+    ``cmp_w``/``cmp_state`` are the ratio-4 main compressor (overlap=True),
+    ``inner_w``/``inner_state`` its inner idx-head compressor, ``idx_w``/
+    ``idx`` the lightweight indexer and its quantized KV pool. Staged
+    contract: ``tokens == batch * seq``, ``tokens % 8 == 0``.
     """
     half_rope = rope_dim // 2
     x_mixed = pl.create_tensor([tokens, d], dtype=pl.BF16)
     post_t = pl.create_tensor([tokens, hc_mult], dtype=pl.FP32)
     comb_t = pl.create_tensor([tokens, hc_mult * hc_mult], dtype=pl.FP32)
-    hc_pre_fn(x_hc, hc_attn_fn, hc_attn_scale, hc_attn_base, x_mixed, post_t, comb_t)
+    hc_pre_fn(x_hc, hc.fn, hc.scale, hc.base, x_mixed, post_t, comb_t)
 
     rope_cos_t = pl.create_tensor([tokens, rope_dim], dtype=pl.BF16)
     rope_sin_t = pl.create_tensor([tokens, rope_dim], dtype=pl.BF16)
@@ -222,31 +190,31 @@ def attention_csa(
     with pl.at(level=pl.Level.CORE_GROUP, name_hint="csa_rope_step"):
         for b in pl.range(batch):
             first_t = b * seq
-            first_pos_b = pl.read(position_ids, [first_t])
+            first_pos_b = pl.read(meta.position_ids, [first_t])
             step_pos_b = pl.cast(first_pos_b, pl.INDEX)
             for s in pl.range(seq):
                 t = b * seq + s
-                pos_b = pl.cast(pl.read(position_ids, [t]), pl.INDEX)
-                cos_row = pl.cast(freqs_cos[pos_b : pos_b + 1, 0 : rope_dim], target_type=pl.FP32)
-                sin_row = pl.cast(freqs_sin[pos_b : pos_b + 1, 0 : rope_dim], target_type=pl.FP32)
+                pos_b = pl.cast(pl.read(meta.position_ids, [t]), pl.INDEX)
+                cos_row = pl.cast(qkv.freqs_cos[pos_b : pos_b + 1, 0 : rope_dim], target_type=pl.FP32)
+                sin_row = pl.cast(qkv.freqs_sin[pos_b : pos_b + 1, 0 : rope_dim], target_type=pl.FP32)
                 rope_cos_t[t : t + 1, 0 : rope_dim] = pl.cast(cos_row, target_type=pl.BF16)
                 rope_sin_t[t : t + 1, 0 : rope_dim] = pl.cast(sin_row, target_type=pl.BF16)
-            step_cos[b : b + 1, 0 : half_rope] = pl.cast(freqs_cos[step_pos_b : step_pos_b + 1, 0 : half_rope], target_type=pl.FP32)
-            step_sin[b : b + 1, 0 : half_rope] = pl.cast(freqs_sin[step_pos_b : step_pos_b + 1, 0 : half_rope], target_type=pl.FP32)
+            step_cos[b : b + 1, 0 : half_rope] = pl.cast(qkv.freqs_cos[step_pos_b : step_pos_b + 1, 0 : half_rope], target_type=pl.FP32)
+            step_sin[b : b + 1, 0 : half_rope] = pl.cast(qkv.freqs_sin[step_pos_b : step_pos_b + 1, 0 : half_rope], target_type=pl.FP32)
 
     cmp_cos = pl.create_tensor([batch, half_rope], dtype=pl.FP32)
     cmp_sin = pl.create_tensor([batch, half_rope], dtype=pl.FP32)
     with pl.at(level=pl.Level.CORE_GROUP, name_hint="csa_cmp_rope"):
         for b in pl.range(batch):
             first_t = b * seq
-            first_pos_b = pl.read(position_ids, [first_t])
+            first_pos_b = pl.read(meta.position_ids, [first_t])
             cmp_offset_b = compress_ratio - (first_pos_b % compress_ratio)
             cmp_pos_b = pl.cast(first_pos_b + cmp_offset_b - compress_ratio, pl.INDEX)
-            cmp_cos[b : b + 1, 0 : half_rope] = pl.cast(freqs_cos[cmp_pos_b : cmp_pos_b + 1, 0 : half_rope], target_type=pl.FP32)
-            cmp_sin[b : b + 1, 0 : half_rope] = pl.cast(freqs_sin[cmp_pos_b : cmp_pos_b + 1, 0 : half_rope], target_type=pl.FP32)
+            cmp_cos[b : b + 1, 0 : half_rope] = pl.cast(qkv.freqs_cos[cmp_pos_b : cmp_pos_b + 1, 0 : half_rope], target_type=pl.FP32)
+            cmp_sin[b : b + 1, 0 : half_rope] = pl.cast(qkv.freqs_sin[cmp_pos_b : cmp_pos_b + 1, 0 : half_rope], target_type=pl.FP32)
 
     x_normed_t = pl.create_tensor([tokens, d], dtype=pl.BF16)
-    rms_tid = rms_fn(x_mixed, attn_norm_w, x_normed_t)
+    rms_tid = rms_fn(x_mixed, qkv.attn_norm_w, x_normed_t)
     # rms_norm fans out to qr_proj_matmul (critical path), kv_proj_matmul, kv_score_proj
     # and weights_proj. The latter three take this barrier instead of racing the first:
     # the dummy resolves one hop after rms_norm, so qr_proj_matmul is dispatched first.
@@ -256,38 +224,38 @@ def attention_csa(
     qr = pl.create_tensor([tokens, q_lora], dtype=pl.INT8)
     qr_scale = pl.create_tensor([tokens, 1], dtype=pl.FP32)
     qkv_fn(
-        x_normed_t, wq_a, wq_b, wq_b_scale, wkv,
+        x_normed_t, qkv.wq_a, qkv.wq_b, qkv.wq_b_scale, qkv.wkv,
         rope_cos_t, rope_sin_t,
-        gamma_cq, gamma_ckv,
+        qkv.gamma_cq, qkv.gamma_ckv,
         q, kv, qr, qr_scale,
         late_dep,
     )
 
-    kv_cache_flat = pl.reshape(kv_cache, [block_num * block_size, head_dim])
+    kv_cache_flat = pl.reshape(pools.kv_cache, [block_num * block_size, head_dim])
     for wb_blk in pl.spmd(tokens // CSA_WB_TOKEN_TILE, name_hint="csa_cache_writeback"):
         wb_t0 = wb_blk * CSA_WB_TOKEN_TILE
         for write_dt in pl.range(CSA_WB_TOKEN_TILE):
             write_t = wb_t0 + write_dt
-            write_row_i64 = pl.read(ori_slot_mapping, [write_t])
+            write_row_i64 = pl.read(slots.ori_slot_mapping, [write_t])
             if write_row_i64 >= 0:
                 write_row = pl.cast(write_row_i64, pl.INDEX)
                 kv_cache_flat[write_row : write_row + 1, 0 : head_dim] = kv[write_t : write_t + 1, 0 : head_dim]
 
     x_normed = pl.reshape(x_normed_t, [batch, seq, d])
     cmp_out = pl.create_tensor([batch, seq, head_dim], dtype=pl.FP32)
-    position_ids_bsd = pl.reshape(position_ids, [batch, seq])
-    cmp_slot_mapping_bsd = pl.reshape(cmp_slot_mapping, [batch, seq])
-    idx_slot_mapping_bsd = pl.reshape(idx_slot_mapping, [batch, seq])
-    state_slot_mapping_bsd = pl.reshape(state_slot_mapping, [batch, seq])
-    inner_state_slot_mapping_bsd = pl.reshape(inner_state_slot_mapping, [batch, seq])
+    position_ids_bsd = pl.reshape(meta.position_ids, [batch, seq])
+    cmp_slot_mapping_bsd = pl.reshape(slots.cmp_slot_mapping, [batch, seq])
+    idx_slot_mapping_bsd = pl.reshape(slots.idx_slot_mapping, [batch, seq])
+    state_slot_mapping_bsd = pl.reshape(slots.state_slot_mapping, [batch, seq])
+    inner_state_slot_mapping_bsd = pl.reshape(slots.inner_state_slot_mapping, [batch, seq])
     # Bind the hop's call before the reshape: InlineFunctions only splices a
     # call that is the direct RHS of a binding — a call nested inside
     # ``pl.reshape(...)`` survives as a standalone function.
     cmp_out_flat = compressor_fn(
         x_normed, cmp_out,
-        compress_state, compress_state_block_table,
-        cmp_wkv, cmp_wgate, cmp_ape, cmp_norm_w,
-        cmp_cos, cmp_sin, cmp_kv,
+        cmp_state.state, cmp_state.block_table,
+        cmp_w.wkv, cmp_w.wgate, cmp_w.ape, cmp_w.norm_w,
+        cmp_cos, cmp_sin, pools.cmp_kv,
         position_ids_bsd, cmp_slot_mapping_bsd, state_slot_mapping_bsd,
         late_dep,
     )
@@ -297,31 +265,31 @@ def attention_csa(
     idx_score_unused = pl.create_tensor([batch, seq, score_len], dtype=pl.FP32)
     idx_topk_full = pl.create_tensor([batch, seq, score_len], dtype=pl.INT32)
     indexer_fn(
-        x_normed, qr, qr_scale, idx_wq_b, idx_wq_b_scale,
-        weights_proj, step_cos, step_sin, hadamard_idx,
-        idx_kv_unused, inner_compress_state, inner_compress_state_block_table,
-        inner_wkv, inner_wgate, inner_ape, inner_norm_w,
-        idx_kv_cache, idx_kv_scale, idx_block_table,
+        x_normed, qr, qr_scale, idx_w.wq_b, idx_w.wq_b_scale,
+        idx_w.weights_proj, step_cos, step_sin, idx_w.hadamard_idx,
+        idx_kv_unused, inner_state.state, inner_state.block_table,
+        inner_w.wkv, inner_w.wgate, inner_w.ape, inner_w.norm_w,
+        idx.cache, idx.scale, idx.block_table,
         idx_score_unused, idx_topk_full,
         position_ids_bsd, idx_slot_mapping_bsd, inner_state_slot_mapping_bsd,
-        kv_seq_lens, pl.cast(0, pl.INT32), late_dep,
+        meta.kv_seq_lens, pl.cast(0, pl.INT32), late_dep,
     )
 
     # sparse_attn now folds the compressed-slot masking + valid-block flags in from
     # the raw indexer topk + position, so pass those directly.
     idx_topk_flat = pl.reshape(idx_topk_full, [tokens, score_len])
-    position_ids_t1 = pl.reshape(position_ids, [tokens, 1])
+    position_ids_t1 = pl.reshape(meta.position_ids, [tokens, 1])
 
     attn_out = pl.create_tensor([tokens, d], dtype=pl.BF16)
     # Flatten the paged caches to rows: the sparse-attn block contracts over flat
     # KV rows; pool capacity stays here with the cache owner.
-    kv_cache_flat = pl.reshape(kv_cache, [block_num * block_size, head_dim])
-    cmp_kv_flat = pl.reshape(cmp_kv, [cmp_block_num * block_size, head_dim])
+    kv_cache_flat = pl.reshape(pools.kv_cache, [block_num * block_size, head_dim])
+    cmp_kv_flat = pl.reshape(pools.cmp_kv, [cmp_block_num * block_size, head_dim])
     sparse_attn_fn(
-        q, kv_cache_flat, window_swa_indices,
-        cmp_kv_flat, cmp_block_table, idx_topk_flat, position_ids_t1,
+        q, kv_cache_flat, slots.window_swa_indices,
+        cmp_kv_flat, pools.cmp_block_table, idx_topk_flat, position_ids_t1,
         attn_sink, rope_cos_t, rope_sin_t,
-        wo_a, wo_b, wo_b_scale, attn_out,
+        o.wo_a, o.wo_b, o.wo_b_scale, attn_out,
     )
 
     hc_post_fn(attn_out, x_hc, post_t, comb_t, x_out)
@@ -391,25 +359,28 @@ def attention_csa_shim(
     cannot call another expansion, but it can call this jit-inline hop,
     whose own sub-kernel trace gets a fresh expansion context. The
     tier-2 cleanup prefix inlines the hop away. The flat parameters are
-    the historical jit-inline ABI verbatim.
+    the historical jit-inline ABI verbatim; the packs are built here —
+    the hop's flat ABI cannot carry them, the expansion edge can.
     """
     attention_csa(
         hc_pre, rms_norm_shim, qkv_proj_rope_shim, compressor_ratio4_shim, indexer_shim, sparse_attn_shim, hc_post_shim,
         x_hc,
-        hc_attn_fn, hc_attn_scale, hc_attn_base,
-        attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv, freqs_cos, freqs_sin,
-        cmp_wkv, cmp_wgate, cmp_ape, cmp_norm_w,
-        compress_state, compress_state_block_table,
-        idx_wq_b, idx_wq_b_scale, weights_proj, hadamard_idx,
-        inner_wkv, inner_wgate, inner_ape, inner_norm_w,
-        inner_compress_state, inner_compress_state_block_table,
-        kv_cache, cmp_kv, cmp_block_table,
-        idx_kv_cache, idx_kv_scale, idx_block_table,
-        ori_slot_mapping, window_swa_indices, window_swa_lens,
-        cmp_slot_mapping, idx_slot_mapping, state_slot_mapping, inner_state_slot_mapping,
-        position_ids, kv_seq_lens,
+        HcMix(hc_attn_fn, hc_attn_scale, hc_attn_base),
+        QkvRope(attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv, freqs_cos, freqs_sin),
+        CmpWeights(cmp_wkv, cmp_wgate, cmp_ape, cmp_norm_w),
+        CmpState(compress_state, compress_state_block_table),
+        IdxWeights(idx_wq_b, idx_wq_b_scale, weights_proj, hadamard_idx),
+        CmpWeights(inner_wkv, inner_wgate, inner_ape, inner_norm_w),
+        CmpState(inner_compress_state, inner_compress_state_block_table),
+        KvPools(kv_cache, cmp_kv, cmp_block_table),
+        IdxKv(idx_kv_cache, idx_kv_scale, idx_block_table),
+        CsaSlots(
+            ori_slot_mapping, window_swa_indices, window_swa_lens,
+            cmp_slot_mapping, idx_slot_mapping, state_slot_mapping, inner_state_slot_mapping,
+        ),
+        SeqMeta(position_ids, kv_seq_lens),
         attn_sink,
-        wo_a, wo_b, wo_b_scale,
+        OProj(wo_a, wo_b, wo_b_scale),
         x_out,
     )
     return x_out
@@ -470,21 +441,21 @@ def attention_csa_test(
     attention_csa(
         hc_pre, rms_norm_shim, qkv_proj_rope_shim, compressor_ratio4_shim, indexer_shim, sparse_attn_shim, hc_post_shim,
         x_hc,
-        *HcMix(hc_attn_fn, hc_attn_scale, hc_attn_base),
-        *QkvRope(attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv, freqs_cos, freqs_sin),
-        *CmpWeights(cmp_wkv, cmp_wgate, cmp_ape, cmp_norm_w),
-        *CmpState(compress_state, compress_state_block_table),
-        *IdxWeights(idx_wq_b, idx_wq_b_scale, weights_proj, hadamard_idx),
-        *CmpWeights(inner_wkv, inner_wgate, inner_ape, inner_norm_w),
-        *CmpState(inner_compress_state, inner_compress_state_block_table),
-        *KvPools(kv_cache, cmp_kv, cmp_block_table),
-        *IdxKv(idx_kv_cache, idx_kv_scale, idx_block_table),
-        *CsaSlots(ori_slot_mapping, window_swa_indices, window_swa_lens,
+        HcMix(hc_attn_fn, hc_attn_scale, hc_attn_base),
+        QkvRope(attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv, freqs_cos, freqs_sin),
+        CmpWeights(cmp_wkv, cmp_wgate, cmp_ape, cmp_norm_w),
+        CmpState(compress_state, compress_state_block_table),
+        IdxWeights(idx_wq_b, idx_wq_b_scale, weights_proj, hadamard_idx),
+        CmpWeights(inner_wkv, inner_wgate, inner_ape, inner_norm_w),
+        CmpState(inner_compress_state, inner_compress_state_block_table),
+        KvPools(kv_cache, cmp_kv, cmp_block_table),
+        IdxKv(idx_kv_cache, idx_kv_scale, idx_block_table),
+        CsaSlots(ori_slot_mapping, window_swa_indices, window_swa_lens,
                   cmp_slot_mapping, idx_slot_mapping,
                   state_slot_mapping, inner_state_slot_mapping),
-        *SeqMeta(position_ids, kv_seq_lens),
+        SeqMeta(position_ids, kv_seq_lens),
         attn_sink,
-        *OProj(wo_a, wo_b, wo_b_scale),
+        OProj(wo_a, wo_b, wo_b_scale),
         x_out,
     )
     return x_out

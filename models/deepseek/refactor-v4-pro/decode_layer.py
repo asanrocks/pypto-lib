@@ -258,21 +258,21 @@ def decode_layer(
     else:
         attention_csa(
             hc_pre, rms_norm_shim, qkv_proj_rope_shim, compressor_ratio4_shim, indexer_shim, sparse_attn_shim, hc_post_shim,
-            x_hc, *hc, *qkv,
-            *CmpWeights(csa_cmp_wkv, csa_cmp_wgate, csa_cmp_ape, csa_cmp_norm_w),
-            *CmpState(csa_compress_state, csa_compress_state_block_table),
-            *IdxWeights(csa_idx_wq_b, csa_idx_wq_b_scale, csa_weights_proj, csa_hadamard_idx),
-            *CmpWeights(csa_inner_wkv, csa_inner_wgate, csa_inner_ape, csa_inner_norm_w),
-            *CmpState(csa_inner_compress_state, csa_inner_compress_state_block_table),
-            *pools,
-            *IdxKv(idx_kv_cache, idx_kv_scale, idx_block_table),
-            *CsaSlots(
+            x_hc, hc, qkv,
+            CmpWeights(csa_cmp_wkv, csa_cmp_wgate, csa_cmp_ape, csa_cmp_norm_w),
+            CmpState(csa_compress_state, csa_compress_state_block_table),
+            IdxWeights(csa_idx_wq_b, csa_idx_wq_b_scale, csa_weights_proj, csa_hadamard_idx),
+            CmpWeights(csa_inner_wkv, csa_inner_wgate, csa_inner_ape, csa_inner_norm_w),
+            CmpState(csa_inner_compress_state, csa_inner_compress_state_block_table),
+            pools,
+            IdxKv(idx_kv_cache, idx_kv_scale, idx_block_table),
+            CsaSlots(
                 ori_slot_mapping, window_swa_indices, window_swa_lens,
                 csa_cmp_slot_mapping, csa_idx_slot_mapping,
                 csa_state_slot_mapping, csa_inner_state_slot_mapping,
             ),
-            *seq,
-            attn_sink, *o, x_attn,
+            seq,
+            attn_sink, o, x_attn,
         )
 
     moe(
