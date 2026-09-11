@@ -121,6 +121,16 @@ def prefill_sparse_attn(
     window keeps ``min(win, s)`` window rows plus ``prefill_max_compressed``
     compressed rows, padded to whole ``prefill_attn_tile`` blocks (floor 2).
     """
+    # geometry from the operands' static shapes
+    t = pl.tensor.static_dim(q, 0)
+    h = pl.tensor.static_dim(q, 1)
+    head_dim = pl.tensor.static_dim(q, 2)
+    rope_dim = pl.tensor.static_dim(freqs_cos, 1)
+    win = pl.tensor.static_dim(swa_indices, 1)
+    idx_topk = pl.tensor.static_dim(cmp_indices, 1)
+    d = pl.tensor.static_dim(o_proj.wo_b, 0)
+    o_groups = pl.tensor.static_dim(o_proj.wo_a, 0)
+    o_lora = pl.tensor.static_dim(o_proj.wo_a, 1)
     # derived geometry
     nope_dim = head_dim - rope_dim
     rope_half = rope_dim // 2

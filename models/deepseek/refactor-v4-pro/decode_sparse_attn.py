@@ -112,15 +112,7 @@ def sparse_attn(
     freqs_sin,
     o_proj,
     attn_out,
-    t=T,
     s=S,
-    h=H,
-    head_dim=HEAD_DIM,
-    rope_dim=ROPE_DIM,
-    win=WIN,
-    d=D,
-    o_lora=O_LORA,
-    o_groups=O_GROUPS,
     softmax_scale=SOFTMAX_SCALE,
     cmp_topk=CMP_TOPK,
     compress_ratio=DEFAULT_COMPRESS_RATIO,
@@ -152,6 +144,15 @@ def sparse_attn(
     ``attn_out`` is the ``[t, d]`` BF16 output buffer, written whole. Tokens
     are ``t = b * s``.
     """
+    # geometry from the operands' static shapes
+    t = pl.tensor.static_dim(q, 0)
+    h = pl.tensor.static_dim(q, 1)
+    head_dim = pl.tensor.static_dim(q, 2)
+    rope_dim = pl.tensor.static_dim(freqs_cos, 1)
+    win = pl.tensor.static_dim(window_swa_indices, 1)
+    d = pl.tensor.static_dim(o_proj.wo_b, 0)
+    o_groups = pl.tensor.static_dim(o_proj.wo_a, 0)
+    o_lora = pl.tensor.static_dim(o_proj.wo_a, 1)
     # derived geometry
     nope_dim = head_dim - rope_dim
     half_rope = rope_dim // 2
