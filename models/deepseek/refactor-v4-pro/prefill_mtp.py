@@ -31,6 +31,7 @@ config.MOE_TOKENS = config.PREFILL_TOKENS
 
 from config import FLASH as M, PREFILL_TOKENS
 from rank_dispatch import rank_loop
+from moe_ring import alloc_moe_ring
 from hc_head import (
     EPS as HC_HEAD_RMS_EPS,
     HC_DIM_INV as HC_HEAD_DIM_INV,
@@ -261,14 +262,7 @@ def l3_mtp_prefill_fwd(
     pre_hc_hidden_out: pl.Out[pl.Tensor[[N_RANKS, T, HC_MULT, D], pl.FP32]],
     num_tokens: pl.Scalar[pl.INT32],
 ):
-    recv_meta_buf = pld.alloc_window_buffer([N_RANKS, N_LOCAL], dtype=pl.INT32)
-    recv_x_buf = pld.alloc_window_buffer([N_LOCAL * RECV_MAX, D], dtype=pl.INT8)
-    recv_aux_buf = pld.alloc_window_buffer([N_LOCAL * RECV_MAX, AUX_PAD], dtype=pl.FP32)
-    recv_route_buf = pld.alloc_window_buffer([N_LOCAL * RECV_MAX, IDX_PAD], dtype=pl.INT32)
-    arrived_buf = pld.alloc_window_buffer([N_RANKS, 1], dtype=pl.INT32)
-    data_arrived_buf = pld.alloc_window_buffer([N_RANKS, 1], dtype=pl.INT32)
-    routed_y_buf_buf = pld.alloc_window_buffer([N_ROUTES, D], dtype=pl.BF16)
-    combine_arrived_buf = pld.alloc_window_buffer([N_RANKS, 1], dtype=pl.INT32)
+    ring = alloc_moe_ring()
 
     hc_attn = HcMix(hc_attn_fn, hc_attn_scale, hc_attn_base)
     qkv = QkvRope(attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv, freqs_cos, freqs_sin)
@@ -308,14 +302,7 @@ def l3_mtp_prefill_fwd(
             mtp_norm_w[r],
             hidden_out[r],
             pre_hc_hidden_out[r],
-            pld.window(recv_meta_buf, [N_RANKS, N_LOCAL], dtype=pl.INT32),
-            pld.window(recv_x_buf, [N_LOCAL * RECV_MAX, D], dtype=pl.INT8),
-            pld.window(recv_aux_buf, [N_LOCAL * RECV_MAX, AUX_PAD], dtype=pl.FP32),
-            pld.window(recv_route_buf, [N_LOCAL * RECV_MAX, IDX_PAD], dtype=pl.INT32),
-            pld.window(arrived_buf, [N_RANKS, 1], dtype=pl.INT32),
-            pld.window(data_arrived_buf, [N_RANKS, 1], dtype=pl.INT32),
-            pld.window(routed_y_buf_buf, [N_ROUTES, D], dtype=pl.BF16),
-            pld.window(combine_arrived_buf, [N_RANKS, 1], dtype=pl.INT32),
+            *ring.views(),
             r,
             num_tokens,
             T, HC_MULT, D, MTP_LAYER_ID, MTP_MOE_EPOCH,

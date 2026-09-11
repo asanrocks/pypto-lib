@@ -80,6 +80,7 @@ from packs import (
 )
 from config import FLASH as MODEL_CONFIG
 from rank_dispatch import rank_loop
+from moe_ring import alloc_moe_ring
 from hc_post import hc_post_prefill_shim
 from hc_pre import hc_pre
 from qkv_proj_rope import materialize_rope_rows_shim, qkv_proj_rope_shim
@@ -531,14 +532,7 @@ def l3_prefill_layer(
     x_next: pl.Out[pl.Tensor[[N_RANKS, PREFILL_TOKENS_DYN, HC_MULT, D], pl.FP32]],
     layer_id: pl.Scalar[pl.INT32],
 ):
-    recv_meta_buf = pld.alloc_window_buffer([N_RANKS, N_LOCAL], dtype=pl.INT32)
-    recv_x_buf = pld.alloc_window_buffer([N_LOCAL * RECV_MAX, D], dtype=pl.INT8)
-    recv_aux_buf = pld.alloc_window_buffer([N_LOCAL * RECV_MAX, AUX_PAD], dtype=pl.FP32)
-    recv_route_buf = pld.alloc_window_buffer([N_LOCAL * RECV_MAX, IDX_PAD], dtype=pl.INT32)
-    arrived_buf = pld.alloc_window_buffer([N_RANKS, 1], dtype=pl.INT32)
-    data_arrived_buf = pld.alloc_window_buffer([N_RANKS, 1], dtype=pl.INT32)
-    routed_y_buf_buf = pld.alloc_window_buffer([N_ROUTES, D], dtype=pl.BF16)
-    combine_arrived_buf = pld.alloc_window_buffer([N_RANKS, 1], dtype=pl.INT32)
+    ring = alloc_moe_ring()
 
     hc_attn = HcMix(hc_attn_fn, hc_attn_scale, hc_attn_base)
     qkv = QkvRope(attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv, freqs_cos, freqs_sin)
@@ -596,14 +590,7 @@ def l3_prefill_layer(
             *routed[rank],
             *shared[rank],
             x_next[rank],
-            pld.window(recv_meta_buf, [N_RANKS, N_LOCAL], dtype=pl.INT32),
-            pld.window(recv_x_buf, [N_LOCAL * RECV_MAX, D], dtype=pl.INT8),
-            pld.window(recv_aux_buf, [N_LOCAL * RECV_MAX, AUX_PAD], dtype=pl.FP32),
-            pld.window(recv_route_buf, [N_LOCAL * RECV_MAX, IDX_PAD], dtype=pl.INT32),
-            pld.window(arrived_buf, [N_RANKS, 1], dtype=pl.INT32),
-            pld.window(data_arrived_buf, [N_RANKS, 1], dtype=pl.INT32),
-            pld.window(routed_y_buf_buf, [N_ROUTES, D], dtype=pl.BF16),
-            pld.window(combine_arrived_buf, [N_RANKS, 1], dtype=pl.INT32),
+            *ring.views(),
             layer_id,
             rank,
             TOK_TILE, ORI_TABLE_BLOCKS, CMP_TABLE_BLOCKS, IDX_TABLE_BLOCKS,

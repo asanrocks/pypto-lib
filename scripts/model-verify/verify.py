@@ -91,7 +91,9 @@ REFACTORED_DIR = MODEL_ROOT / "refactor-v4-pro"
 # moe.py parses sys.argv at import (EP world size); the EP-sensitive family
 # must re-import fresh before each entrance so config mutation compounds
 # exactly once per entrance, never across entrances.
-_EP_FAMILY = ("config", "moe", "gate", "expert_routed", "expert_shared")
+# moe_ring joins the family: it binds moe's derived constants at import, so a
+# cached moe_ring would hand later entrances the previous moe round's values.
+_EP_FAMILY = ("config", "moe", "moe_ring", "gate", "expert_routed", "expert_shared")
 
 _SKIP_FILES = {"verify_parity.py", "config.py", "decode_metadata.py"}
 

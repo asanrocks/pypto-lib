@@ -44,6 +44,7 @@ SKIP_FILES = {
     "verify_parity.py",
     "decode_metadata.py",
     "rank_dispatch.py",
+    "moe_ring.py",  # the MoE window ABI itself — its geometry is moe's, not a block contract
     "rope_tables.py",
     "tensor_pack.py",
     "packs.py",
