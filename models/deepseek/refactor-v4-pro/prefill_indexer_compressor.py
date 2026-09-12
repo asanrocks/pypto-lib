@@ -20,6 +20,7 @@ only the knobs' defaults and the test wrapper's fixture shapes."""
 
 
 import pypto.language as pl
+from compressor import prefill_rmsnorm_rope_shim, prefill_write_map_shim
 from quant import int8_quant_ladder_shim, int8_row_scales_shim, int8_zero_shim
 
 from packs import CmpState, CmpWeights
@@ -175,19 +176,10 @@ def prefill_indexer_compressor(
     # cache_write.
     write_pos_map = pl.create_tensor([1, max_cmp_writes], dtype=pl.INT32)
     write_dst_map = pl.create_tensor([1, max_cmp_writes], dtype=pl.INT32)
-    with pl.at(level=pl.Level.CORE_GROUP, name_hint="prefill_idx_c4_write_map"):
-        write_pos_tile = pl.full([1, max_cmp_writes], dtype=pl.INT32, value=0)
-        write_dst_tile = pl.full([1, max_cmp_writes], dtype=pl.INT32, value=-1)
-        map_seen = pl.cast(0, pl.INDEX)
-        for map_w in pl.range(t):
-            if map_w < num_tokens:
-                map_slot_raw = pl.read(idx_slot_mapping, [map_w])
-                if map_slot_raw >= 0:
-                    pl.write(write_pos_tile, [0, map_seen], pl.read(position_ids, [map_w]))
-                    pl.write(write_dst_tile, [0, map_seen], pl.cast(map_slot_raw, pl.INT32))
-                    map_seen = map_seen + 1
-        write_pos_map[0:1, 0:max_cmp_writes] = write_pos_tile
-        write_dst_map[0:1, 0:max_cmp_writes] = write_dst_tile
+    prefill_write_map_shim(
+        position_ids, idx_slot_mapping, write_pos_map, write_dst_map,
+        num_tokens, t, max_cmp_writes,
+    )
 
     # A contiguous active prefix can close at most ceil(num_tokens / ratio)
     # compressed rows, regardless of the absolute start-position alignment.
@@ -325,63 +317,11 @@ def prefill_indexer_compressor(
         else:
             pooled_kv[write_i : write_i + 1, h0 : h0 + head_chunk] = pl.full([1, head_chunk], dtype=pl.FP32, value=0.0)
 
-    norm_w_2d = pl.reshape(weights.norm_w, [1, head_dim])
-    for final_block in pl.spmd(max_cmp_writes // packed_rms_tile, name_hint="prefill_idx_c4_rmsnorm_rope"):
-        final_base = final_block * packed_rms_tile
-        cos_b = pl.full([packed_rms_tile, rope_head_dim // 2], dtype=pl.FP32, value=0.0)
-        sin_b = pl.full([packed_rms_tile, rope_head_dim // 2], dtype=pl.FP32, value=0.0)
-        for final_dt in pl.range(packed_rms_tile):
-            final_i = final_base + final_dt
-            write_slot_raw = pl.read(write_dst_map, [0, final_i])
-            if write_slot_raw >= 0:
-                write_pos = pl.read(write_pos_map, [0, final_i])
-                cmp_pos = pl.cast(write_pos + 1 - compress_ratio, pl.INDEX)
-                cos_b[final_dt : final_dt + 1, 0 : rope_head_dim // 2] = pl.cast(
-                    freqs_cos[cmp_pos : cmp_pos + 1, 0 : rope_head_dim // 2],
-                    target_type=pl.FP32,
-                )
-                sin_b[final_dt : final_dt + 1, 0 : rope_head_dim // 2] = pl.cast(
-                    freqs_sin[cmp_pos : cmp_pos + 1, 0 : rope_head_dim // 2],
-                    target_type=pl.FP32,
-                )
-        partial_sq = pl.full([1, packed_rms_tile], dtype=pl.FP32, value=0.0)
-        for k0 in pl.range(0, head_dim, head_tile):
-            kv_rms_chunk = pooled_kv[final_base : final_base + packed_rms_tile, k0 : k0 + head_tile]
-            kv_rms_sq = pl.mul(kv_rms_chunk, kv_rms_chunk)
-            partial_sq = pl.add(partial_sq, pl.reshape(pl.row_sum(kv_rms_sq), [1, packed_rms_tile]))
-        variance = pl.reshape(pl.add(pl.mul(partial_sq, head_dim_inv), eps), [packed_rms_tile, 1])
-        inv_rms = pl.recip(pl.sqrt(variance))
-        for k0 in pl.range(0, nope_dim, head_tile):
-            kv_norm_chunk = pooled_kv[final_base : final_base + packed_rms_tile, k0 : k0 + head_tile]
-            gamma = pl.cast(norm_w_2d[:, k0 : k0 + head_tile], pl.FP32)
-            normed_chunk = pl.col_expand_mul(pl.row_expand_mul(kv_norm_chunk, inv_rms), gamma)
-            normed_kv[final_base : final_base + packed_rms_tile, k0 : k0 + head_tile] = pl.cast(
-                normed_chunk,
-                target_type=pl.BF16,
-                mode="rint",
-            )
-        kv_rope_norm = pooled_kv[final_base : final_base + packed_rms_tile, nope_dim : head_dim]
-        gamma_rope = pl.cast(norm_w_2d[:, nope_dim : head_dim], pl.FP32)
-        rope_normed = pl.col_expand_mul(pl.row_expand_mul(kv_rope_norm, inv_rms), gamma_rope)
-        # A3 interleaved swap-gather (matches decode): single data gather + sign trick instead of
-        # the P0101/P1010 de-interleave gather + rotate + re-interleave scatter.
-        # out[j] = n[j]*cos_il[j] + n[j^1]*sign[j]*sin_il[j]; idx built in-kernel from pl.arange.
-        rope_ones = pl.full([packed_rms_tile, rope_head_dim], dtype=pl.FP32, value=1.0)
-        rope_col = pl.col_expand_mul(rope_ones, pl.cast(pl.arange(0, [1, rope_head_dim], dtype=pl.INT32), target_type=pl.FP32))
-        rope_dup_f = pl.cast(pl.cast(pl.mul(rope_col, 0.5), target_type=pl.INT32, mode="trunc"), target_type=pl.FP32)
-        rope_dup_idx = pl.cast(rope_dup_f, target_type=pl.INT32)                                       # j>>1
-        rope_lane = pl.sub(rope_col, pl.mul(rope_dup_f, 2.0))                                          # j%2
-        rope_swap_idx = pl.cast(pl.sub(pl.add(rope_col, 1.0), pl.mul(rope_lane, 2.0)), target_type=pl.INT32)  # j^1
-        rope_sign = pl.sub(pl.mul(rope_lane, 2.0), 1.0)                                                # [-1,+1,...]
-        cos_il = pl.gather(cos_b, dim=-1, index=rope_dup_idx)
-        sin_il = pl.gather(sin_b, dim=-1, index=rope_dup_idx)
-        swapped = pl.gather(rope_normed, dim=-1, index=rope_swap_idx)
-        rope_rot = pl.add(pl.mul(rope_normed, cos_il), pl.mul(pl.mul(swapped, rope_sign), sin_il))
-        normed_kv[final_base : final_base + packed_rms_tile, nope_dim : head_dim] = pl.cast(
-            rope_rot,
-            target_type=pl.BF16,
-            mode="rint",
-        )
+    prefill_rmsnorm_rope_shim(
+        pooled_kv, weights.norm_w, freqs_cos, freqs_sin, write_dst_map, write_pos_map,
+        normed_kv, max_cmp_writes, packed_rms_tile, head_dim, rope_head_dim, nope_dim,
+        head_tile, compress_ratio, eps, True,
+    )
 
     for final_block in pl.spmd(max_cmp_writes // packed_rms_tile, name_hint="prefill_idx_c4_kv_hadamard"):
         final_base = final_block * packed_rms_tile
