@@ -18,6 +18,7 @@ only the knobs' defaults and the test wrapper's fixture shapes."""
 
 
 import pypto.language as pl
+from compressor import compressor_scatter_shim, kv_score_proj_shim
 
 from packs import CmpState, CmpWeights
 
@@ -125,33 +126,10 @@ def compressor_ratio4(
 
     # Deferred behind the caller's rms_norm dummy barrier: qkv's qr_proj_matmul is the
     # critical path and must win the cores when rms_norm retires.
-    with pl.spmd(
-        bs_pad * out_dim // (mm_b_tile * out_tile), name_hint="kv_score_proj", deps=[late_dep]
-    ) as _kv_score_tid:
-        idx = pl.tile.get_block_idx()
-        global_row0 = (idx // (out_dim // out_tile)) * mm_b_tile
-        o0 = (idx % (out_dim // out_tile)) * out_tile
-        kv_acc = pl.create_tensor([mm_b_tile, out_tile], dtype=pl.FP32)
-        score_acc = pl.create_tensor([mm_b_tile, out_tile], dtype=pl.FP32)
-        for kb in pl.pipeline(0, d // k_tile, stage=2):
-            k0 = kb * k_tile
-            x_rows = pl.min(mm_b_tile, b * s - global_row0)
-            x_tile = pl.slice(x_flat, [mm_b_tile, k_tile], [global_row0, k0], valid_shape=[x_rows, k_tile])
-            # Weights stored transposed [out_dim, d] and consumed via b_trans=True so the
-            # GM->L1 load is a DN2ZN (each [out_tile, k_tile] row is K-contiguous = long
-            # bursts) instead of ND2NZ on [k_tile, out_tile] (K strided = many short
-            # bursts). Cuts the transaction-bound MTE2 cost ~14% busy / ~7% compressor wall.
-            wkv_tile = weights.wkv[o0 : o0 + out_tile, k0 : k0 + k_tile]
-            wgate_tile = weights.wgate[o0 : o0 + out_tile, k0 : k0 + k_tile]
-            if k0 == 0:
-                kv_acc = pl.matmul(x_tile, wkv_tile, out_dtype=pl.FP32, b_trans=True)
-                score_acc = pl.matmul(x_tile, wgate_tile, out_dtype=pl.FP32, b_trans=True)
-            else:
-                kv_acc = pl.matmul_acc(kv_acc, x_tile, wkv_tile, b_trans=True)
-                score_acc = pl.matmul_acc(score_acc, x_tile, wgate_tile, b_trans=True)
-
-        cmp4_kv_proj_pad[global_row0 : global_row0 + mm_b_tile, o0 : o0 + out_tile] = kv_acc
-        cmp4_score_proj_pad[global_row0 : global_row0 + mm_b_tile, o0 : o0 + out_tile] = score_acc
+    kv_score_proj_shim(
+        x_flat, weights.wkv, weights.wgate, cmp4_kv_proj_pad, cmp4_score_proj_pad, late_dep,
+        b * s, d, out_dim, out_tile, bs_pad, mm_b_tile, k_tile,
+    )
 
     # scatter_softmax_pool: per batch, scatter the padded proj rows into cs.state, then
     # online-softmax pool that batch's window into pooled_kv. One region -- each batch's pool
@@ -160,18 +138,11 @@ def compressor_ratio4(
     with pl.at(level=pl.Level.CORE_GROUP, name_hint="scatter_softmax_pool"):
         for c_idx in pl.range(b):
             for s_sc in pl.pipeline(s, stage=2):
-                token_pos = pl.read(position_ids, [c_idx, s_sc])
-                state_row_i64 = pl.read(state_slot_mapping, [c_idx, s_sc])
-                proj_row = c_idx * s + s_sc
-                token_ape_row = pl.cast(token_pos % compress_ratio, target_type=pl.INDEX)
-                if state_row_i64 >= 0:
-                    state_row = pl.cast(state_row_i64, pl.INDEX)
-                    kv_tile = cmp4_kv_proj_pad[proj_row : proj_row + 1, 0 : out_dim]
-                    score_tile = cmp4_score_proj_pad[proj_row : proj_row + 1, 0 : out_dim]
-                    ape_tile = weights.ape[token_ape_row : token_ape_row + 1, 0 : out_dim]
-                    score_tile = pl.add(score_tile, ape_tile)
-                    compress_state_flat[state_row : state_row + 1, 0 : out_dim] = kv_tile
-                    compress_state_flat[state_row : state_row + 1, out_dim : 2 * out_dim] = score_tile
+                compressor_scatter_shim(
+                    cmp4_kv_proj_pad, cmp4_score_proj_pad, weights.ape, position_ids,
+                    state_slot_mapping, compress_state_flat, c_idx, s_sc, s,
+                    compress_ratio, out_dim,
+                )
 
             pad_idx = c_idx
             first_pos_b = pl.read(position_ids, [c_idx, 0])
