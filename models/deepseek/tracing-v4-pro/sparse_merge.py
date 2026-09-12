@@ -22,8 +22,8 @@ shared tail runs. This module owns that tail once, as two atoms:
   chain and the tiling policy both kinds share verbatim.
 
 The two attention kinds previously carried all of this as a verbatim
-~180-line copy (code and tiling identical; only the gather and the
-amax+quant feeding form are kind-specific). The ``proj_b_mm`` cube
+~180-line copy (code and tiling identical; only the ``qk_pv`` gather and
+the rope-table build upstream are kind-specific). The ``proj_b_mm`` cube
 accumulation is unified on the hoisted-first-matmul spelling (the CSA
 copy kept a legacy ``if kb == 0`` select inside the pipeline body).
 
