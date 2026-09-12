@@ -362,6 +362,7 @@ def sparse_attn_hca(
         sparse_blk_mi, sparse_blk_li, sparse_blk_oi,
         attn_sink, rope_cos_il, rope_sin_signed, o_packed,
         t, h, h_tile, heads_per_group, sparse_blocks,
+        False,   # allow_early_resolve: the atom's default dispatch behavior
     )
 
     # ========================================================================

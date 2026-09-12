@@ -59,6 +59,7 @@ def sparse_merge(
     h_tile,
     heads_per_group,
     sparse_blocks,
+    allow_early_resolve=False,
 ):
     """Merge per-block softmax stats, sink-norm, inverse-RoPE, and pack.
 
@@ -76,6 +77,14 @@ def sparse_merge(
     ``nope_dim``) are read from the operands' static shapes. Returns the
     ``merge_norm`` dispatch TaskId so the caller's manual-scope o-proj
     tasks can depend on it.
+
+    Scheduling knob: ``allow_early_resolve`` defaults to the scope's
+    auto-dep behavior (``False``) and is passed through verbatim to the
+    ``merge_norm`` spmd scope — a caller whose dispatch graph wants the
+    early-resolve overlap states it; the default emits the same IR as
+    before the knob existed. Producer edges need no knob: the scope's
+    auto-dep already covers the stats and rope-table producers (explicit
+    deps are union'd with auto-deps, so threading them would add nothing).
     """
     # geometry from the operands' static shapes
     head_dim = pl.tensor.static_dim(sparse_blk_oi, 1)
@@ -91,7 +100,11 @@ def sparse_merge(
     # with-form spmd so the dispatch TaskId (merge_tid) can be an explicit dep of
     # the manual-scope o-proj tasks at the call site (which read merge_norm's
     # o_packed cols).
-    with pl.spmd(t * (h // h_tile), name_hint="merge_norm") as merge_tid:
+    with pl.spmd(
+        t * (h // h_tile),
+        name_hint="merge_norm",
+        allow_early_resolve=allow_early_resolve,
+    ) as merge_tid:
         m_idx = pl.tile.get_block_idx()
         m_t = m_idx // (h // h_tile)
         m_h_idx = m_idx - m_t * (h // h_tile)
@@ -165,14 +178,18 @@ def sparse_merge_shim(
     h_tile,
     heads_per_group,
     sparse_blocks,
+    allow_early_resolve=False,
 ):
     """The jit-inline ABI hop over ``sparse_merge`` (see
     ``quant.int8_row_scales_shim``). The TaskId return is part of the ABI:
-    the caller's manual-scope o-proj tasks depend on it."""
+    the caller's manual-scope o-proj tasks depend on it.
+    ``allow_early_resolve`` is the pass-through scheduling knob (a baked
+    host bool; see ``sparse_merge``)."""
     return sparse_merge(
         sparse_blk_mi, sparse_blk_li, sparse_blk_oi,
         attn_sink, rope_cos_il, rope_sin_signed, o_packed,
         t, h, h_tile, heads_per_group, sparse_blocks,
+        allow_early_resolve,
     )
 
 
