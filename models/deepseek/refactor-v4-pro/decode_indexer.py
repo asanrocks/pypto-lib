@@ -12,6 +12,7 @@ The inner Compressor is invoked via golden_compressor (placeholder)."""
 
 
 import pypto.language as pl
+from quant import int8_quant_ladder_shim
 
 from packs import CmpState, CmpWeights
 
@@ -295,10 +296,7 @@ def indexer(
         qh_scale_quant = pl.reshape(qh_scale_quant_row, [qh_quant_tile, 1])
         for h1 in pl.range(0, idx_head_dim, qh_head_dim_tile):
             qh_q_f32 = qh_acc_gm[o0 : o0 + qh_quant_tile, h1 : h1 + qh_head_dim_tile]
-            qh_q_scaled = pl.row_expand_mul(qh_q_f32, qh_scale_quant)
-            qh_q_i32 = pl.cast(qh_q_scaled, target_type=pl.INT32, mode="rint")
-            qh_q_half = pl.cast(qh_q_i32, target_type=pl.FP16, mode="round")
-            qh_i8 = pl.cast(qh_q_half, target_type=pl.INT8, mode="trunc")
+            qh_i8 = int8_quant_ladder_shim(qh_q_f32, qh_scale_quant)
             qr_hadamard_i8[o0 : o0 + qh_quant_tile, h1 : h1 + qh_head_dim_tile] = qh_i8
 
     x_flat = pl.reshape(x, [tokens, d])

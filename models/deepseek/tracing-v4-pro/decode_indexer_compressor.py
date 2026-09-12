@@ -20,6 +20,7 @@ only the knobs' defaults and the test wrapper's fixture shapes."""
 
 
 import pypto.language as pl
+from quant import int8_quant_ladder_shim, int8_row_scales_shim
 
 from packs import CmpState, CmpWeights
 
@@ -314,15 +315,12 @@ def indexer_compressor(
             pl.cast(kv_final[0 : rms_pad_tile, 0 : head_dim], target_type=pl.BF16, mode="rint"),
             target_type=pl.FP32)
         # amax = max(|x|); abs-based (max(row_max, -row_min) is wrong on signed KV)
-        kv_amax = pl.reshape(pl.row_max(pl.abs(kv_blk_f32)), [1, rms_pad_tile])
-        kv_amax = pl.maximum(kv_amax, pl.full([1, rms_pad_tile], dtype=pl.FP32, value=int8_amax_eps))
-        kv_scale_q_row = pl.div(pl.full([1, rms_pad_tile], dtype=pl.FP32, value=int8_scale_max), kv_amax)
+        kv_scale_q_row, kv_amax = int8_row_scales_shim(
+            kv_blk_f32, rms_pad_tile, int8_amax_eps, int8_scale_max
+        )
         kv_scale_dq_col = pl.reshape(pl.recip(kv_scale_q_row), [rms_pad_tile, 1])
         kv_scale_q_col = pl.reshape(kv_scale_q_row, [rms_pad_tile, 1])
-        kv_scaled = pl.row_expand_mul(kv_blk_f32, kv_scale_q_col)
-        kv_i32 = pl.cast(kv_scaled, target_type=pl.INT32, mode="rint")
-        kv_half = pl.cast(kv_i32, target_type=pl.FP16, mode="round")
-        kv_i8_blk = pl.cast(kv_half, target_type=pl.INT8, mode="trunc")
+        kv_i8_blk = int8_quant_ladder_shim(kv_blk_f32, kv_scale_q_col)
         for inner in pl.range(b):
             c_idx = inner
             first_pos_b = pl.read(position_ids, [c_idx, 0])

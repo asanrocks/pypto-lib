@@ -12,6 +12,7 @@
 import dataclasses
 
 import pypto.language as pl
+from quant import int8_quant_ladder_shim
 
 from packs import Pack
 from config import (FLASH as M, MOE_TOKENS, FP32_NEG_INF,
@@ -184,14 +185,11 @@ def gate(
         ):
             xn_sq_col = xn_scale_buf[t0 : t0 + t_tile, 0:1]
             for xq_b_k in pl.pipeline(0, d, quant_tile, stage=2):
-                xn_q_scaled = pl.row_expand_mul(
+                xn_q_i8 = int8_quant_ladder_shim(
                     xg_buf[t0 : t0 + t_tile, xq_b_k : xq_b_k + quant_tile],
                     xn_sq_col,
                 )
-                xn_q_i32 = pl.cast(xn_q_scaled, pl.INT32, mode="rint")
-                xn_q_half = pl.cast(xn_q_i32, pl.FP16, mode="round")
-                x_norm_i8[t0 : t0 + t_tile, xq_b_k : xq_b_k + quant_tile] = \
-                    pl.cast(xn_q_half, pl.INT8, mode="trunc")
+                x_norm_i8[t0 : t0 + t_tile, xq_b_k : xq_b_k + quant_tile] = xn_q_i8
 
     # Pre-route setup: zero the inactive-token outputs and NEG_INF the biased pad
     # columns so the sort ranks pad experts last. Route write-backs are guarded to

@@ -521,7 +521,7 @@ def sparse_attn_hca(
             ) as q_tid:
                 for qt in pl.pipeline(0, t, quant_token_tile, stage=2):
                     oc_amax = o_r_pad[qt : qt + quant_token_tile, col_g : col_g + o_lora]
-                    g_sq_row, _ = int8_row_scales_shim(
+                    g_sq_row, g_amax = int8_row_scales_shim(
                         oc_amax, quant_token_tile, int8_amax_eps, int8_scale_max
                     )
                     act_scale_dq = pl.assemble(act_scale_dq, pl.recip(g_sq_row), [g, qt])

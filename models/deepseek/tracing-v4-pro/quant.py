@@ -30,6 +30,19 @@ Everything scheduling-relevant stays at the call site: the ``pl.at``/
 ``pl.spmd`` regions, pipelines, and the tensor ``assemble``/store tail are
 per-site decisions, never hoisted here.
 
+Two splice sharp edges, learned the hard way:
+
+* **Call the shim as a plain top-level assignment** (``t = ..._shim(...)``
+  then use ``t``). A shim call nested in an item-assignment RHS, inside a
+  slice of the call result, or inside another call's args survives the
+  pipeline's ``inline_functions`` pass unspliced and breaks codegen ("No
+  codegen registered for operation: ..._shim").
+* **Never unpack a shim result into ``_``.** A local literally named ``_``
+  becomes ``__inlineN`` when its enclosing inline callee is itself spliced
+  into a deeper caller — an illegal auto-name base ("IR auto-name base
+  cannot contain reserved delimiter '__'"). Bind both elements to real
+  names (a dead ``g_amax`` binding is harmless).
+
 The atoms are ``@pl.expand`` bodies (the corpus's shared-block form: the
 body executes and emits at every occurrence — no declaration, no call
 node), each with the matching ``@pl.jit.inline`` shim for expansion-hosted

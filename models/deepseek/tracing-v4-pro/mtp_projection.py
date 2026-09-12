@@ -17,6 +17,7 @@ hidden states with HC lanes: ``[T, HC_MULT, D]``.
 """
 
 import pypto.language as pl
+from quant import int8_quant_ladder_shim
 
 from config import (
     FLASH as M,
@@ -173,13 +174,8 @@ def mtp_projection(
             hidden_sq_col = pl.reshape(hidden_sq_row, [t_tile, 1])
             for k0 in pl.range(0, d, quant_chunk):
                 hidden_q_f32 = hidden_norm[t0 : t0 + t_tile, k0 : k0 + quant_chunk]
-                hidden_q_i32 = pl.cast(
-                    pl.row_expand_mul(hidden_q_f32, hidden_sq_col), target_type=pl.INT32, mode="rint"
-                )
-                hidden_q_half = pl.cast(hidden_q_i32, target_type=pl.FP16, mode="round")
-                hidden_i8 = pl.assemble(
-                    hidden_i8, pl.cast(hidden_q_half, target_type=pl.INT8, mode="trunc"), [t0, k0]
-                )
+                hidden_q_i8 = int8_quant_ladder_shim(hidden_q_f32, hidden_sq_col)
+                hidden_i8 = pl.assemble(hidden_i8, hidden_q_i8, [t0, k0])
             for hc in pl.range(hc_mult):
                 prev_amax = pl.full([1, t_tile], dtype=pl.FP32, value=int8_amax_eps)
                 for ab in pl.range(d_blocks):
@@ -195,13 +191,8 @@ def mtp_projection(
                 for k0 in pl.range(0, d, quant_chunk):
                     prev_k0 = hc * d + k0
                     prev_q_f32 = prev_norm[t0 : t0 + t_tile, prev_k0 : prev_k0 + quant_chunk]
-                    prev_q_i32 = pl.cast(
-                        pl.row_expand_mul(prev_q_f32, prev_sq_col), target_type=pl.INT32, mode="rint"
-                    )
-                    prev_q_half = pl.cast(prev_q_i32, target_type=pl.FP16, mode="round")
-                    prev_i8 = pl.assemble(
-                        prev_i8, pl.cast(prev_q_half, target_type=pl.INT8, mode="trunc"), [t0, prev_k0]
-                    )
+                    prev_q_i8 = int8_quant_ladder_shim(prev_q_f32, prev_sq_col)
+                    prev_i8 = pl.assemble(prev_i8, prev_q_i8, [t0, prev_k0])
     for t0 in pl.parallel(0, t_linear, linear_t_tile):
         for nb in pl.parallel(0, out_blocks, 1):
             with pl.at(level=pl.Level.CORE_GROUP, name_hint="mtp_projection_linear"):

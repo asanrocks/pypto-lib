@@ -21,6 +21,7 @@ shapes."""
 
 
 import pypto.language as pl
+from quant import int8_quant_ladder_shim
 
 from packs import OProj
 
@@ -426,9 +427,8 @@ def prefill_sparse_attn(
                         g_sq_col = pl.reshape(g_sq_row, [quant_token_tile, 1])
                         for k1 in pl.range(0, o_lora, quant_tile):
                             oc = o_r[qt:qt + quant_token_tile, col_g + k1:col_g + k1 + quant_tile]
-                            oq_i32 = pl.cast(pl.row_expand_mul(oc, g_sq_col), target_type=pl.INT32, mode="rint")
-                            oq_half = pl.cast(oq_i32, target_type=pl.FP16, mode="round")
-                            o_r_i8 = pl.assemble(o_r_i8, pl.cast(oq_half, target_type=pl.INT8, mode="trunc"), [qt, col_g + k1])
+                            oq_i8 = int8_quant_ladder_shim(oc, g_sq_col)
+                            o_r_i8 = pl.assemble(o_r_i8, oq_i8, [qt, col_g + k1])
                 quant_tids[g * num_quant_t_chunks + tc] = q_tid
 
         # proj_b_mm[dc, g]: PURE-CUBE INT8 GEMM of group g's contribution to a

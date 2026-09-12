@@ -20,6 +20,7 @@ amax+rescale of the same tokens.
 
 
 import pypto.language as pl
+from quant import int8_quant_ladder_shim
 
 from config import (FLASH as M, MOE_TOKENS, INT8_SCALE_MAX, INT8_AMAX_EPS)
 
@@ -234,15 +235,11 @@ def expert_shared(
                     [row0, k0],
                     valid_shape=[sh_rows_per_block, quant_tile],
                 )
-                h_scaled = pl.row_expand_mul(h_fp32, row_scale_q_col)
-                h_i32 = pl.cast(h_scaled, target_type=pl.INT32, mode="rint")
-                h_fp16 = pl.cast(h_i32, target_type=pl.FP16, mode="round")
+                h_q_i8 = int8_quant_ladder_shim(h_fp32, row_scale_q_col)
                 h_tile_i8[
                     row0 : row0 + sh_rows_per_block,
                     k0 : k0 + quant_tile,
-                ] = pl.cast(h_fp16, target_type=pl.INT8, mode="trunc")[
-                    0:sh_rows_per_block, :
-                ]
+                ] = h_q_i8[0:sh_rows_per_block, :]
 
         # w2 (down) cube matmul -> INT32 GM accumulator.
         y_i32 = pl.create_tensor([sh_m_tile, d], dtype=pl.INT32)
