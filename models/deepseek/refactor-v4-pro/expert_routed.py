@@ -14,7 +14,7 @@ into ``expert_shared.py``; both kernels are composed in ``moe.py``.
 
 
 import pypto.language as pl
-from quant import int8_quant_ladder_shim
+from quant import int8_amax_fold_shim, int8_quant_ladder_shim
 
 from config import (FLASH as M, DECODE_BATCH, DECODE_SEQ, INT8_SCALE_MAX, INT8_AMAX_EPS,
                     EP_WORLD_SIZE, RECV_MAX)
@@ -190,9 +190,7 @@ def expert_routed(
                 eh_amax = pl.full([1, recv_tile], dtype=pl.FP32, value=int8_amax_eps)
                 for k0 in pl.pipeline(0, moe_inter, quant_tile, stage=2):
                     eh_a_f32 = h_tile_fp32[:, k0 : k0 + quant_tile]
-                    eh_a_abs = pl.maximum(eh_a_f32, pl.neg(eh_a_f32))
-                    eh_a_max = pl.reshape(pl.row_max(eh_a_abs), [1, recv_tile])
-                    eh_amax = pl.maximum(eh_amax, eh_a_max)
+                    eh_amax = int8_amax_fold_shim(eh_a_f32, eh_amax, recv_tile)
                 eh_sq_row = pl.div(
                     pl.full([1, recv_tile], dtype=pl.FP32, value=int8_scale_max), eh_amax
                 )

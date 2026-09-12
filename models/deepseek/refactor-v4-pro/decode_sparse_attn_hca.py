@@ -23,7 +23,7 @@ shapes."""
 import pypto.language as pl
 
 from packs import OProj
-from quant import int8_quant_ladder_shim, int8_row_scales_shim
+from quant import int8_quant_ladder_shim, int8_row_scales_shim, int8_zero_shim
 
 from config import (
     FLASH as M,
@@ -529,8 +529,7 @@ def sparse_attn_hca(
                     oq_i8 = int8_quant_ladder_shim(oc_q, g_sq_col)
                     o_r_i8_pad = pl.assemble(o_r_i8_pad, oq_i8, [qt, col_g])
                     if t_pad > t:
-                        zero_half = pl.full([t_pad - t, o_lora], dtype=pl.FP16, value=0.0)
-                        zero_i8 = pl.cast(zero_half, target_type=pl.INT8, mode="trunc")
+                        zero_i8 = int8_zero_shim(t_pad - t, o_lora)
                         o_r_i8_pad = pl.assemble(o_r_i8_pad, zero_i8, [t, col_g])
 
             # One proj_b SPMD grid per output group.

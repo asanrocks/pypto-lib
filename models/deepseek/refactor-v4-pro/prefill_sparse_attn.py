@@ -21,7 +21,7 @@ shapes."""
 
 
 import pypto.language as pl
-from quant import int8_quant_ladder_shim
+from quant import int8_amax_fold_shim, int8_quant_ladder_shim
 
 from packs import OProj
 
@@ -426,7 +426,7 @@ def prefill_sparse_attn(
                         g_amax = pl.full([1, quant_token_tile], dtype=pl.FP32, value=int8_amax_eps)
                         for k1 in pl.range(0, o_lora, quant_tile):
                             oc = o_r[qt:qt + quant_token_tile, col_g + k1:col_g + k1 + quant_tile]
-                            g_amax = pl.maximum(g_amax, pl.reshape(pl.row_max(pl.maximum(oc, pl.neg(oc))), [1, quant_token_tile]))
+                            g_amax = int8_amax_fold_shim(oc, g_amax, quant_token_tile)
                         g_sq_row = pl.div(pl.full([1, quant_token_tile], dtype=pl.FP32, value=int8_scale_max), g_amax)
                         act_scale_dq = pl.assemble(act_scale_dq, pl.recip(g_sq_row), [g, qt])
                         g_sq_col = pl.reshape(g_sq_row, [quant_token_tile, 1])

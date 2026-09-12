@@ -20,7 +20,7 @@ only the knobs' defaults and the test wrapper's fixture shapes."""
 
 
 import pypto.language as pl
-from quant import int8_quant_ladder_shim, int8_row_scales_shim
+from quant import int8_quant_ladder_shim, int8_row_scales_shim, int8_zero_shim
 
 from packs import CmpState, CmpWeights
 
@@ -561,8 +561,8 @@ def prefill_indexer_compressor_test(
                 kv[kv_i : kv_i + 1, 0:HEAD_DIM] = idx_kv_cache_flat[src_row : src_row + 1, 0:HEAD_DIM]
             else:
                 # INT8 zero via the fp16->int8 cast (a direct pl.full INT8 hits an i8 texpands wall)
-                kv[kv_i : kv_i + 1, 0:HEAD_DIM] = pl.cast(
-                    pl.full([1, HEAD_DIM], dtype=pl.FP16, value=0.0), target_type=pl.INT8, mode="trunc")
+                kv_zero = int8_zero_shim(1, HEAD_DIM)
+                kv[kv_i : kv_i + 1, 0:HEAD_DIM] = kv_zero
     return kv, compress_state, idx_kv_cache, idx_kv_scale
 
 

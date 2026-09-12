@@ -125,3 +125,44 @@ def int8_quant_ladder_shim(x: pl.Tensor, scale_col: pl.Tensor):
     """The jit-inline ABI hop over ``int8_quant_ladder`` (see
     ``int8_row_scales_shim``)."""
     return int8_quant_ladder(x, scale_col)
+
+
+@pl.expand
+def int8_amax_fold(x, acc, rows):
+    """Fold one column-chunk into a running per-row amax accumulator.
+
+    Contract: ``x`` is a staged ``[rows, cols]`` FP32 chunk of the row being
+    scanned and ``acc`` the running ``[1, rows]`` accumulator (seeded with
+    ``amax_eps`` at the site); returns the updated accumulator. The sites
+    whose row width exceeds one tile chunk the scan and fold chunk by chunk;
+    the single-shot ``int8_row_scales`` serves the full-width case.
+    """
+    x_abs = pl.abs(x)
+    x_row_max = pl.reshape(pl.row_max(x_abs), [1, rows])
+    return pl.maximum(acc, x_row_max)
+
+
+@pl.jit.inline
+def int8_amax_fold_shim(x: pl.Tensor, acc: pl.Tensor, rows):
+    """The jit-inline ABI hop over ``int8_amax_fold`` (see
+    ``int8_row_scales_shim``)."""
+    return int8_amax_fold(x, acc, rows)
+
+
+@pl.expand
+def int8_zero(rows, cols):
+    """An INT8 zero tile — via the FP16->INT8 cast, not a direct pl.full.
+
+    A direct ``pl.full`` INT8 hits an i8 texpands wall; the FP16 zero +
+    ``trunc`` cast is the workaround. Used for pad-row zero-fills beside
+    quantized buffers.
+    """
+    zero_half = pl.full([rows, cols], dtype=pl.FP16, value=0.0)
+    return pl.cast(zero_half, target_type=pl.INT8, mode="trunc")
+
+
+@pl.jit.inline
+def int8_zero_shim(rows, cols):
+    """The jit-inline ABI hop over ``int8_zero`` (see
+    ``int8_row_scales_shim``)."""
+    return int8_zero(rows, cols)

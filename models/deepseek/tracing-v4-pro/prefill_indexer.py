@@ -13,7 +13,7 @@ indices consumed by packed CSA prefill sparse attention.
 """
 
 import pypto.language as pl
-from quant import int8_quant_ladder_shim
+from quant import int8_amax_fold_shim, int8_quant_ladder_shim
 
 
 from config import (
@@ -231,9 +231,7 @@ def prefill_indexer(
             qh_amax = pl.full([1, QH_QUANT_ROW_TILE], dtype=pl.FP32, value=INT8_AMAX_EPS)
             for h0 in pl.range(0, idx_head_dim, HEAD_DIM_TILE):
                 qh_a_f32 = qh_acc[0 : QH_QUANT_ROW_TILE, h0 : h0 + HEAD_DIM_TILE]
-                qh_a_abs = pl.maximum(qh_a_f32, pl.neg(qh_a_f32))
-                qh_a_max = pl.reshape(pl.row_max(qh_a_abs), [1, QH_QUANT_ROW_TILE])
-                qh_amax = pl.maximum(qh_amax, qh_a_max)
+                qh_amax = int8_amax_fold_shim(qh_a_f32, qh_amax, QH_QUANT_ROW_TILE)
             qh_scale_quant_row = pl.div(pl.full([1, QH_QUANT_ROW_TILE], dtype=pl.FP32, value=INT8_SCALE_MAX), qh_amax)
             qh_scale_dq = pl.reshape(pl.recip(qh_scale_quant_row), [QH_QUANT_ROW_TILE, 1])
             qr_hadamard_scale_dq[o0 + ro : o0 + ro + QH_QUANT_ROW_TILE, :] = qh_scale_dq
