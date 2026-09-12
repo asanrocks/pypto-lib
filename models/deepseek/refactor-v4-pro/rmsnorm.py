@@ -35,7 +35,7 @@ assert (PREFILL_BATCH * PREFILL_SEQ) % T_TILE == 0
 
 
 @pl.expand
-def rms_norm(x, norm_w, x_normed, eps=EPS, d_tile=D_TILE, t_tile=T_TILE):
+def rms_norm(x: pl.Tensor[[T_DYN, D], pl.BF16], norm_w: pl.Tensor[[D], pl.BF16], x_normed: pl.Tensor[[T_DYN, D], pl.BF16], eps: float =EPS, d_tile: int =D_TILE, t_tile: int =T_TILE):
     """Normalize token-major activations as an expansion entrance.
 
     Contract: ``x``/``x_normed`` are ``[T, d]``, ``norm_w`` is ``[d]``, all

@@ -24,6 +24,8 @@ in the orchestrator: they run once, before the loop, and hoisting them into
 the loop body would duplicate the alloc per rank.
 """
 
+from typing import Any
+from collections.abc import Callable
 import pypto.language as pl
 import pypto.language.distributed as pld
 
@@ -31,7 +33,7 @@ __all__ = ["rank_loop"]
 
 
 @pl.expand
-def rank_loop(body):
+def rank_loop(body: Callable[..., Any]):
     """Execute ``body(r)`` once per rank of the distributed world."""
     for r in pl.range(pld.world_size()):
         body(r)

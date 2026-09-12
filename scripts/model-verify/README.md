@@ -87,16 +87,27 @@ baseline edit re-goldens the entrance closure of what it touched. See
 this directory (the harness itself) and the refactored corpus (the verified
 target). The config disables only the mechanical `reportUnknown*` family —
 Unknown types seed at the `pl.*` library surface, and annotation labor
-there is noise, not signal. Two DSL classes are collapsed by the wrapper,
-never failures: kernel signatures (`@pl.expand`/`@pl.jit`/... parameters are
-untyped by language design — typing flows from values) and diagnostics on
-`# noqa` lines (already-documented deliberate exceptions).
+there is noise, not signal. One DSL class is collapsed by the wrapper,
+never a failure: diagnostics on `# noqa` lines (already-documented
+deliberate exceptions).
 
-Everything else is ratcheted against `typing_baseline.txt`: a per-(file,
-rule) tolerated count that may only shrink. Fix diagnostics, re-run
-`typecheck.py --update`, and commit the shrunk baseline alongside the fix.
-The check has already paid for itself once: it caught a latent `NameError`
-in `qkv_proj_rope`'s golden (`NOPE_DIM`/`ROPE_HALF` used but never defined).
+**Kernel arguments are annotated and enforced** — every parameter of a
+traced kernel (`@pl.expand` / `@pl.jit` / ...) carries an honest type:
+tensor operands as `pl.Tensor` (shape/dtype live in the contract docstring
+and are read from the operands' static shapes at trace time), staged
+scalars as `pl.Scalar[...]`, packs as the pack class, composition
+callables as `Callable`, host knobs as `int`/`float`/`bool`. The
+vocabulary mirrors the jit ABI's world rule: on `@pl.jit` defs a plain
+`int`/`float` annotation keeps the parameter a baked host knob; a facade
+class annotation makes it a runtime param — the wrapper cannot verify
+that rule, review does.
+
+The residue is ratcheted per (file, rule) against `typing_baseline.txt`:
+host/fixture annotation debt (goldens, spec builders, torch reference
+helpers). Counts may only shrink; `--update` rewrites after a fix.
+The check has already paid for itself once: it caught a latent
+`NameError` in `qkv_proj_rope`'s golden (`NOPE_DIM`/`ROPE_HALF` used but
+never defined).
 
 Ruff (the repo `ruff.toml`, pyflakes rules) runs over the same surface and
 is expected fully green.

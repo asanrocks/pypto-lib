@@ -19,18 +19,23 @@ surface (facades, dynamic extents, partial stubs), and per-site
 annotation labor there is noise, not signal — the same classification
 pypto-2's ``report_surface_gaps.py`` applies to its strict scans.
 
-Two DSL-specific classes are collapsed by this wrapper (reported as
-``known``, never failures):
+One DSL-specific class is collapsed by this wrapper (reported as
+``known``, never a failure):
 
-* **kernel signatures** — ``reportMissingParameterType`` on parameters of
-  traced kernel defs (``@pl.expand`` / ``@pl.jit`` / ``@pl.function`` /
-  ``@pl.program``). Kernel parameters are untyped *by language design*:
-  typing flows from values, and annotations play no role in expansion
-  (``docs/design/03-entrance.md`` §7); where annotations are the IR ABI
-  (the jit shims) the corpus already writes them.
 * **noqa lines** — a diagnostic on a line carrying a ruff ``# noqa``
   marks a deliberate exception the corpus already documents (e.g. the
   dead-reference specialization hooks moe.py keeps for ``@pl.jit``).
+
+Kernel signatures are *enforced*, not collapsed: every parameter of a
+traced kernel (``@pl.expand`` / ``@pl.jit`` / ``@pl.function`` /
+``@pl.program``) carries an honest annotation — tensors as ``pl.Tensor``
+(shape/dtype live in the contract docstring and are read from the
+operands' static shapes at trace time), staged scalars as
+``pl.Scalar[...]``, packs as the pack class, composition callables as
+``Callable``, host knobs as ``int``/``float``/``bool``. The annotation
+vocabulary mirrors the jit ABI's world rule: on ``@pl.jit`` defs a
+plain annotation keeps the param a baked host knob — the wrapper cannot
+verify that rule, review does.
 
 Everything else — missing annotations on host/fixture code, genuine type
 errors, unused bindings, latent NameErrors — is checked against a
@@ -49,7 +54,6 @@ The baseline corpus is excluded: it is the IR-locked reference (edited
 only through the mirror protocol), so its typing debt is not actionable.
 """
 
-import ast
 import json
 import pathlib
 import re
@@ -63,28 +67,6 @@ CONFIG = REPO_ROOT / "pyrightconfig.modelverify.json"
 BASELINE = pathlib.Path(__file__).resolve().parent / "typing_baseline.txt"
 
 KERNEL_DECORATORS = ("expand", "jit", "pl.function", "pl.program")
-
-# rules whose kernel-signature occurrences are by-design (see module docstring)
-SIGNATURE_RULES = {"reportMissingParameterType", "reportMissingTypeArgument"}
-
-
-def _kernel_signatures(path: pathlib.Path) -> list[tuple[int, int]]:
-    """(def line, first-body-statement line) spans of traced-kernel defs.
-
-    Only the signature lines — a nested host helper inside a kernel body is
-    ordinary code and its missing annotations stay failures.
-    """
-    try:
-        tree = ast.parse(path.read_text())
-    except (OSError, SyntaxError):
-        return []
-    spans = []
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            dumped = " ".join(ast.dump(d) for d in node.decorator_list)
-            if any(tok in dumped for tok in KERNEL_DECORATORS) and node.body:
-                spans.append((node.lineno, node.body[0].lineno))
-    return spans
 
 
 def _line_has_noqa(path: pathlib.Path, line: int) -> bool:
@@ -130,18 +112,11 @@ def main() -> int:
         return 2
     diag: list[dict[str, Any]] = json.loads(proc.stdout)["generalDiagnostics"]
 
-    spans: dict[pathlib.Path, list[tuple[int, int]]] = {}
     failures: list[dict[str, Any]] = []
     known = Counter()
     for d in diag:
         path = pathlib.Path(d["file"])
         line = d["range"]["start"]["line"] + 1  # pyright JSON is 0-based
-        if path not in spans:
-            spans[path] = _kernel_signatures(path)
-        in_signature = any(a <= line <= b for a, b in spans[path])
-        if d.get("rule") in SIGNATURE_RULES and in_signature:
-            known["kernel signature (untyped by design)"] += 1
-            continue
         if _line_has_noqa(path, line):
             known["noqa'd line"] += 1
             continue

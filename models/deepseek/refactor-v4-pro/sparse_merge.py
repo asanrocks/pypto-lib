@@ -47,19 +47,19 @@ from quant import int8_quant_ladder_shim, int8_row_scales_shim, int8_zero_shim
 
 @pl.expand
 def sparse_merge(
-    sparse_blk_mi,
-    sparse_blk_li,
-    sparse_blk_oi,
-    attn_sink,
-    rope_cos_il,
-    rope_sin_signed,
-    o_packed,
-    t,
-    h,
-    h_tile,
-    heads_per_group,
-    sparse_blocks,
-    allow_early_resolve=False,
+    sparse_blk_mi: pl.Tensor,
+    sparse_blk_li: pl.Tensor,
+    sparse_blk_oi: pl.Tensor,
+    attn_sink: pl.Tensor,
+    rope_cos_il: pl.Tensor,
+    rope_sin_signed: pl.Tensor,
+    o_packed: pl.Tensor,
+    t: int,
+    h: int,
+    h_tile: int,
+    heads_per_group: int,
+    sparse_blocks: int,
+    allow_early_resolve: bool =False,
 ):
     """Merge per-block softmax stats, sink-norm, inverse-RoPE, and pack.
 
@@ -173,12 +173,12 @@ def sparse_merge_shim(
     rope_cos_il: pl.Tensor,
     rope_sin_signed: pl.Tensor,
     o_packed: pl.Tensor,
-    t,
-    h,
-    h_tile,
-    heads_per_group,
-    sparse_blocks,
-    allow_early_resolve=False,
+    t: int,
+    h: int,
+    h_tile: int,
+    heads_per_group: int,
+    sparse_blocks: int,
+    allow_early_resolve: bool =False,
 ):
     """The jit-inline ABI hop over ``sparse_merge`` (see
     ``quant.int8_row_scales_shim``). The TaskId return is part of the ABI:
@@ -195,15 +195,15 @@ def sparse_merge_shim(
 
 @pl.expand
 def sparse_oproj(
-    o_packed,
-    wo_a,
-    wo_b,
-    wo_b_scale,
-    attn_out,
-    merge_tid,
-    t,
-    int8_amax_eps=INT8_AMAX_EPS,
-    int8_scale_max=INT8_SCALE_MAX,
+    o_packed: pl.Tensor,
+    wo_a: pl.Tensor,
+    wo_b: pl.Tensor,
+    wo_b_scale: pl.Tensor,
+    attn_out: pl.Tensor,
+    merge_tid: pl.Scalar[pl.TASK_ID],
+    t: int,
+    int8_amax_eps: float =INT8_AMAX_EPS,
+    int8_scale_max: float =INT8_SCALE_MAX,
 ):
     """The grouped INT8 output projection over ``sparse_merge``'s operand.
 
@@ -428,9 +428,9 @@ def sparse_oproj_shim(
     wo_b_scale: pl.Tensor,
     attn_out: pl.Tensor,
     merge_tid: pl.Scalar[pl.TASK_ID],
-    t,
-    int8_amax_eps,
-    int8_scale_max,
+    t: int,
+    int8_amax_eps: float,
+    int8_scale_max: float,
 ):
     """The jit-inline ABI hop over ``sparse_oproj`` (see
     ``quant.int8_row_scales_shim``). ``merge_tid`` is ``sparse_merge``'s
@@ -444,13 +444,13 @@ def sparse_oproj_shim(
 
 @pl.expand
 def rope_interleave_tables(
-    freqs_cos,
-    freqs_sin,
-    rope_cos_il,
-    rope_sin_signed,
-    t,
-    half_rope,
-    rope_tile=16,
+    freqs_cos: pl.Tensor,
+    freqs_sin: pl.Tensor,
+    rope_cos_il: pl.Tensor,
+    rope_sin_signed: pl.Tensor,
+    t: int,
+    half_rope: int,
+    rope_tile: int =16,
 ):
     """The head-invariant interleaved inverse-RoPE tables, as an expansion
     entrance (one half-table tile per spmd block).
@@ -490,9 +490,9 @@ def rope_interleave_tables_shim(
     freqs_sin: pl.Tensor,
     rope_cos_il: pl.Tensor,
     rope_sin_signed: pl.Tensor,
-    t,
-    half_rope,
-    rope_tile=16,
+    t: int,
+    half_rope: int,
+    rope_tile: int =16,
 ):
     """The jit-inline ABI hop over ``rope_interleave_tables`` (see
     ``quant.int8_row_scales_shim``)."""

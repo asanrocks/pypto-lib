@@ -15,6 +15,8 @@ Companion files: attention_csa_draft.py (ratio=4)
                  attention_hca_draft.py (ratio=128)."""
 
 
+from typing import Any
+from collections.abc import Callable
 import dataclasses
 
 import pypto.language as pl
@@ -91,20 +93,20 @@ LAYOUT = Layout(
 
 @pl.expand
 def attention_swa(
-    hc_pre_fn,
-    rms_fn,
-    qkv_fn,
-    sparse_attn_fn,
-    hc_post_fn,
-    x_hc,
-    hc,
-    qkv,
-    swa_kv,
-    attn_sink,
-    o,
-    x_out,
-    batch=B,
-    seq=S,
+    hc_pre_fn: Callable[..., Any],
+    rms_fn: Callable[..., Any],
+    qkv_fn: Callable[..., Any],
+    sparse_attn_fn: Callable[..., Any],
+    hc_post_fn: Callable[..., Any],
+    x_hc: pl.Tensor[[T, HC_MULT, D], pl.FP32],
+    hc: HcMix,
+    qkv: QkvRope,
+    swa_kv: SwaKv,
+    attn_sink: pl.Tensor[[H], pl.FP32],
+    o: OProj,
+    x_out: pl.Tensor[[T, HC_MULT, D], pl.FP32],
+    batch: int =B,
+    seq: int =S,
 ):
     """The SWA (ratio-0) decode attention block, as an expansion entrance
     (the jit-shim hop over nested expansion callees).

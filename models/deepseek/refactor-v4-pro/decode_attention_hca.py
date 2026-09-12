@@ -14,6 +14,8 @@ Companion files: attention_swa.py (ratio=0)
                  attention_csa_draft.py (ratio=4)."""
 
 
+from typing import Any
+from collections.abc import Callable
 import dataclasses
 
 import pypto.language as pl
@@ -161,29 +163,29 @@ class HcaKindView(Pack):
 
 @pl.expand
 def attention_hca(
-    hc_pre_fn,
-    rms_fn,
-    qkv_fn,
-    compressor_fn,
-    sparse_attn_fn,
-    hc_post_fn,
-    x_hc,
-    hc,
-    qkv,
-    cmp_w,
-    cmp_state,
-    pools,
-    slots,
-    meta,
-    attn_sink,
-    o,
-    x_out,
-    batch=B,
-    seq=S,
-    cmp_topk=HCA_CMP_TOPK,
-    topk_limit=HCA_TOPK_LIMIT,
-    topk_token_tile=HCA_TOPK_TOKEN_TILE,
-    wb_token_tile=HCA_WB_TOKEN_TILE,
+    hc_pre_fn: Callable[..., Any],
+    rms_fn: Callable[..., Any],
+    qkv_fn: Callable[..., Any],
+    compressor_fn: Callable[..., Any],
+    sparse_attn_fn: Callable[..., Any],
+    hc_post_fn: Callable[..., Any],
+    x_hc: pl.Tensor[[T, HC_MULT, D], pl.FP32],
+    hc: HcMix,
+    qkv: QkvRope,
+    cmp_w: CmpWeights,
+    cmp_state: CmpState,
+    pools: KvPools,
+    slots: HcaSlots,
+    meta: SeqMeta,
+    attn_sink: pl.Tensor[[H], pl.FP32],
+    o: OProj,
+    x_out: pl.Tensor[[T, HC_MULT, D], pl.FP32],
+    batch: int =B,
+    seq: int =S,
+    cmp_topk: int =HCA_CMP_TOPK,
+    topk_limit: float =HCA_TOPK_LIMIT,
+    topk_token_tile: int =HCA_TOPK_TOKEN_TILE,
+    wb_token_tile: int =HCA_WB_TOKEN_TILE,
 ):
     """The HCA (ratio-128) decode attention block, as an expansion entrance
     (the jit-shim hop over nested expansion callees).

@@ -69,18 +69,18 @@ assert WIN == ATTN_K_TILE, f"SWA decode expects WIN ({WIN}) == ATTN_K_TILE ({ATT
 
 @pl.expand
 def sparse_attn_swa(
-    q,
-    ori_kv_flat,
-    swa_indices,
-    sparse_bias,
-    attn_sink,
-    freqs_cos,
-    freqs_sin,
-    o_proj,
-    attn_out,
-    softmax_scale=SOFTMAX_SCALE,
-    int8_scale_max=INT8_SCALE_MAX,
-    int8_amax_eps=INT8_AMAX_EPS,
+    q: pl.Tensor[[T, H, HEAD_DIM], pl.BF16],
+    ori_kv_flat: pl.Tensor[[ORI_BLOCK_NUM * BLOCK_SIZE, HEAD_DIM], pl.BF16],
+    swa_indices: pl.Tensor[[T, WIN], pl.INT32],
+    sparse_bias: pl.Tensor[[T, PADDED_TOPK], pl.FP32],
+    attn_sink: pl.Tensor[[H], pl.FP32],
+    freqs_cos: pl.Tensor[[T, ROPE_DIM], pl.BF16],
+    freqs_sin: pl.Tensor[[T, ROPE_DIM], pl.BF16],
+    o_proj: OProj,
+    attn_out: pl.Tensor[[T, D], pl.BF16],
+    softmax_scale: float =SOFTMAX_SCALE,
+    int8_scale_max: float =INT8_SCALE_MAX,
+    int8_amax_eps: float =INT8_AMAX_EPS,
 ):
     """Sliding-window sparse attention + grouped INT8 o_proj, as an expansion
     entrance (the body emits at each call site; the flat jit-inline ABI is

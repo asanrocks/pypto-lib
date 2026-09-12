@@ -27,6 +27,8 @@ surface.
 """
 
 
+from typing import Any
+from collections.abc import Callable
 import dataclasses
 
 import pypto.language as pl
@@ -218,32 +220,32 @@ class CsaKindView(Pack):
 
 @pl.expand
 def attention_csa(
-    hc_pre_fn,
-    rms_fn,
-    qkv_fn,
-    compressor_fn,
-    indexer_fn,
-    sparse_attn_fn,
-    hc_post_fn,
-    x_hc,
-    hc,
-    qkv,
-    cmp_w,
-    cmp_state,
-    idx_w,
-    inner_w,
-    inner_state,
-    pools,
-    idx,
-    slots,
-    meta,
-    attn_sink,
-    o,
-    x_out,
-    batch=B,
-    seq=S,
-    score_len=INDEXER_SCORE_LEN,
-    wb_token_tile=CSA_WB_TOKEN_TILE,
+    hc_pre_fn: Callable[..., Any],
+    rms_fn: Callable[..., Any],
+    qkv_fn: Callable[..., Any],
+    compressor_fn: Callable[..., Any],
+    indexer_fn: Callable[..., Any],
+    sparse_attn_fn: Callable[..., Any],
+    hc_post_fn: Callable[..., Any],
+    x_hc: pl.Tensor[[T, HC_MULT, D], pl.FP32],
+    hc: HcMix,
+    qkv: QkvRope,
+    cmp_w: CmpWeights,
+    cmp_state: CmpState,
+    idx_w: IdxWeights,
+    inner_w: CmpWeights,
+    inner_state: CmpState,
+    pools: KvPools,
+    idx: IdxKv,
+    slots: CsaSlots,
+    meta: SeqMeta,
+    attn_sink: pl.Tensor[[H], pl.FP32],
+    o: OProj,
+    x_out: pl.Tensor[[T, HC_MULT, D], pl.FP32],
+    batch: int =B,
+    seq: int =S,
+    score_len: int =INDEXER_SCORE_LEN,
+    wb_token_tile: int =CSA_WB_TOKEN_TILE,
 ):
     """The CSA (ratio-4) decode attention block, as an expansion entrance
     (the jit-shim hop over nested expansion callees).

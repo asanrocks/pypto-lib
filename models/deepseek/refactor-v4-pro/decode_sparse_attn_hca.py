@@ -99,22 +99,22 @@ assert WIN == ATTN_K_TILE, f"HCA window tile requires WIN ({WIN}) == ATTN_K_TILE
 
 @pl.expand
 def sparse_attn_hca(
-    q,
-    ori_kv_flat,
-    window_swa_indices,
-    cmp_kv_flat,
-    cmp_block_table,
-    cmp_sparse_indices,
-    attn_sink,
-    freqs_cos,
-    freqs_sin,
-    o_proj,
-    attn_out,
-    s=S,
-    softmax_scale=SOFTMAX_SCALE,
-    block_size=BLOCK_SIZE,
-    int8_scale_max=INT8_SCALE_MAX,
-    int8_amax_eps=INT8_AMAX_EPS,
+    q: pl.Tensor[[T, H, HEAD_DIM], pl.BF16],
+    ori_kv_flat: pl.Tensor[[ORI_BLOCK_NUM * BLOCK_SIZE, HEAD_DIM], pl.BF16],
+    window_swa_indices: pl.Tensor[[T, WIN], pl.INT32],
+    cmp_kv_flat: pl.Tensor[[CMP_BLOCK_NUM * BLOCK_SIZE, HEAD_DIM], pl.BF16],
+    cmp_block_table: pl.Tensor[[B, CMP_MAX_BLOCKS], pl.INT32],
+    cmp_sparse_indices: pl.Tensor[[T, CMP_TOPK], pl.INT32],
+    attn_sink: pl.Tensor[[H], pl.FP32],
+    freqs_cos: pl.Tensor[[T, ROPE_DIM], pl.BF16],
+    freqs_sin: pl.Tensor[[T, ROPE_DIM], pl.BF16],
+    o_proj: OProj,
+    attn_out: pl.Tensor[[T, D], pl.BF16],
+    s: int =S,
+    softmax_scale: float =SOFTMAX_SCALE,
+    block_size: int =BLOCK_SIZE,
+    int8_scale_max: float =INT8_SCALE_MAX,
+    int8_amax_eps: float =INT8_AMAX_EPS,
 ):
     """HCA sparse attention + grouped INT8 o_proj, as an expansion entrance
     (the body emits at each call site; the flat jit-inline ABI is gone —

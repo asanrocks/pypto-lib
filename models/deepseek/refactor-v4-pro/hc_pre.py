@@ -146,7 +146,7 @@ assert D % D_SPMD == 0 and D_SPMD % D_CHUNK == 0
 
 
 @pl.expand
-def _hc_pre_syncall(x, hc_fn, hc_scale, hc_base, x_mixed, post, comb, sinkhorn_iters=HC_SINKHORN_ITER, hc_eps=HC_EPS, norm_eps=NORM_EPS, num_cores=NUM_CORES):
+def _hc_pre_syncall(x: pl.Tensor[[T_DYN, HC_MULT, D], pl.FP32], hc_fn: pl.Tensor[[MIX_HC, HC_DIM], pl.FP32], hc_scale: pl.Tensor[[3], pl.FP32], hc_base: pl.Tensor[[MIX_HC], pl.FP32], x_mixed: pl.Out[pl.Tensor[[T_DYN, D], pl.BF16]], post: pl.Out[pl.Tensor[[T_DYN, HC_MULT], pl.FP32]], comb: pl.Out[pl.Tensor[[T_DYN, HC_MULT * HC_MULT], pl.FP32]], sinkhorn_iters: int =HC_SINKHORN_ITER, hc_eps: float =HC_EPS, norm_eps: float =NORM_EPS, num_cores: int =NUM_CORES):
     hc_mult = pl.tensor.static_dim(x, 1)
     d = pl.tensor.static_dim(x, 2)
     mix_hc = pl.tensor.static_dim(hc_fn, 0)
@@ -431,7 +431,7 @@ def _hc_pre_syncall(x, hc_fn, hc_scale, hc_base, x_mixed, post, comb, sinkhorn_i
     return
 
 @pl.expand
-def _hc_pre_separate(x, hc_fn, hc_scale, hc_base, x_mixed, post, comb, sinkhorn_iters=HC_SINKHORN_ITER, hc_eps=HC_EPS, norm_eps=NORM_EPS, num_cores=NUM_CORES):
+def _hc_pre_separate(x: pl.Tensor[[T_DYN, HC_MULT, D], pl.FP32], hc_fn: pl.Tensor[[MIX_HC, HC_DIM], pl.FP32], hc_scale: pl.Tensor[[3], pl.FP32], hc_base: pl.Tensor[[MIX_HC], pl.FP32], x_mixed: pl.Out[pl.Tensor[[T_DYN, D], pl.BF16]], post: pl.Out[pl.Tensor[[T_DYN, HC_MULT], pl.FP32]], comb: pl.Out[pl.Tensor[[T_DYN, HC_MULT * HC_MULT], pl.FP32]], sinkhorn_iters: int =HC_SINKHORN_ITER, hc_eps: float =HC_EPS, norm_eps: float =NORM_EPS, num_cores: int =NUM_CORES):
     """Multi-scope (separate-task) hc_pre -- the pre-#684 structure, applied to ALL T.
 
     Identical math to _hc_pre_syncall, but each work-type is its OWN pl.spmd task instead
@@ -836,7 +836,7 @@ if __name__ == "__main__":
     # Select the implementation for this run: set the flag, then rebind the module-global
     # `hc_pre` to the chosen inline kernel BEFORE run_jit traces hc_pre_test (which resolves
     # `hc_pre` from the module namespace at trace time).
-    HC_PRE_IMPL = args.impl
+    HC_PRE_IMPL = args.impl  # noqa: PYRIGHT[reportConstantRedefinition] — the __main__ --impl rebind is the point
     hc_pre = _bind_hc_pre()
     print(f"hc_pre implementation: {HC_PRE_IMPL}")
 

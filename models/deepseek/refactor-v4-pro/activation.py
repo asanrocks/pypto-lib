@@ -24,7 +24,7 @@ import pypto.language as pl
 
 
 @pl.expand
-def swiglu_limited(gate, up, limit=0.0):
+def swiglu_limited(gate: pl.Tensor, up: pl.Tensor, limit: float =0.0):
     """Bounded SwiGLU: ``gate`` clipped to ``(-inf, limit]`` and ``up`` to
     ``[-limit, limit]``, then ``gate * sigmoid(gate) * up``.
 
@@ -42,7 +42,7 @@ def swiglu_limited(gate, up, limit=0.0):
 
 
 @pl.jit.inline
-def swiglu_limited_shim(gate: pl.Tensor, up: pl.Tensor, limit=0.0):
+def swiglu_limited_shim(gate: pl.Tensor, up: pl.Tensor, limit: float =0.0):
     """The jit-inline ABI hop over ``swiglu_limited``.
 
     A host expansion body cannot call another expansion (one expansion at a

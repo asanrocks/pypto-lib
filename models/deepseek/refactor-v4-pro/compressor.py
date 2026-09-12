@@ -65,7 +65,7 @@ def state_row(block_table, c_idx, abs_pos, state_block_size):
 
 
 @pl.expand
-def online_softmax_fold(mi, li, oi, score, kv):
+def online_softmax_fold(mi: pl.Tensor, li: pl.Tensor, oi: pl.Tensor, score: pl.Tensor, kv: pl.Tensor):
     """One online-softmax accumulator fold over a window slot.
 
     Contract: ``mi``/``li``/``oi`` are the running per-head max / sum of
@@ -107,19 +107,19 @@ def online_softmax_fold_shim(
 
 @pl.expand
 def kv_score_proj(
-    x_flat,
-    wkv,
-    wgate,
-    kv_proj_pad,
-    score_proj_pad,
-    late_dep,
-    b_s,
-    d,
-    out_dim,
-    out_tile,
-    bs_pad,
-    mm_b_tile=16,
-    k_tile=512,
+    x_flat: pl.Tensor,
+    wkv: pl.Tensor,
+    wgate: pl.Tensor,
+    kv_proj_pad: pl.Tensor,
+    score_proj_pad: pl.Tensor,
+    late_dep: pl.Scalar[pl.TASK_ID],
+    b_s: int,
+    d: int,
+    out_dim: int,
+    out_tile: int,
+    bs_pad: int,
+    mm_b_tile: int =16,
+    k_tile: int =512,
 ):
     """The ratio-4 compressor's kv/score projection: one spmd grid over
     ``[bs_pad, out_dim]`` padded rows x column tiles.
@@ -168,13 +168,13 @@ def kv_score_proj_shim(
     kv_proj_pad: pl.Tensor,
     score_proj_pad: pl.Tensor,
     late_dep: pl.Scalar[pl.TASK_ID],
-    b_s,
-    d,
-    out_dim,
-    out_tile,
-    bs_pad,
-    mm_b_tile=16,
-    k_tile=512,
+    b_s: int,
+    d: int,
+    out_dim: int,
+    out_tile: int,
+    bs_pad: int,
+    mm_b_tile: int =16,
+    k_tile: int =512,
 ):
     """The jit-inline ABI hop over ``kv_score_proj`` (see
     ``quant.int8_row_scales_shim``)."""
@@ -186,17 +186,17 @@ def kv_score_proj_shim(
 
 @pl.expand
 def compressor_scatter(
-    kv_proj_pad,
-    score_proj_pad,
-    ape,
-    position_ids,
-    slot_mapping,
-    compress_state_flat,
-    c_idx,
-    s_sc,
-    s,
-    compress_ratio,
-    out_dim,
+    kv_proj_pad: pl.Tensor,
+    score_proj_pad: pl.Tensor,
+    ape: pl.Tensor,
+    position_ids: pl.Tensor,
+    slot_mapping: pl.Tensor,
+    compress_state_flat: pl.Tensor,
+    c_idx: pl.Scalar[pl.INDEX],
+    s_sc: pl.Scalar[pl.INDEX],
+    s: int,
+    compress_ratio: int,
+    out_dim: int,
 ):
     """Scatter one token's projected rows (+APE) into the flat compressor state.
 
@@ -232,9 +232,9 @@ def compressor_scatter_shim(
     compress_state_flat: pl.Tensor,
     c_idx: pl.Scalar[pl.INDEX],
     s_sc: pl.Scalar[pl.INDEX],
-    s,
-    compress_ratio,
-    out_dim,
+    s: int,
+    compress_ratio: int,
+    out_dim: int,
 ):
     """The jit-inline ABI hop over ``compressor_scatter`` (see
     ``quant.int8_row_scales_shim``). ``s`` is the caller's inner extent (a
@@ -247,13 +247,13 @@ def compressor_scatter_shim(
 
 @pl.expand
 def prefill_write_map(
-    position_ids,
-    slot_mapping,
-    write_pos_map,
-    write_dst_map,
-    t,
-    num_tokens,
-    max_cmp_writes,
+    position_ids: pl.Tensor,
+    slot_mapping: pl.Tensor,
+    write_pos_map: pl.Tensor,
+    write_dst_map: pl.Tensor,
+    t: int,
+    num_tokens: pl.Scalar[pl.INT32],
+    max_cmp_writes: int,
 ):
     """Precompute write_i -> (position, dst cache row) once.
 
@@ -288,8 +288,8 @@ def prefill_write_map_shim(
     write_pos_map: pl.Tensor,
     write_dst_map: pl.Tensor,
     num_tokens: pl.Scalar[pl.INT32],
-    t,
-    max_cmp_writes,
+    t: int,
+    max_cmp_writes: int,
 ):
     """The jit-inline ABI hop over ``prefill_write_map`` (see
     ``quant.int8_row_scales_shim``)."""
@@ -301,22 +301,22 @@ def prefill_write_map_shim(
 
 @pl.expand
 def prefill_rmsnorm_rope(
-    pooled_kv,
-    norm_w,
-    freqs_cos,
-    freqs_sin,
-    write_dst_map,
-    write_pos_map,
-    normed_kv,
-    max_cmp_writes,
-    packed_rms_tile,
-    head_dim,
-    rope_head_dim,
-    nope_dim,
-    head_tile,
-    compress_ratio,
-    eps,
-    bf16_out,
+    pooled_kv: pl.Tensor,
+    norm_w: pl.Tensor,
+    freqs_cos: pl.Tensor,
+    freqs_sin: pl.Tensor,
+    write_dst_map: pl.Tensor,
+    write_pos_map: pl.Tensor,
+    normed_kv: pl.Tensor,
+    max_cmp_writes: int,
+    packed_rms_tile: int,
+    head_dim: int,
+    rope_head_dim: int,
+    nope_dim: int,
+    head_tile: int,
+    compress_ratio: int,
+    eps: float,
+    bf16_out: int,
 ):
     """RMSNorm the pooled rows + apply interleaved RoPE, per packed block.
 
@@ -370,15 +370,15 @@ def prefill_rmsnorm_rope_shim(
     write_dst_map: pl.Tensor,
     write_pos_map: pl.Tensor,
     normed_kv: pl.Tensor,
-    max_cmp_writes,
-    packed_rms_tile,
-    head_dim,
-    rope_head_dim,
-    nope_dim,
-    head_tile,
-    compress_ratio,
-    eps,
-    bf16_out,
+    max_cmp_writes: int,
+    packed_rms_tile: int,
+    head_dim: int,
+    rope_head_dim: int,
+    nope_dim: int,
+    head_tile: int,
+    compress_ratio: int,
+    eps: float,
+    bf16_out: int,
 ):
     """The jit-inline ABI hop over ``prefill_rmsnorm_rope`` (see
     ``quant.int8_row_scales_shim``)."""
@@ -390,19 +390,19 @@ def prefill_rmsnorm_rope_shim(
 
 @pl.expand
 def rmsnorm_rope_tail(
-    pooled_kv,
-    norm_w_2d,
-    cos_b,
-    sin_b,
-    normed_kv,
-    base_row,
-    rows,
-    head_dim,
-    nope_dim,
-    rope_head_dim,
-    head_tile,
-    eps,
-    bf16_out,
+    pooled_kv: pl.Tensor,
+    norm_w_2d: pl.Tensor,
+    cos_b: pl.Tensor,
+    sin_b: pl.Tensor,
+    normed_kv: pl.Tensor,
+    base_row: pl.Scalar[pl.INDEX],
+    rows: int,
+    head_dim: int,
+    nope_dim: int,
+    rope_head_dim: int,
+    head_tile: int,
+    eps: float,
+    bf16_out: int,
 ):
     """RMSNorm the pooled rows + apply interleaved RoPE, one packed block.
 
@@ -483,14 +483,14 @@ def rmsnorm_rope_tail_shim(
     cos_b: pl.Tensor,
     sin_b: pl.Tensor,
     normed_kv: pl.Tensor,
-    base_row,
-    rows,
-    head_dim,
-    nope_dim,
-    rope_head_dim,
-    head_tile,
-    eps,
-    bf16_out,
+    base_row: int,
+    rows: int,
+    head_dim: int,
+    nope_dim: int,
+    rope_head_dim: int,
+    head_tile: int,
+    eps: float,
+    bf16_out: int,
 ):
     """The jit-inline ABI hop over ``rmsnorm_rope_tail`` (see
     ``quant.int8_row_scales_shim``) — the single-block decode ABI:
@@ -514,13 +514,13 @@ def rmsnorm_rope_tail_block_shim(
     sin_b: pl.Tensor,
     normed_kv: pl.Tensor,
     base_row: pl.Scalar[pl.INDEX],
-    rows,
-    head_dim,
-    nope_dim,
-    rope_head_dim,
-    head_tile,
-    eps,
-    bf16_out,
+    rows: int,
+    head_dim: int,
+    nope_dim: int,
+    rope_head_dim: int,
+    head_tile: int,
+    eps: float,
+    bf16_out: int,
 ):
     """The jit-inline ABI hop over ``rmsnorm_rope_tail`` — the prefill
     block-windowed ABI: ``base_row`` is the staged spmd block base (a

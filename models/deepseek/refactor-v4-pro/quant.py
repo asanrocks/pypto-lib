@@ -62,10 +62,10 @@ from config import INT8_AMAX_EPS, INT8_SCALE_MAX
 
 @pl.expand
 def int8_row_scales(
-    x,
-    rows,
-    amax_eps=INT8_AMAX_EPS,
-    scale_max=INT8_SCALE_MAX,
+    x: pl.Tensor,
+    rows: int,
+    amax_eps: float =INT8_AMAX_EPS,
+    scale_max: float =INT8_SCALE_MAX,
 ):
     """The per-row INT8 quant scale and its clamped amax.
 
@@ -89,9 +89,9 @@ def int8_row_scales(
 @pl.jit.inline
 def int8_row_scales_shim(
     x: pl.Tensor,
-    rows,
-    amax_eps=INT8_AMAX_EPS,
-    scale_max=INT8_SCALE_MAX,
+    rows: int,
+    amax_eps: float =INT8_AMAX_EPS,
+    scale_max: float =INT8_SCALE_MAX,
 ):
     """The jit-inline ABI hop over ``int8_row_scales``.
 
@@ -105,7 +105,7 @@ def int8_row_scales_shim(
 
 
 @pl.expand
-def int8_quant_ladder(x, scale_col):
+def int8_quant_ladder(x: pl.Tensor, scale_col: pl.Tensor):
     """Quantize ``x`` by a precomputed per-row scale: the INT8 cast ladder.
 
     Contract: ``x`` is a staged ``[rows, cols]`` FP32 view and ``scale_col``
@@ -128,7 +128,7 @@ def int8_quant_ladder_shim(x: pl.Tensor, scale_col: pl.Tensor):
 
 
 @pl.expand
-def int8_amax_fold(x, acc, rows):
+def int8_amax_fold(x: pl.Tensor, acc: pl.Tensor, rows: int):
     """Fold one column-chunk into a running per-row amax accumulator.
 
     Contract: ``x`` is a staged ``[rows, cols]`` FP32 chunk of the row being
@@ -143,14 +143,14 @@ def int8_amax_fold(x, acc, rows):
 
 
 @pl.jit.inline
-def int8_amax_fold_shim(x: pl.Tensor, acc: pl.Tensor, rows):
+def int8_amax_fold_shim(x: pl.Tensor, acc: pl.Tensor, rows: int):
     """The jit-inline ABI hop over ``int8_amax_fold`` (see
     ``int8_row_scales_shim``)."""
     return int8_amax_fold(x, acc, rows)
 
 
 @pl.expand
-def int8_zero(rows, cols):
+def int8_zero(rows: int, cols: int):
     """An INT8 zero tile — via the FP16->INT8 cast, not a direct pl.full.
 
     A direct ``pl.full`` INT8 hits an i8 texpands wall; the FP16 zero +
@@ -162,7 +162,7 @@ def int8_zero(rows, cols):
 
 
 @pl.jit.inline
-def int8_zero_shim(rows, cols):
+def int8_zero_shim(rows: int, cols: int):
     """The jit-inline ABI hop over ``int8_zero`` (see
     ``int8_row_scales_shim``)."""
     return int8_zero(rows, cols)

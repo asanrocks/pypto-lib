@@ -52,7 +52,6 @@ models/deepseek/refactor-v4-pro/hc_head.py: reportMissingParameterType 2
 models/deepseek/refactor-v4-pro/hc_post.py: reportArgumentType 1
 models/deepseek/refactor-v4-pro/hc_post.py: reportMissingParameterType 4
 models/deepseek/refactor-v4-pro/hc_pre.py: reportArgumentType 1
-models/deepseek/refactor-v4-pro/hc_pre.py: reportConstantRedefinition 1
 models/deepseek/refactor-v4-pro/hc_pre.py: reportMissingParameterType 4
 models/deepseek/refactor-v4-pro/hc_pre.py: reportUnusedVariable 4
 models/deepseek/refactor-v4-pro/lm_head.py: reportArgumentType 1

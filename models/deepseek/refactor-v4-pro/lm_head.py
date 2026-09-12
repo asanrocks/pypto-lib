@@ -89,9 +89,9 @@ VOCAB_PER_TP = VOCAB // TP_SIZE
 
 @pl.expand
 def lm_head(
-    hidden_states,
-    lm_head_weight,
-    logits_shard,
+    hidden_states: pl.Tensor[[T_DYN, D], pl.BF16],
+    lm_head_weight: pl.Tensor[[VOCAB_PER_TP, D], pl.BF16],
+    logits_shard: pl.Tensor[[T_MAX, VOCAB_PER_TP], pl.FP32],
 ):
     """The TP-shard logits projection, as an expansion entrance (the body
     emits at each call site; the flat jit-inline ABI is gone).

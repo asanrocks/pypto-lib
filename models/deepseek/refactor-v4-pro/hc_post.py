@@ -37,7 +37,7 @@ assert (PREFILL_BATCH * PREFILL_SEQ) % T_TILE == 0
 
 
 @pl.expand
-def hc_post(x, residual, post, comb, y, t_tile=T_TILE):
+def hc_post(x: pl.Tensor[[T_DYN, D], pl.BF16], residual: pl.Tensor[[T_DYN, HC_MULT, D], pl.FP32], post: pl.Tensor[[T_DYN, HC_MULT], pl.FP32], comb: pl.Tensor[[T_DYN, HC_MULT * HC_MULT], pl.FP32], y: pl.Tensor[[T_DYN, HC_MULT, D], pl.FP32], t_tile: int =T_TILE):
     """Combine a sublayer output with its hc-residual (post-mix), decode form.
 
     Contract: ``x`` is ``[T, d]`` BF16; ``residual``/``y`` are ``[T, hc_mult, d]``
@@ -99,9 +99,9 @@ def hc_post_shim(
 
 @pl.expand
 def hc_post_prefill(
-    x, residual, post, comb, y, num_tokens,
-    t_tile=T_TILE,
-    fill_t_tile=INACTIVE_FILL_T_TILE, fill_d_tile=INACTIVE_FILL_D_TILE,
+    x: pl.Tensor[[T_DYN, D], pl.BF16], residual: pl.Tensor[[T_DYN, HC_MULT, D], pl.FP32], post: pl.Tensor[[T_DYN, HC_MULT], pl.FP32], comb: pl.Tensor[[T_DYN, HC_MULT * HC_MULT], pl.FP32], y: pl.Tensor[[T_DYN, HC_MULT, D], pl.FP32], num_tokens: pl.Scalar[pl.INT32],
+    t_tile: int =T_TILE,
+    fill_t_tile: int =INACTIVE_FILL_T_TILE, fill_d_tile: int =INACTIVE_FILL_D_TILE,
 ):
     """Prefill post-mix: compute the active prefix, zero-fill the static tail.
 

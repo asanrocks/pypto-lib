@@ -27,12 +27,16 @@ of runtime values (never a kernel ABI), and keeping it geometry-free lets
 both drivers share it without importing each other's constants.
 """
 
-import dataclasses
 from typing import Any
+from collections.abc import Callable
+import dataclasses
 
 import pypto.language as pl
 
 from packs import CmpState, CsaSlots, HcaSlots, IdxKv, KvPools, MoeWindows, SeqMeta, SwaKv
+from layering import AttnHead, AttnOut, MoeView
+from decode_attention_csa import CsaKindView
+from decode_attention_hca import HcaKindView
 
 
 @dataclasses.dataclass(frozen=True)
@@ -77,7 +81,7 @@ class StepCtx(SwaCtx):
 
 
 @pl.expand
-def swa_step(attention, moe_fn, ctx: SwaCtx, h, kv, o, m, x_in, x_attn, x_hidden, layer_id, epoch):
+def swa_step(attention: Callable[..., Any], moe_fn: Callable[..., Any], ctx: SwaCtx, h: AttnHead, kv: pl.Tensor, o: AttnOut, m: MoeView, x_in: pl.Tensor, x_attn: pl.Tensor, x_hidden: pl.Tensor, layer_id: pl.Scalar[pl.INT32], epoch: pl.Scalar[pl.INT32]):
     """One SWA (ratio-0) layer: attention, then MoE, each in its own scope."""
     with pl.scope():
         attention(
@@ -93,7 +97,7 @@ def swa_step(attention, moe_fn, ctx: SwaCtx, h, kv, o, m, x_in, x_attn, x_hidden
 
 
 @pl.expand
-def csa_step(attention, moe_fn, ctx, h, kv, o, c, cmp_kv, idx_kv_cache, idx_kv_scale, m, x_in, x_attn, x_hidden, layer_id, epoch):
+def csa_step(attention: Callable[..., Any], moe_fn: Callable[..., Any], ctx: StepCtx, h: AttnHead, kv: pl.Tensor, o: AttnOut, c: CsaKindView, cmp_kv: pl.Tensor, idx_kv_cache: pl.Tensor, idx_kv_scale: pl.Tensor, m: MoeView, x_in: pl.Tensor, x_attn: pl.Tensor, x_hidden: pl.Tensor, layer_id: pl.Scalar[pl.INT32], epoch: pl.Scalar[pl.INT32]):
     """One CSA (ratio-4) layer: attention, then MoE, each in its own scope."""
     with pl.scope():
         attention(
@@ -114,7 +118,7 @@ def csa_step(attention, moe_fn, ctx, h, kv, o, c, cmp_kv, idx_kv_cache, idx_kv_s
 
 
 @pl.expand
-def hca_step(attention, moe_fn, ctx, h, kv, o, c, cmp_kv, m, x_in, x_attn, x_hidden, layer_id, epoch):
+def hca_step(attention: Callable[..., Any], moe_fn: Callable[..., Any], ctx: StepCtx, h: AttnHead, kv: pl.Tensor, o: AttnOut, c: HcaKindView, cmp_kv: pl.Tensor, m: MoeView, x_in: pl.Tensor, x_attn: pl.Tensor, x_hidden: pl.Tensor, layer_id: pl.Scalar[pl.INT32], epoch: pl.Scalar[pl.INT32]):
     """One HCA (ratio-128) layer: attention, then MoE, each in its own scope."""
     with pl.scope():
         attention(

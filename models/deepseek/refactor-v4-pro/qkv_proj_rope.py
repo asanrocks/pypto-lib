@@ -13,6 +13,7 @@ attention-normalized inputs for both decode and prefill attention paths."""
 import dataclasses
 
 import pypto.language as pl
+from packs import QkvRope
 from quant import int8_quant_ladder_shim
 
 from packs import Pack, Staging
@@ -90,7 +91,7 @@ class QkvOut(Pack):
 
 
 @pl.expand
-def materialize_rope_rows(freqs_cos, freqs_sin, position_ids, num_tokens, rope_cos_t, rope_sin_t, t_tile=KV_RMS_T_TILE):
+def materialize_rope_rows(freqs_cos: pl.Tensor[[MAX_SEQ_LEN, ROPE_DIM], pl.BF16], freqs_sin: pl.Tensor[[MAX_SEQ_LEN, ROPE_DIM], pl.BF16], position_ids: pl.Tensor[[T_DYN], pl.INT32], num_tokens: pl.Scalar[pl.INT32], rope_cos_t: pl.Tensor[[T_DYN, ROPE_DIM], pl.BF16], rope_sin_t: pl.Tensor[[T_DYN, ROPE_DIM], pl.BF16], t_tile: int =KV_RMS_T_TILE):
     """Gather the per-token RoPE cos/sin rows from the position table.
 
     Contract: ``freqs_cos``/``freqs_sin`` are ``[max_seq, rope_dim]`` BF16;
@@ -135,16 +136,16 @@ def materialize_rope_rows_shim(
 
 @pl.expand
 def qkv_proj_rope(
-    x,
-    w,
-    rope_cos,
-    rope_sin,
-    out,
-    late_dep,
+    x: pl.Tensor[[T_DYN, D], pl.BF16],
+    w: QkvRope,
+    rope_cos: pl.Tensor[[T_DYN, ROPE_DIM], pl.BF16],
+    rope_sin: pl.Tensor[[T_DYN, ROPE_DIM], pl.BF16],
+    out: QkvOut,
+    late_dep: pl.Scalar[pl.TASK_ID],
     staging: Staging = STAGING,
-    eps=EPS,
-    int8_scale_max=INT8_SCALE_MAX,
-    int8_amax_eps=INT8_AMAX_EPS,
+    eps: float =EPS,
+    int8_scale_max: float =INT8_SCALE_MAX,
+    int8_amax_eps: float =INT8_AMAX_EPS,
 ):
     """The fused q/kv projection + RoPE block, as an expansion entrance.
 

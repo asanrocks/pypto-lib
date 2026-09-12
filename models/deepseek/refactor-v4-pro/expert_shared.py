@@ -36,18 +36,18 @@ SWIGLU_LIMIT = M.swiglu_limit
 
 @pl.expand
 def expert_shared(
-    x_local_i8,
-    x_local_scale_dq,
-    shared_w1,
-    shared_w1_scale,
-    shared_w3,
-    shared_w3_scale,
-    shared_w2,
-    shared_w2_scale,
-    sh,
-    swiglu_limit=SWIGLU_LIMIT,
-    int8_scale_max=INT8_SCALE_MAX,
-    int8_amax_eps=INT8_AMAX_EPS,
+    x_local_i8: pl.Tensor[[T, D], pl.INT8],
+    x_local_scale_dq: pl.Tensor[[T, 1], pl.FP32],
+    shared_w1: pl.Tensor[[MOE_INTER, D], pl.INT8],
+    shared_w1_scale: pl.Tensor[[MOE_INTER], pl.FP32],
+    shared_w3: pl.Tensor[[MOE_INTER, D], pl.INT8],
+    shared_w3_scale: pl.Tensor[[MOE_INTER], pl.FP32],
+    shared_w2: pl.Tensor[[D, MOE_INTER], pl.INT8],
+    shared_w2_scale: pl.Tensor[[D], pl.FP32],
+    sh: pl.Out[pl.Tensor[[T, D], pl.BF16]],
+    swiglu_limit: float =SWIGLU_LIMIT,
+    int8_scale_max: float =INT8_SCALE_MAX,
+    int8_amax_eps: float =INT8_AMAX_EPS,
 ):
     """The shared-expert FFN (INT8 W8A8 grouped GEMMs + SwiGLU), as an
     expansion entrance (the body emits at each call site; the flat

@@ -64,19 +64,19 @@ CMP_BLOCK_NUM = DECODE_CMP_BLOCK_NUM
 
 @pl.expand
 def compressor_ratio4(
-    x,
-    kv,
-    cs,
-    weights,
-    cos,
-    sin,
-    cmp_kv_cache,
-    position_ids,
-    cmp_slot_mapping,
-    state_slot_mapping,
-    late_dep,
-    eps=EPS,
-    fp32_neg_inf=FP32_NEG_INF,
+    x: pl.Tensor[[B, S, D], pl.BF16],
+    kv: pl.Tensor[[B, S, HEAD_DIM], pl.FP32],
+    cs: CmpState,
+    weights: CmpWeights,
+    cos: pl.Tensor[[B, ROPE_HEAD_DIM // 2], pl.FP32],
+    sin: pl.Tensor[[B, ROPE_HEAD_DIM // 2], pl.FP32],
+    cmp_kv_cache: pl.Tensor[[CMP_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], pl.BF16],
+    position_ids: pl.Tensor[[B, S], pl.INT32],
+    cmp_slot_mapping: pl.Tensor[[B, S], pl.INT64],
+    state_slot_mapping: pl.Tensor[[B, S], pl.INT64],
+    late_dep: pl.Scalar[pl.TASK_ID],
+    eps: float =EPS,
+    fp32_neg_inf: float =FP32_NEG_INF,
 ):
     """The ratio-4 overlapping KV compressor, as an expansion entrance (the
     body emits at each call site; the flat jit-inline ABI is gone — ``cs``

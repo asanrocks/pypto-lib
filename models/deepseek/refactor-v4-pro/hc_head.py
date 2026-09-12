@@ -60,7 +60,7 @@ T_MAX = max(DECODE_TOKENS, PREFILL_TOKENS)
 STAGING = Staging(t_max=T_MAX)
 
 @pl.expand
-def hc_head(x_hc, hc_head_fn, hc_head_scale, hc_head_base, y, staging: Staging = STAGING, eps=EPS, hc_eps=HC_EPS):
+def hc_head(x_hc: pl.Tensor[[T, HC_MULT, D], pl.FP32], hc_head_fn: pl.Tensor[[HC_MULT, HC_DIM], pl.FP32], hc_head_scale: pl.Tensor[[1], pl.FP32], hc_head_base: pl.Tensor[[HC_MULT], pl.FP32], y: pl.Out[pl.Tensor[[T, D], pl.BF16]], staging: Staging = STAGING, eps: float =EPS, hc_eps: float =HC_EPS):
     """The hyper-connections head: rms-norm the hc stack, project it through
     ``hc_head_fn``, and reduce the per-head gates onto the model stream.
 

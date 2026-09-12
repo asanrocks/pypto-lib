@@ -14,6 +14,8 @@ tokens. SWA consumes lowered metadata such as position_ids, slot mappings, and
 window-ring sparse indices.
 """
 
+from typing import Any
+from collections.abc import Callable
 import dataclasses
 
 import pypto.language as pl
@@ -111,28 +113,28 @@ assert SPARSE_ORI_MAX_BLOCKS <= BLOCK_NUM
 
 @pl.expand
 def prefill_attention_swa(
-    hc_pre_fn,
-    rms_fn,
-    rope_rows_fn,
-    qkv_fn,
-    sparse_attn_fn,
-    hc_post_fn,
-    x_hc,
-    hc,
-    qkv,
-    swa_kv,
-    attn_sink,
-    o,
-    x_out,
-    num_tokens,
-    tokens=T,
-    win=WIN,
-    block_num=BLOCK_NUM,
-    block_size=BLOCK_SIZE,
-    ori_max_blocks=SPARSE_ORI_MAX_BLOCKS,
-    cmp_block_num=CMP_BLOCK_NUM,
-    cmp_max_blocks=SPARSE_CMP_MAX_BLOCKS,
-    idx_topk=IDX_TOPK,
+    hc_pre_fn: Callable[..., Any],
+    rms_fn: Callable[..., Any],
+    rope_rows_fn: Callable[..., Any],
+    qkv_fn: Callable[..., Any],
+    sparse_attn_fn: Callable[..., Any],
+    hc_post_fn: Callable[..., Any],
+    x_hc: pl.Tensor[[T, HC_MULT, D], pl.FP32],
+    hc: HcMix,
+    qkv: QkvRope,
+    swa_kv: PrefillSwaKv,
+    attn_sink: pl.Tensor[[H], pl.FP32],
+    o: OProj,
+    x_out: pl.Out[pl.Tensor[[T, HC_MULT, D], pl.FP32]],
+    num_tokens: pl.Scalar[pl.INT32],
+    tokens: int =T,
+    win: int =WIN,
+    block_num: int =BLOCK_NUM,
+    block_size: int =BLOCK_SIZE,
+    ori_max_blocks: int =SPARSE_ORI_MAX_BLOCKS,
+    cmp_block_num: int =CMP_BLOCK_NUM,
+    cmp_max_blocks: int =SPARSE_CMP_MAX_BLOCKS,
+    idx_topk: int =IDX_TOPK,
 ):
     """The SWA (ratio-0) prefill attention block, as an expansion entrance
     (the jit-shim hop over nested expansion callees).

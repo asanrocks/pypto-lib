@@ -29,7 +29,7 @@ import pypto.language as pl
 
 
 @pl.expand
-def ori_cache_write(kv, cache_flat, ori_slot_mapping, num_tokens):
+def ori_cache_write(kv: pl.Tensor, cache_flat: pl.Tensor, ori_slot_mapping: pl.Tensor, num_tokens: pl.Scalar[pl.INT32]):
     """Write the live kv rows into the flattened paged ori cache.
 
     Contract: ``kv`` is the ``[tokens, head_dim]`` BF16 rows the qkv
