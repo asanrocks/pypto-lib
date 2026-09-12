@@ -21,6 +21,7 @@ amax+rescale of the same tokens.
 
 import pypto.language as pl
 from quant import int8_quant_ladder_shim
+from activation import swiglu_limited_shim
 
 from config import (FLASH as M, MOE_TOKENS, INT8_SCALE_MAX, INT8_AMAX_EPS)
 
@@ -190,13 +191,7 @@ def expert_shared(
                 up_fp32 = pl.col_expand_mul(
                     pl.row_expand_mul(up_fp32, x_scale), w3_scale
                 )
-                if swiglu_limit > 0.0:
-                    gate_fp32 = pl.minimum(gate_fp32, swiglu_limit)
-                    up_fp32 = pl.maximum(
-                        pl.minimum(up_fp32, swiglu_limit), -swiglu_limit
-                    )
-                sigmoid = pl.recip(pl.add(pl.exp(pl.neg(gate_fp32)), 1.0))
-                gated = pl.mul(pl.mul(gate_fp32, sigmoid), up_fp32)
+                gated = swiglu_limited_shim(gate_fp32, up_fp32, swiglu_limit)
                 chunk_amax = pl.reshape(
                     pl.row_max(pl.abs(gated)), [1, sh_row_pad]
                 )
