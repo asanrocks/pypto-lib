@@ -40,6 +40,7 @@ from geometry import (
     IDX_TOPK,
     MAX_SEQ_LEN,
     Q_LORA,
+    WIN,
     ROPE_HEAD_DIM,
 )
 
@@ -47,7 +48,7 @@ B = DECODE_BATCH
 S = DECODE_SEQ
 T = B * S
 WEIGHTS_SCALE = M.index_weights_scale
-OFFSET = M.sliding_window
+OFFSET = WIN  # the indexer's name for the sliding window
 
 # kernel-local (the fixture surface's copy — the kernel derives its own
 # from the contract knobs)

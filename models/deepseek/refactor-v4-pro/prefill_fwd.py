@@ -86,6 +86,7 @@ from prefill_attention_hca import (
     build_tensor_specs as build_hca_attention_tensor_specs,
     prefill_attention_hca_shim,
 )
+from geometry import H, HEAD_DIM, IDX_HEAD_DIM, IDX_N_HEADS
 from prefill_attention_csa import (
     INNER_COMPRESS_STATE_DIM as CSA_INNER_COMPRESS_STATE_DIM,
     MAIN_COMPRESS_STATE_DIM as CSA_COMPRESS_STATE_DIM,
@@ -99,11 +100,7 @@ from prefill_attention_csa import (
     CSA_STATE_BLOCK_NUM,
     CSA_STATE_BLOCK_SIZE,
     CSA_STATE_MAX_BLOCKS,
-    H,
-    HEAD_DIM,
     IDX_CACHE_MAX_BLOCKS,
-    IDX_HEAD_DIM,
-    IDX_N_HEADS,
     INNER_OUT_DIM,
     INNER_STATE_BLOCK_NUM,
     INNER_STATE_BLOCK_SIZE,

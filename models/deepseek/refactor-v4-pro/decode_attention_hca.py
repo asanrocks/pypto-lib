@@ -55,6 +55,7 @@ from decode_sparse_attn_hca import sparse_attn_hca_shim, CMP_TOPK as HCA_SPARSE_
 # the instantiation below binds only this module's phase/kind facts.
 from geometry import (
     D,
+    IDX_TOPK,
     EPS,
     H,
     HC_DIM,
@@ -91,7 +92,7 @@ COMPRESS_STATE_MAX_BLOCKS = (MAX_SEQ_LEN + COMPRESS_STATE_BLOCK_SIZE - 1) // COM
 COMPRESS_STATE_BLOCK_NUM = COMPRESS_STATE_PHYSICAL_BLOCKS
 COMPRESS_STATE_DIM = 2 * MAIN_OUT_DIM
 COMPRESS_TOPK = MAX_SEQ_LEN // COMPRESS_RATIO   # demo 32; flash/pro 8192 (= 1048576/128); max compressed positions
-SPARSE_IDX_TOPK = M.index_topk             # sparse_attn module's IDX_TOPK (static shape contract)
+SPARSE_IDX_TOPK = IDX_TOPK                 # sparse_attn module's name (static shape contract)
 HCA_TOPK_LIMIT = min(COMPRESS_TOPK, SPARSE_IDX_TOPK)
 
 HCA_CMP_TOPK = HCA_SPARSE_CMP_TOPK

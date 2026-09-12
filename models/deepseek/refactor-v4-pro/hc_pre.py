@@ -77,6 +77,7 @@ from config import FLASH as M, DECODE_BATCH, DECODE_SEQ, PREFILL_BATCH, PREFILL_
 
 from geometry import (
     D,
+    EPS,
     HC_DIM,
     HC_MULT,
     MIX_HC,
@@ -98,7 +99,7 @@ HC_PRE_IMPL = os.environ.get("DSV4_HC_PRE_IMPL", "separate").lower()
 HC_DIM_INV = 1.0 / HC_DIM
 HC_SINKHORN_ITER = M.hc_sinkhorn_iters
 HC_EPS = M.hc_eps
-NORM_EPS = M.rms_norm_eps
+NORM_EPS = EPS
 
 
 # Full-occupancy launch: NUM_CORES persistent blocks == physical AIC count (910B = 24), so a
