@@ -36,15 +36,14 @@ from config import (
     INT8_AMAX_EPS,
 )
 
-# model config — the block's single instantiation below is this module's
-# only config read; the kernel itself is a pure function of its contract
-# (mirrors decode_indexer_compressor).
-EPS = M.rms_norm_eps
-D = M.hidden_size
+# model geometry — the EP-invariant core from the one owner (geometry.py);
+# the instantiation below binds only this module's indexer-specific facts.
+# The kernel itself is a pure function of its contract (mirrors
+# decode_indexer_compressor).
+from geometry import D, EPS, MAX_SEQ_LEN, ROPE_HEAD_DIM
+
 IDX_HEAD_DIM = M.index_head_dim
-ROPE_HEAD_DIM = M.qk_rope_head_dim
 NOPE_HEAD_DIM = M.index_nope_head_dim
-MAX_SEQ_LEN = M.max_position_embeddings
 
 # kernel-local (ratio-4 overlapping compressor; the fixture surface's copy —
 # the kernel derives its own from the contract knobs)

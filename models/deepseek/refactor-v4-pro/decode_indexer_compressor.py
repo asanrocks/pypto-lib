@@ -39,15 +39,14 @@ from config import (
 )
 
 
-# model config — the block's single instantiation below is this module's
-# only config read; the kernel itself is a pure function of its contract.
+# model geometry — the EP-invariant core from the one owner (geometry.py);
+# the instantiation below binds only this module's phase/indexer-specific
+# facts. The kernel itself is a pure function of its contract.
+from geometry import D, EPS, MAX_SEQ_LEN, ROPE_HEAD_DIM
+
 B = DECODE_BATCH
 S = DECODE_SEQ
-EPS = M.rms_norm_eps
-D = M.hidden_size
 IDX_HEAD_DIM = M.index_head_dim
-ROPE_HEAD_DIM = M.qk_rope_head_dim
-MAX_SEQ_LEN = M.max_position_embeddings
 
 # kernel-local (ratio-4 overlapping compressor; the fixture surface's copy —
 # the kernel derives its own from the contract knobs)
