@@ -36,6 +36,7 @@ from pypto.ir.distributed_compiled_program import DistributedConfig
 # The prefill path routes PREFILL_TOKENS tokens. Set MOE_TOKENS before importing
 # moe (which freezes recv shapes and derives RECV_MAX = EP * MOE_TOKENS at import).
 import config
+from config import BLOCK_SIZE  # the PyPTO KV page size (the unified cache pools' page)
 config.MOE_TOKENS = config.PREFILL_TOKENS
 # Import moe first. It applies the EP2 FLASH override before dependent
 # modules bake config-derived MoE shapes.
@@ -87,7 +88,6 @@ from qkv_proj_rope import materialize_rope_rows_shim, qkv_proj_rope_shim
 from rmsnorm import rms_norm_shim
 from prefill_attention_swa import (
     LAYOUT as SWA_LAYOUT,
-    BLOCK_SIZE as SWA_BLOCK_SIZE,
     build_tensor_specs as build_swa_attention_tensor_specs,
     golden_prefill_attention_swa,
     prefill_attention_swa,
@@ -114,14 +114,12 @@ from geometry import (
 )
 from prefill_attention_csa import (
     LAYOUT as CSA_LAYOUT,
-    BLOCK_SIZE,
     build_tensor_specs as build_csa_attention_tensor_specs,
     golden_prefill_attention_csa,
     prefill_attention_csa,
 )
 from prefill_compressor_ratio4 import prefill_compressor_ratio4_shim
 from prefill_indexer import prefill_indexer_shim
-assert SWA_BLOCK_SIZE == BLOCK_SIZE, "SWA/HCA/CSA must share the PyPTO block size"
 assert SWA_LAYOUT.ori_block_num == HCA_LAYOUT.ori_block_num == CSA_LAYOUT.ori_block_num
 assert HCA_LAYOUT.cmp_block_num == CSA_LAYOUT.cmp_block_num
 

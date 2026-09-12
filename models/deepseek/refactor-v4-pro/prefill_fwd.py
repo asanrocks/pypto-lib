@@ -37,6 +37,7 @@ from pypto.ir.distributed_compiled_program import DistributedConfig
 # The prefill path runs PREFILL_TOKENS tokens. Set MOE_TOKENS before importing
 # moe, which freezes recv shapes and derives RECV_MAX = EP * MOE_TOKENS at import.
 import config
+from config import BLOCK_SIZE  # the PyPTO KV page size (the unified cache pools' page)
 config.MOE_TOKENS = config.PREFILL_TOKENS
 # Import moe first: it applies the EP/FLASH override before the attention modules
 # bake config-derived MoE shapes (matches prefill_layer's import order).
@@ -87,7 +88,6 @@ from prefill_attention_csa import (
     CsaInnerCmp,  # noqa: F401 — re-exported for the generated csa_kind view body's env,
     CsaKindView,
     CsaMainCmp,  # noqa: F401 — re-exported for the generated csa_kind view body's env,
-    BLOCK_SIZE,
     MAX_SEQ_LEN,
     O_GROUPS,
     O_GROUP_IN,
