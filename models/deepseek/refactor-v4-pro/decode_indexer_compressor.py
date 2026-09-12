@@ -21,7 +21,7 @@ only the knobs' defaults and the test wrapper's fixture shapes."""
 
 import pypto.language as pl
 from quant import int8_quant_ladder_shim, int8_row_scales_shim
-from compressor import compressor_scatter_shim, kv_score_proj_shim, online_softmax_fold_shim, rmsnorm_rope_tail_shim
+from compressor import compressor_scatter_shim, kv_score_proj_shim, online_softmax_fold_shim, rmsnorm_rope_tail_shim, state_row
 
 from packs import CmpState, CmpWeights
 
@@ -168,10 +168,7 @@ def indexer_compressor(
                 for hb in pl.range(head_dim // head_tile):
                     h0 = hb * head_tile
                     last_abs = cur_window_start_b + compress_ratio - 1
-                    last_blk_off = last_abs // state_block_size
-                    last_intra = last_abs % state_block_size
-                    last_blk_id = pl.cast(pl.read(cs.block_table, [c_idx, last_blk_off]), pl.INDEX)
-                    last_row = last_blk_id * state_block_size + last_intra
+                    last_row = state_row(cs.block_table, c_idx, last_abs, state_block_size)
                     last_col0 = out_dim + head_dim + h0
                     mi = compress_state_flat[last_row : last_row + 1, last_col0 : last_col0 + head_tile]
                     li = pl.exp(pl.sub(mi, mi))
@@ -182,20 +179,14 @@ def indexer_compressor(
                         front_score = pl.full([1, head_tile], dtype=pl.FP32, value=fp32_neg_inf)
                         front_kv = pl.full([1, head_tile], dtype=pl.FP32, value=0.0)
                         if first_pos_b >= compress_ratio:
-                            prev_blk_off = prev_abs // state_block_size
-                            prev_intra = prev_abs % state_block_size
-                            prev_blk_id = pl.cast(pl.read(cs.block_table, [c_idx, prev_blk_off]), pl.INDEX)
-                            prev_row = prev_blk_id * state_block_size + prev_intra
+                            prev_row = state_row(cs.block_table, c_idx, prev_abs, state_block_size)
                             front_score = compress_state_flat[prev_row : prev_row + 1, out_dim + h0 : out_dim + h0 + head_tile]
                             front_kv = compress_state_flat[prev_row : prev_row + 1, h0 : h0 + head_tile]
                         mi, li, oi = online_softmax_fold_shim(mi, li, oi, front_score, front_kv)
 
                     for slot in pl.range(0, compress_ratio - 1):
                         cur_abs = cur_window_start_b + slot
-                        cur_blk_off = cur_abs // state_block_size
-                        cur_intra = cur_abs % state_block_size
-                        cur_blk_id = pl.cast(pl.read(cs.block_table, [c_idx, cur_blk_off]), pl.INDEX)
-                        cur_row = cur_blk_id * state_block_size + cur_intra
+                        cur_row = state_row(cs.block_table, c_idx, cur_abs, state_block_size)
                         back_col0 = out_dim + head_dim + h0
                         back_score = compress_state_flat[cur_row : cur_row + 1, back_col0 : back_col0 + head_tile]
                         back_kv = compress_state_flat[cur_row : cur_row + 1, head_dim + h0 : head_dim + h0 + head_tile]

@@ -35,9 +35,33 @@ atom's per-block body) — is shared as ``rmsnorm_rope_tail``. The site
 keeps the region/scope, the cos_b/sin_b fill (its addressing is
 kind-specific: per-batch rows at decode, write-map gathers at prefill),
 and everything after the tail (cache write, hadamard, encoders).
+
+The paged-state row resolution — the physical block id from the block
+table plus the intra-block offset — is shared as the plain scalar helper
+``state_row``. Plain-helper form is safe here and only here: the helper
+is scalar value computation end to end (a scalar read + div/mod
+arithmetic), so there is no tile to materialize and the memory planner
+never enters the picture. Tile-bearing helpers must NOT take this form
+(see ``online_softmax_fold``'s docstring for the device evidence).
 """
 
 import pypto.language as pl
+
+
+def state_row(block_table, c_idx, abs_pos, state_block_size):
+    """Resolve a paged compressor-state row to its flat row index.
+
+    Contract: ``block_table`` is the ``[c, max_blocks]`` INT32 table,
+    ``c_idx`` the owning channel, ``abs_pos`` the absolute position (a
+    staged INDEX), ``state_block_size`` the paging geometry. Returns the
+    staged INDEX flat row: ``phys_block * state_block_size + intra``.
+    The decode pair's pool walks this per window slot (front, back, and
+    boundary reads).
+    """
+    blk_off = abs_pos // state_block_size
+    intra = abs_pos % state_block_size
+    blk_id = pl.cast(pl.read(block_table, [c_idx, blk_off]), pl.INDEX)
+    return blk_id * state_block_size + intra
 
 
 @pl.expand

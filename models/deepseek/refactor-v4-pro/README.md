@@ -42,9 +42,17 @@ verifier's constraints, several of which no longer bind):
   with a jit-inline shim. It also fixes the shared-block idiom the
   corpus's extracted atoms follow — splice sharp edges included (read
   its module docstring before writing a new atom).
-- **`compressor.py`** — the ratio-4 KV compressor's shared leading stages
-  (kv/score projection grid, the per-token state scatter, the prefill
-  write-map), split out of the main/indexer compressor pair.
+- **`activation.py`** — the FFN activation vocabulary (bounded SwiGLU,
+  `swiglu_limited`), split out of the MoE expert chain. Config-free: the
+  limit is the caller's model knob.
+- **`compressor.py`** — the ratio-4 KV compressor's shared stages: the
+  leading kv/score projection grid and per-token state scatter, the
+  prefill write-map and rmsnorm+rope; the online-softmax fold atom
+  (`online_softmax_fold`, the (mi, li, oi) accumulator step every pool
+  runs per window slot); and the rmsnorm+rope tail over the pooled rows
+  (`rmsnorm_rope_tail`, with two ABI hops: the decode single-block
+  host-base shim and the prefill block-windowed staged-base shim), split
+  out of the main/indexer compressor pair.
 - **`sparse_merge.py`** — the sparse-attention shared tail: `sparse_merge`
   (online-softmax block-stats merge, sink norm, fused inverse RoPE, the
   `o_packed` pack — returns the `merge_norm` TaskId) and `sparse_oproj`
