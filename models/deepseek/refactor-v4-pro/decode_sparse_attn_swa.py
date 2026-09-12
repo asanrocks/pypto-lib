@@ -17,6 +17,7 @@ wrapper's fixture shapes."""
 import pypto.language as pl
 
 from packs import OProj
+from quant import int8_quant_ladder_shim, int8_row_scales_shim
 
 from config import (
     FLASH as M,
@@ -413,21 +414,14 @@ def sparse_attn_swa(
             ) as q_tid:
                 for qt in pl.pipeline(0, t, quant_token_tile, stage=2):
                     oc_amax = o_r_pad[qt : qt + quant_token_tile, col_g : col_g + o_lora]
-                    g_abs = pl.abs(oc_amax)
-                    g_row_max = pl.row_max(g_abs)
-                    g_row_max = pl.reshape(g_row_max, [1, quant_token_tile])
-                    g_amax_floor = pl.full([1, quant_token_tile], dtype=pl.FP32, value=int8_amax_eps)
-                    g_amax = pl.maximum(g_amax_floor, g_row_max)
-                    g_scale_num = pl.full([1, quant_token_tile], dtype=pl.FP32, value=int8_scale_max)
-                    g_sq_row = pl.div(g_scale_num, g_amax)
+                    g_sq_row, g_amax = int8_row_scales_shim(
+                        oc_amax, quant_token_tile, int8_amax_eps, int8_scale_max
+                    )
                     g_scale_dq = pl.mul(g_amax, 1.0 / int8_scale_max)
                     act_scale_dq = pl.assemble(act_scale_dq, g_scale_dq, [g, qt])
                     g_sq_col = pl.reshape(g_sq_row, [quant_token_tile, 1])
                     oc_q = o_r_pad[qt : qt + quant_token_tile, col_g : col_g + o_lora]
-                    oq_scaled = pl.row_expand_mul(oc_q, g_sq_col)
-                    oq_i32 = pl.cast(oq_scaled, target_type=pl.INT32, mode="rint")
-                    oq_half = pl.cast(oq_i32, target_type=pl.FP16, mode="round")
-                    oq_i8 = pl.cast(oq_half, target_type=pl.INT8, mode="trunc")
+                    oq_i8 = int8_quant_ladder_shim(oc_q, g_sq_col)
                     o_r_i8_pad = pl.assemble(o_r_i8_pad, oq_i8, [qt, col_g])
                     if t_pad > t:
                         zero_half = pl.full([t_pad - t, o_lora], dtype=pl.FP16, value=0.0)
