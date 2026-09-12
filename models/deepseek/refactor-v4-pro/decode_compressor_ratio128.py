@@ -11,7 +11,9 @@
 Uses non-overlapping state layout with 128 slots.
 Softmax+pool over all slots. No state shift needed."""
 
+from typing import Any
 import pypto.language as pl
+from golden import TensorSpec
 
 from packs import CmpState, CmpWeights
 
@@ -419,7 +421,7 @@ def compressor_test(
     return kv, compress_state, cmp_kv_cache
 
 
-def golden_compressor(tensors):
+def golden_compressor(tensors: dict[str, Any]):
     """Torch reference for Compressor.forward (decode branch, ratio=128 non-overlap).
 
     Operates on paged caches: compress_state (kv + score channels merged) and cmp_kv_cache,
@@ -436,7 +438,7 @@ def golden_compressor(tensors):
     # Persistent writes use token-major slot mappings. APE remains modulo ratio.
     compress_state = tensors["compress_state"]
 
-    def read_state_row(b, pos):
+    def read_state_row(b: Any, pos: Any):
         logical_blk = pos // COMPRESS_STATE_BLOCK_SIZE
         intra = pos % COMPRESS_STATE_BLOCK_SIZE
         sblk = int(compress_state_block_table[b, logical_blk].item())
@@ -450,7 +452,7 @@ def golden_compressor(tensors):
             compress_state[sblk, intra, OUT_DIM:2 * OUT_DIM],
         )
 
-    def write_state_row(slot, kv_row, score_row):
+    def write_state_row(slot: Any, kv_row: Any, score_row: Any):
         if slot < 0:
             return
         sblk = slot // COMPRESS_STATE_BLOCK_SIZE
@@ -500,7 +502,7 @@ def golden_compressor(tensors):
     if not bool(should_compress_rows.any()):
         return
 
-    def rmsnorm(x, w):
+    def rmsnorm(x: Any, w: Any):
         x = x.float()
         var = x.square().mean(-1, keepdim=True)
         x = x * torch.rsqrt(var + EPS)
@@ -535,7 +537,7 @@ def golden_compressor(tensors):
     tensors["cmp_kv_cache"][:] = cmp_kv_cache
 
 
-def build_tensor_specs(start_pos=None):
+def build_tensor_specs(start_pos: int | None = None) -> list[TensorSpec]:
     import torch  # type: ignore[import]
     from decode_metadata import (
         block_table,

@@ -68,9 +68,11 @@ N (MIX_PAD) and hc(4) to an 8-wide vector row (HC_PAD).
 """
 
 
+from typing import Any
 import os
 
 import pypto.language as pl
+from golden import TensorSpec
 
 from config import FLASH as M, DECODE_BATCH, DECODE_SEQ, PREFILL_BATCH, PREFILL_SEQ
 
@@ -209,7 +211,7 @@ def _hc_pre_syncall(x: pl.Tensor[[T_DYN, HC_MULT, D], pl.FP32], hc_fn: pl.Tensor
 
     # Per-phase grid-stride bounds (dynamic in t_dim; grid-stride round-robins any T over cores).
     tt_n = t_dim // t_tile            # token-tiles (pre / post / comb / rsqrt / sinkhorn / write_post base)
-    cast_n = tt_n * cast_ks           # cast fans over token-tile x K-slice
+    cast_n = tt_n * cast_ks           # cast fans over token-tile x K-slice  # noqa — documentation binding: states the contract, unused by this body
     seed_n = t_linear // t_tile       # seed zeros t_linear rows (includes the 8->16 pad rows)
     lin_n = (t_linear // linear_t_tile) * linear_ok  # linear fans over row-block x OK K-slice
     rms_n = tt_n * rms_ok             # rms fans over token-tile x K-slice (split-K sum-of-squares)
@@ -465,9 +467,9 @@ def _hc_pre_separate(x: pl.Tensor[[T_DYN, HC_MULT, D], pl.FP32], hc_fn: pl.Tenso
     linear_chunks_per_split = linear_k_per_split // linear_k_chunk
     rms_ok = 16
     rms_k_per_split = hc_dim // rms_ok
-    rms_chunks_per_split = rms_k_per_split // rms_k_chunk
-    cast_ks = hc_dim // cast_k_spmd
-    mixx_ds = d // d_spmd
+    rms_chunks_per_split = rms_k_per_split // rms_k_chunk  # noqa — documentation binding: states the contract, unused by this body
+    cast_ks = hc_dim // cast_k_spmd  # noqa — documentation binding: states the contract, unused by this body
+    mixx_ds = d // d_spmd  # noqa — documentation binding: states the contract, unused by this body
     assert hc_mult == 4, (
         f"hc_pre is specialized to hc_mult == 4, got {hc_mult}; "
         "regenerate the pre0..pre3 / row0..row3 unrolling before using it."
@@ -714,7 +716,7 @@ def hc_pre_test(
     return x_mixed
 
 
-def golden_hc_pre(tensors):
+def golden_hc_pre(tensors: dict[str, Any]):
     """Torch reference, direct port of model.py Block.hc_pre + hc_split_sinkhorn."""
     import torch
 
@@ -762,7 +764,7 @@ def golden_hc_pre(tensors):
     y3 = x[:, 3, :] * pre[:, 3:4]
     y = (y0 + y1) + (y2 + y3)
 
-    def _to_device_bf16(value):
+    def _to_device_bf16(value: Any):
         rounded = (value.contiguous().view(torch.int32) + 0x8000) & -0x10000
         return rounded.view(torch.float32).to(torch.bfloat16)
 
@@ -771,7 +773,7 @@ def golden_hc_pre(tensors):
     tensors["comb"][:] = comb_t.reshape(t_dim, HC_MULT * HC_MULT)
 
 
-def build_tensor_specs(B, S):
+def build_tensor_specs(B: int, S: int) -> list[TensorSpec]:
     import torch
     from golden import TensorSpec
 
@@ -836,7 +838,7 @@ if __name__ == "__main__":
     # Select the implementation for this run: set the flag, then rebind the module-global
     # `hc_pre` to the chosen inline kernel BEFORE run_jit traces hc_pre_test (which resolves
     # `hc_pre` from the module namespace at trace time).
-    HC_PRE_IMPL = args.impl  # noqa: PYRIGHT[reportConstantRedefinition] — the __main__ --impl rebind is the point
+    HC_PRE_IMPL = args.impl  # pyright: ignore[reportConstantRedefinition] — the __main__ --impl rebind is the point
     hc_pre = _bind_hc_pre()
     print(f"hc_pre implementation: {HC_PRE_IMPL}")
 

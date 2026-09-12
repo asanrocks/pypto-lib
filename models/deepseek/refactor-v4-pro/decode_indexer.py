@@ -14,6 +14,7 @@ The inner Compressor is invoked via golden_compressor (placeholder)."""
 from typing import Any
 from collections.abc import Callable
 import pypto.language as pl
+from golden import TensorSpec, ScalarSpec
 from quant import int8_amax_fold_shim, int8_quant_ladder_shim
 
 from packs import CmpState, CmpWeights
@@ -187,7 +188,7 @@ def indexer(
     idx_nope_dim = idx_head_dim - rope_head_dim
     inner_head_dim = idx_head_dim
     inner_out_dim = 2 * inner_head_dim
-    inner_state_dim = 2 * inner_out_dim
+    inner_state_dim = 2 * inner_out_dim  # noqa — documentation binding: states the contract, unused by this body
     compress_ratio = 4
     # tiling policy (the block's own scheduling decision)
     reduce_tile = 128
@@ -560,7 +561,7 @@ def indexer_test(
     return score, idx_kv_cache, idx_kv_scale, topk_idxs
 
 
-def _int8_quant_per_row(x):
+def _int8_quant_per_row(x: Any):
     """Per-row INT8 symmetric quant matching the runtime W8A8C16 activation path."""
     import torch
 
@@ -573,7 +574,7 @@ def _int8_quant_per_row(x):
     return out_i8.reshape_as(x), scale_dequant.reshape(*x.shape[:-1], 1)
 
 
-def gen_shared_weight(shape, dequant_std, chan_cv):
+def gen_shared_weight(shape: Any, dequant_std: float, chan_cv: Any):
     """Synthesize a per-output-channel-symmetric INT8 weight + FP32 scale by simulating the
     real DeepSeek-V4-Flash MXFP8 quant grid (e4m3, 128x128-block E8M0 scale), then re-quantizing
     per-output-channel. Used for the indexer ``idx wq_b`` (and shared by decode_attention_csa),
@@ -590,7 +591,7 @@ def gen_shared_weight(shape, dequant_std, chan_cv):
 
     FP8_MAX, TINY = 448.0, 1e-20
 
-    def sim_fp8(W, block=128):   # e4m3 + 128x128-block E8M0 (round-up) scale on (out, in)
+    def sim_fp8(W: Any, block: Any=128):   # e4m3 + 128x128-block E8M0 (round-up) scale on (out, in)
         out, inn = W.shape
         Wb = W.reshape(out // block, block, inn // block, block)
         scale = torch.exp2(torch.ceil(torch.log2((Wb.abs().amax(dim=(1, 3), keepdim=True) / FP8_MAX).clamp_min(TINY))))
@@ -606,7 +607,7 @@ def gen_shared_weight(shape, dequant_std, chan_cv):
     return w_i8, scale
 
 
-def golden_indexer(tensors):
+def golden_indexer(tensors: dict[str, Any]):
     """Torch reference for Indexer.forward decode branch; prefill `start_pos == 0` path is omitted."""
     import torch
     from decode_indexer_compressor import golden_compressor
@@ -708,7 +709,7 @@ def golden_indexer(tensors):
     tensors["topk_idxs"][:] = topk_idxs.view(B, S, SCORE_LEN)
 
 
-def build_tensor_specs(start_pos=None):
+def build_tensor_specs(start_pos: int | None = None) -> list[TensorSpec | ScalarSpec]:
     import torch  # type: ignore[import]
     from decode_metadata import (
         block_table,
@@ -866,7 +867,7 @@ if __name__ == "__main__":
     # (input-space) so it isn't pre-sorted; recover the paired scores on the fly
     # by gathering `score[topk_idxs - OFFSET]` over the valid first IDX_TOPK
     # slots, then delegate.
-    def topk_idxs_compare(actual, expected, *, actual_outputs, expected_outputs, inputs, rtol, atol):
+    def topk_idxs_compare(actual: Any, expected: Any, *, actual_outputs: Any, expected_outputs: Any, inputs: Any, rtol: float, atol: float):
         score = actual_outputs["score"]
         a_top = actual[..., :IDX_TOPK]
         e_top = expected[..., :IDX_TOPK]
@@ -883,7 +884,7 @@ if __name__ == "__main__":
     topk_idxs_compare.__name__ = "topk_pair_compare"
 
     # Compare `score` only over the valid region (golden pads the tail with FP32_NEG_INF).
-    def score_valid_compare(actual, expected, *, actual_outputs, expected_outputs, inputs, rtol, atol):
+    def score_valid_compare(actual: Any, expected: Any, *, actual_outputs: Any, expected_outputs: Any, inputs: Any, rtol: float, atol: float):
         expected_f = expected.cpu().to(torch.float32)
         valid = expected_f != FP32_NEG_INF
         return ratio_allclose(atol=1e-4, rtol=1.0 / 128)(

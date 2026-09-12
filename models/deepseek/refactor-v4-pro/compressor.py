@@ -45,10 +45,11 @@ never enters the picture. Tile-bearing helpers must NOT take this form
 (see ``online_softmax_fold``'s docstring for the device evidence).
 """
 
+from typing import Any
 import pypto.language as pl
 
 
-def state_row(block_table, c_idx, abs_pos, state_block_size):
+def state_row(block_table: Any, c_idx: Any, abs_pos: Any, state_block_size: Any):
     """Resolve a paged compressor-state row to its flat row index.
 
     Contract: ``block_table`` is the ``[c, max_blocks]`` INT32 table,

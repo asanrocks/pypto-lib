@@ -18,11 +18,12 @@ followed by one SWA block, MoE, MTP ``hc_head`` and MTP RMSNorm.  The input
 hidden input in token-major ``[T, D]`` layout.
 """
 
+from typing import Any
 import argparse
 
 import pypto.language as pl
 import pypto.language.distributed as pld
-from golden import run_jit
+from golden import ScalarSpec, TensorSpec, run_jit
 from pypto.ir.distributed_compiled_program import DistributedConfig
 
 import config
@@ -31,7 +32,7 @@ config.MOE_TOKENS = config.PREFILL_TOKENS
 
 from config import PREFILL_TOKENS
 from schedule import MTP_LAYER_ID, MTP_MOE_EPOCH
-from layering import AttnHead, AttnOut, MoeRouter, MoeView, QkvProj, RoutedView, SharedView
+from layering import AttnHead, AttnOut, HcMixView, MoeRouter, MoeView, OProjView, QkvProj, RoutedView, SharedView
 from prefill_steps import SwaCtx, swa_step
 from rank_dispatch import rank_loop
 from moe_ring import alloc_moe_ring
@@ -183,12 +184,12 @@ def mtp_prefill_fwd(
         my_rank=my_rank,
     )
     h = AttnHead(
-        hc=HcMix(hc_attn_fn, hc_attn_scale, hc_attn_base),
+        hc=HcMixView(hc_attn_fn, hc_attn_scale, hc_attn_base),
         qkv=QkvProj(attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv),
     )
-    out = AttnOut(attn_sink=attn_sink, o=OProj(wo_a, wo_b, wo_b_scale))
+    out = AttnOut(attn_sink=attn_sink, o=OProjView(wo_a, wo_b, wo_b_scale))
     m = MoeView(
-        hc=HcMix(hc_ffn_fn, hc_ffn_scale, hc_ffn_base),
+        hc=HcMixView(hc_ffn_fn, hc_ffn_scale, hc_ffn_base),
         router=MoeRouter(norm_w, gate_w, gate_bias, tid2eid),
         routed=RoutedView(routed_w1, routed_w1_scale, routed_w3, routed_w3_scale, routed_w2, routed_w2_scale),
         shared=SharedView(shared_w1, shared_w1_scale, shared_w3, shared_w3_scale, shared_w2, shared_w2_scale),
@@ -313,7 +314,7 @@ def l3_mtp_prefill_fwd(
 
 
 
-def _ranked(spec, torch, is_output=False):
+def _ranked(spec: Any, torch: Any, is_output: Any=False):
     from golden import TensorSpec
 
     return TensorSpec(
@@ -396,7 +397,7 @@ def _mtp_head_specs():
     ]
 
 
-def build_tensor_specs(start_pos=0, num_tokens=T):
+def build_tensor_specs(start_pos: int = 0, num_tokens: int = T) -> list[TensorSpec | ScalarSpec]:
     import torch
     from golden import ScalarSpec, TensorSpec
 
@@ -444,7 +445,7 @@ def build_tensor_specs(start_pos=0, num_tokens=T):
     return specs
 
 
-def _golden_hc_head_prefill(x_hc, hc_head_fn, hc_head_scale, hc_head_base):
+def _golden_hc_head_prefill(x_hc: Any, hc_head_fn: Any, hc_head_scale: Any, hc_head_base: Any):
     import torch
 
     token_count = x_hc.shape[0]
@@ -487,7 +488,7 @@ def _golden_hc_head_prefill(x_hc, hc_head_fn, hc_head_scale, hc_head_base):
     return rounded.view(torch.float32).to(torch.bfloat16)
 
 
-def golden_mtp_prefill_fwd(tensors):
+def golden_mtp_prefill_fwd(tensors: dict[str, Any]):
     import torch
 
     num_tokens = int(tensors["num_tokens"])
@@ -553,12 +554,12 @@ def golden_mtp_prefill_fwd(tensors):
         tensors["hidden_out"][rank] = golden_rms_norm(x_head, tensors["mtp_norm_w"][rank])
 
 
-def valid_ratio_reldiff(num_tokens, diff_thd, pct_thd):
+def valid_ratio_reldiff(num_tokens: Any, diff_thd: Any, pct_thd: Any):
     from golden import ratio_reldiff
 
     base_cmp = ratio_reldiff(diff_thd=diff_thd, pct_thd=pct_thd)
 
-    def cmp(actual, expected, **kwargs):
+    def cmp(actual: Any, expected: Any, **kwargs: Any):
         return base_cmp(actual[:, :num_tokens], expected[:, :num_tokens], **kwargs)
 
     cmp.__name__ = f"valid_ratio_reldiff(num_tokens={num_tokens})"

@@ -13,6 +13,7 @@ size: 2/4/8 run N-rank distributed; each rank keeps 32 experts."""
 
 # Sub-kernels freeze EP_WORLD_SIZE / n_routed_experts into their shapes at import
 # time, so read --ep from argv and override config before importing them below.
+from typing import Any
 import dataclasses
 import sys
 
@@ -37,6 +38,7 @@ config.FLASH = dataclasses.replace(config.FLASH, n_routed_experts=config.FLASH.n
 config.RECV_MAX = EP * config.MOE_TOKENS
 
 import pypto.language as pl
+from golden import TensorSpec, ScalarSpec
 import pypto.language.distributed as pld
 from pypto.ir.distributed_compiled_program import DistributedConfig
 
@@ -614,7 +616,7 @@ def l3_moe(
 
 
 # === Golden + test ==========================================================
-def golden_moe(tensors):
+def golden_moe(tensors: dict[str, Any]):
     """Per-rank torch reference. Replays the 4 stages on host. Each rank's
     output depends only on its own inputs because the dispatch+combine round-
     trip is r_route-keyed and shape-preserving (test_l3 pattern).
@@ -796,7 +798,7 @@ def golden_moe(tensors):
     tensors["x_next"][:] = x_next_out
 
 
-def build_tensor_specs(layer_id=0, num_tokens=T, balanced_routing=False):
+def build_tensor_specs(layer_id: int = 0, num_tokens: int = T, balanced_routing: bool = False) -> list[TensorSpec | ScalarSpec]:
     import torch
     from golden import ScalarSpec, TensorSpec
     from expert_routed import gen_routed_weight
@@ -956,7 +958,7 @@ def build_tensor_specs(layer_id=0, num_tokens=T, balanced_routing=False):
         "shared_w2", "shared_w2_scale",
     ])
     for spec in specs:
-        if spec.name in RESIDENT_WEIGHT_NAMES:
+        if isinstance(spec, TensorSpec) and spec.name in RESIDENT_WEIGHT_NAMES:
             spec.resident = "stacked"
 
     return specs

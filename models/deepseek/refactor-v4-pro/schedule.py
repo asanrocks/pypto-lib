@@ -65,7 +65,7 @@ MTP_LAYER_ID = MODEL_NUM_LAYERS
 MTP_MOE_EPOCH = 1
 
 
-def validate_layer_id(layer_id):
+def validate_layer_id(layer_id: int):
     """Loudly reject a layer id outside the model's hidden layers."""
     if not 0 <= layer_id < MODEL_NUM_LAYERS:
         raise ValueError(
@@ -74,7 +74,7 @@ def validate_layer_id(layer_id):
         )
 
 
-def attention_kind_for_layer(layer_id):
+def attention_kind_for_layer(layer_id: int):
     """The attention kind a layer runs, from the model's compress-ratio table."""
     validate_layer_id(layer_id)
     ratio = MODEL_CONFIG.compress_ratios[layer_id]

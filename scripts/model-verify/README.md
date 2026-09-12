@@ -102,12 +102,33 @@ vocabulary mirrors the jit ABI's world rule: on `@pl.jit` defs a plain
 class annotation makes it a runtime param — the wrapper cannot verify
 that rule, review does.
 
-The residue is ratcheted per (file, rule) against `typing_baseline.txt`:
-host/fixture annotation debt (goldens, spec builders, torch reference
-helpers). Counts may only shrink; `--update` rewrites after a fix.
-The check has already paid for itself once: it caught a latent
-`NameError` in `qkv_proj_rope`'s golden (`NOPE_DIM`/`ROPE_HALF` used but
-never defined).
+The residue is ratcheted per (file, rule) against `typing_baseline.txt`
+(host/fixture annotation debt) — counts may only shrink; `--update`
+rewrites after a fix. **The baseline is currently empty**: the corpus and
+harness are strict-clean; the only remaining diagnostics are the 41 on
+`# noqa` lines.
+
+**Suppression policy** — a diagnostic is fixed unless fixing it could
+change behavior or it is a common DSL limitation. Suppressed classes
+(each `# noqa` states its reason inline):
+
+* unused TaskId captures (`with pl.spmd(...) as tid` where the capture
+  *is* the dependency edge, unused by name);
+* unused shim-return tuple elements (`int8_row_scales` returns
+  `(scale, amax)`, sites consume one);
+* documentation bindings (geometry derived in-body to state the
+  contract, unused by that body);
+* genuine pyright stub limitations (`dataclasses.fields` on the
+  non-dataclass `Pack` base) and its full-program unused-scan missing a
+  cross-module import.
+
+The check keeps paying for itself: this round it caught a real
+operator-precedence bug introduced during the sweep itself
+(`isinstance(...) and A or B`), an unreachable `len(info) == 3` branch in
+`prefill_layer`'s packed-cache merge (the dict holds only strings and
+2-tuples), dropped parameter defaults on 24 spec builders, and a
+`KeyError`-waiting `dict.get` fallback in `prefill_fwd` masked as a
+`None`-typed default.
 
 Ruff (the repo `ruff.toml`, pyflakes rules) runs over the same surface and
 is expected fully green.

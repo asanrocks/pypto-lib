@@ -13,7 +13,9 @@ into ``expert_shared.py``; both kernels are composed in ``moe.py``.
 """
 
 
+from typing import Any
 import pypto.language as pl
+from golden import TensorSpec
 from quant import int8_amax_fold_shim, int8_quant_ladder_shim
 from activation import swiglu_limited_shim
 
@@ -259,7 +261,7 @@ def expert_routed_test(
     return recv_y
 
 
-def _int8_quant_per_row(x):
+def _int8_quant_per_row(x: Any):
     """Per-row (per-token) INT8 symmetric quant matching v3.2 scope2 Stage 2.6."""
     import torch
     rows = x.float().reshape(-1, x.shape[-1])
@@ -271,7 +273,7 @@ def _int8_quant_per_row(x):
     return out_i8.reshape_as(x), scale_dequant.reshape(*x.shape[:-1], 1)
 
 
-def golden_expert_routed(tensors):
+def golden_expert_routed(tensors: dict[str, Any]):
     """Torch reference for the routed expert. recv_y is the per-row routing-
     weight-scaled SwiGLU output, ready for combine reduce to simply sum.
 
@@ -280,7 +282,7 @@ def golden_expert_routed(tensors):
     import torch
     import torch.nn.functional as F
 
-    def dequant_w(w_i8, w_scale):
+    def dequant_w(w_i8: Any, w_scale: Any):
         return w_i8.to(torch.float32) * w_scale.unsqueeze(-1)
 
     recv_x_i8 = tensors["recv_x"]  # INT8, pre-quantized in dispatch
@@ -315,7 +317,7 @@ def golden_expert_routed(tensors):
     tensors["recv_y"][:] = recv_y.to(torch.bfloat16)
 
 
-def gen_routed_weight(shape, dequant_std):
+def gen_routed_weight(shape: Any, dequant_std: float):
     """Synthesize a routed-expert per-channel-symmetric INT8 weight + FP32 scale by
     simulating the real DeepSeek-V4-Flash MXFP4 routed-expert quant grid (e2m1, per-32-group
     E8M0 scale), then re-quantizing per-output-channel. A plain ``randn`` INT8 is wrong:
@@ -367,7 +369,7 @@ def gen_routed_weight(shape, dequant_std):
     return w_i8.reshape(*shape), scale.reshape(*lead, out)
 
 
-def build_tensor_specs():
+def build_tensor_specs() -> list[TensorSpec]:
     import torch
     from golden import TensorSpec
 

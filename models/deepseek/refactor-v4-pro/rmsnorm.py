@@ -9,7 +9,9 @@
 """DeepSeek-V4 attention RMSNorm (dynamic shape): normalizes token-major
 activations for both decode and prefill attention paths."""
 
+from typing import Any
 import pypto.language as pl
+from golden import TensorSpec
 
 from config import DECODE_BATCH, DECODE_SEQ, PREFILL_BATCH, PREFILL_SEQ
 
@@ -103,7 +105,7 @@ def rms_norm_test(
     return x_normed
 
 
-def golden_rms_norm(x, norm_w):
+def golden_rms_norm(x: Any, norm_w: Any):
     import torch
 
     x = x.float()
@@ -112,11 +114,11 @@ def golden_rms_norm(x, norm_w):
     return (x * inv * norm_w).to(torch.bfloat16)
 
 
-def golden_rms_norm_test(tensors):
+def golden_rms_norm_test(tensors: dict[str, Any]):
     tensors["x_normed"][:] = golden_rms_norm(tensors["x"], tensors["norm_w"])
 
 
-def build_tensor_specs(B, S):
+def build_tensor_specs(B: int, S: int) -> list[TensorSpec]:
     import torch
     from golden import TensorSpec
 

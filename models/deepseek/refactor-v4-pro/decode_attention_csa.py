@@ -32,6 +32,7 @@ from collections.abc import Callable
 import dataclasses
 
 import pypto.language as pl
+from golden import TensorSpec
 
 from packs import (
     CmpState,
@@ -567,7 +568,7 @@ def attention_csa_test(
     return x_out
 
 
-def golden_attention_csa(tensors):
+def golden_attention_csa(tensors: dict[str, Any]):
     """Torch reference for the ratio-4 compression-step CSA orchestration."""
     import torch
 
@@ -633,7 +634,7 @@ def golden_attention_csa(tensors):
 
     kv_cache = tensors["kv_cache"]
     window_swa_indices = tensors["window_swa_indices"]
-    window_swa_lens = tensors["window_swa_lens"]
+    window_swa_lens = tensors["window_swa_lens"]  # noqa — documentation binding: states the contract, unused by this body
     cmp_kv = tensors["cmp_kv"]
     cmp_block_table = tensors["cmp_block_table"]
 
@@ -728,7 +729,7 @@ def golden_attention_csa(tensors):
     tensors["x_out"][:] = y
 
 
-def build_tensor_specs(start_pos=None):
+def build_tensor_specs(start_pos: int | None = None) -> list[TensorSpec]:
     import torch
     from decode_metadata import (
         block_table,
@@ -746,10 +747,10 @@ def build_tensor_specs(start_pos=None):
     from rope_tables import build_deepseek_v4_rope_tables
 
     shared_freqs_cos, shared_freqs_sin = build_deepseek_v4_rope_tables(M, COMPRESS_RATIO, dtype=torch.bfloat16)
-    def round_half_away_from_zero(x):
+    def round_half_away_from_zero(x: Any):
         return torch.sign(x) * torch.floor(torch.abs(x) + 0.5)
 
-    def quant_w_per_output_channel(w):
+    def quant_w_per_output_channel(w: Any):
         amax = w.float().abs().amax(dim=0).clamp_min(INT8_AMAX_EPS)
         scale_quant = INT8_SCALE_MAX / amax
         scaled = w.float() * scale_quant.view(1, w.shape[1])
@@ -758,7 +759,7 @@ def build_tensor_specs(start_pos=None):
         w_i8 = w_i32.to(torch.float16).to(torch.int8)
         return w_i8, (1.0 / scale_quant).float()
 
-    def quant_w_per_row(w):
+    def quant_w_per_row(w: Any):
         amax = w.float().abs().amax(dim=-1).clamp_min(INT8_AMAX_EPS)
         scale_quant = INT8_SCALE_MAX / amax
         scaled = w.float() * scale_quant.unsqueeze(-1)
@@ -807,7 +808,7 @@ def build_tensor_specs(start_pos=None):
     def init_gamma_ckv():
         return torch.ones(HEAD_DIM)
 
-    def init_normalized_cache(shape):
+    def init_normalized_cache(shape: Any):
         cache = torch.randn(*shape)
         denom = cache.float().pow(2).mean(dim=-1, keepdim=True).sqrt().clamp_min(EPS)
         return (cache / denom).to(torch.bfloat16)

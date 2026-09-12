@@ -29,7 +29,7 @@ from typing import Any
 
 import pypto.language as pl
 import pypto.language.distributed as pld
-from golden import run_jit
+from golden import ScalarSpec, TensorSpec, run_jit
 from pypto.ir.distributed_compiled_program import DistributedConfig
 
 # prefill_fwd is self-contained: it imports kernels, constants, and per-kind
@@ -627,7 +627,7 @@ def l3_prefill_fwd(
 # layer's standalone attention/moe init; routing metadata, slot mappings and
 # tid2eid carry meaningful values.
 # ---------------------------------------------------------------------------
-def _layer_count(name):
+def _layer_count(name: Any):
     if name in CSA_LAYER_STACKED_NAMES:
         return CSA_NUM_LAYERS
     if name in HCA_LAYER_STACKED_NAMES:
@@ -637,7 +637,7 @@ def _layer_count(name):
     return 1
 
 
-def _make_stacked_spec(name, base_specs):
+def _make_stacked_spec(name: Any, base_specs: Any):
     import torch
     from golden import TensorSpec
 
@@ -666,14 +666,14 @@ def _make_stacked_spec(name, base_specs):
     )
 
 
-def _make_shared_spec(name, base_specs, start_pos):
+def _make_shared_spec(name: Any, base_specs: Any, start_pos: Any):
     import torch
     from golden import TensorSpec
 
     spec = base_specs[name]
     pos = torch.arange(start_pos, start_pos + T, dtype=torch.int64)
 
-    def ranked(single):
+    def ranked(single: Any):
         return single.unsqueeze(0).expand(N_RANKS, *single.shape).contiguous()
 
     def init_value():
@@ -704,7 +704,7 @@ def _make_shared_spec(name, base_specs, start_pos):
     return TensorSpec(name, list(spec.shape), spec.dtype, init_value=init_value, is_output=False)
 
 
-def _make_hc_head_spec(name):
+def _make_hc_head_spec(name: Any):
     import torch
     from golden import TensorSpec
 
@@ -733,7 +733,7 @@ def _make_hc_head_spec(name):
     raise ValueError(f"unclassified hc_head spec: {name}")
 
 
-def _make_final_norm_spec(name):
+def _make_final_norm_spec(name: Any):
     import torch
     from golden import TensorSpec
 
@@ -827,7 +827,7 @@ HOST_TENSOR_ORDER = (
 )
 
 
-def _spec_value(spec, torch):
+def _spec_value(spec: Any, torch: Any):
     init_value = getattr(spec, "init_value", None)
     if callable(init_value):
         return init_value()
@@ -836,7 +836,7 @@ def _spec_value(spec, torch):
     return torch.zeros(spec.shape, dtype=spec.dtype)
 
 
-def _ranked_init(spec, n_ranks, torch):
+def _ranked_init(spec: Any, n_ranks: Any, torch: Any):
     def init():
         values = [_spec_value(spec, torch) for _ in range(n_ranks)]
         return torch.stack(values, dim=0).contiguous()
@@ -844,7 +844,7 @@ def _ranked_init(spec, n_ranks, torch):
     return init
 
 
-def _ranked_x_hc_init(spec, n_ranks, active_tokens, torch):
+def _ranked_x_hc_init(spec: Any, n_ranks: Any, active_tokens: Any, torch: Any):
     def init():
         values = [_spec_value(spec, torch) for _ in range(n_ranks)]
         stacked = torch.stack(values, dim=0).contiguous()
@@ -858,13 +858,13 @@ def _ranked_x_hc_init(spec, n_ranks, active_tokens, torch):
 
 
 
-def build_single_layer_tensor_specs(start_pos=START_POS, num_tokens=T, layer_id=2):
+def build_single_layer_tensor_specs(start_pos: Any=START_POS, num_tokens: Any=T, layer_id: Any=2):
     """Per-layer single-rank tensor specs: the base shapes/dtypes/inits that
     build_tensor_specs restacks across the forward layers."""
     import torch
     from golden import ScalarSpec, TensorSpec
 
-    def kind_specs(build_fn):
+    def kind_specs(build_fn: Any):
         return {s.name: s for s in build_fn(start_pos=start_pos, num_tokens=num_tokens) if isinstance(s, TensorSpec)}
 
     swa = kind_specs(build_swa_attention_tensor_specs)
@@ -915,7 +915,7 @@ def build_single_layer_tensor_specs(start_pos=START_POS, num_tokens=T, layer_id=
         ("csa_inner_compress_state", csa["inner_compress_state"]),
         ("csa_inner_compress_state_block_table", csa["inner_compress_state_block_table"]),
         ("kv_cache", active["kv_cache"]),
-        ("ori_block_table", active.get("ori_block_table", swa.get("block_table"))),
+        ("ori_block_table", active.get("ori_block_table", swa["block_table"])),
         ("ori_slot_mapping", active["ori_slot_mapping"]),
         ("cmp_kv", active.get("cmp_kv", csa["cmp_kv"])),
         ("cmp_block_table", active.get("cmp_block_table", csa["cmp_block_table"])),
@@ -951,7 +951,7 @@ def build_single_layer_tensor_specs(start_pos=START_POS, num_tokens=T, layer_id=
         if not isinstance(spec, TensorSpec) or spec.name in {"x_hc", "x_next"}:
             continue
         if spec.name == "tid2eid":
-            def init_tid2eid(spec=spec):
+            def init_tid2eid(spec: Any=spec):
                 _, vocab, topk = spec.shape
                 ids = torch.arange(vocab, dtype=torch.int64).view(vocab, 1)
                 ks = torch.arange(topk, dtype=torch.int64).view(1, topk)
@@ -960,7 +960,7 @@ def build_single_layer_tensor_specs(start_pos=START_POS, num_tokens=T, layer_id=
 
             tensor_specs.append(TensorSpec(spec.name, spec.shape, spec.dtype, init_value=init_tid2eid))
         elif spec.name == "input_ids":
-            def init_input_ids(spec=spec):
+            def init_input_ids(spec: Any=spec):
                 _, tokens = spec.shape
                 active = min(active_tokens, tokens)
                 rows = []
@@ -986,7 +986,7 @@ def build_single_layer_tensor_specs(start_pos=START_POS, num_tokens=T, layer_id=
     ]
 
 
-def build_tensor_specs(start_pos=0, num_tokens=T):
+def build_tensor_specs(start_pos: int = 0, num_tokens: int = T) -> list[TensorSpec | ScalarSpec]:
     import torch
     from golden import TensorSpec
 
@@ -1031,7 +1031,7 @@ def build_tensor_specs(start_pos=0, num_tokens=T):
         if name == "x_hc":
             base = base_specs[name]
 
-            def init_x_hc(b=base):
+            def init_x_hc(b: Any=base):
                 return (torch.randn(list(b.shape)) * 0.05).to(b.dtype)
 
             specs.append(TensorSpec(name, list(base.shape), base.dtype, init_value=init_x_hc, is_output=False))

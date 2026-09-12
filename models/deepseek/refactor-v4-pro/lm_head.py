@@ -20,9 +20,11 @@ routes that shard back to the owner so the owner has full-vocabulary logits for
 token selection.
 """
 
+from typing import Any
 import sys
 
 import pypto.language as pl
+from golden import TensorSpec
 import pypto.language.distributed as pld
 from pypto.ir.distributed_compiled_program import DistributedConfig
 
@@ -434,7 +436,7 @@ def l3_lm_head(
     )
 
 
-def golden_lm_head(tensors):
+def golden_lm_head(tensors: dict[str, Any]):
     import torch
 
     hidden = tensors["hidden_states"].float()
@@ -449,7 +451,7 @@ def golden_lm_head(tensors):
     tensors["logits"][:] = torch.stack(full_logits, dim=0)
 
 
-def build_tensor_specs():
+def build_tensor_specs() -> list[TensorSpec]:
     import torch
     from golden import TensorSpec
 

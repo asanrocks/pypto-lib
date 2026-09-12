@@ -10,9 +10,11 @@
 attention-normalized inputs for both decode and prefill attention paths."""
 
 
+from typing import Any
 import dataclasses
 
 import pypto.language as pl
+from golden import TensorSpec
 from packs import QkvRope
 from quant import int8_quant_ladder_shim
 
@@ -549,7 +551,7 @@ def qkv_proj_rope_test(
     return q
 
 
-def golden_qkv_proj_rope(tensors):
+def golden_qkv_proj_rope(tensors: dict[str, Any]):
     """Torch reference: Q/KV LoRA + RoPE for an already attention-normalized input."""
     import torch
 
@@ -563,7 +565,7 @@ def golden_qkv_proj_rope(tensors):
     gamma_cq = tensors["gamma_cq"].float()
     gamma_ckv = tensors["gamma_ckv"].float()
 
-    def int8_quant_per_row(x):
+    def int8_quant_per_row(x: Any):
         rows = x.reshape(-1, x.shape[-1]).float()
         amax = rows.abs().amax(dim=-1, keepdim=True).clamp_min(INT8_AMAX_EPS)
         scale_quant = INT8_SCALE_MAX / amax
@@ -573,16 +575,16 @@ def golden_qkv_proj_rope(tensors):
         out_i8 = out_half.to(torch.int8)
         return out_i8.reshape_as(x), (1.0 / scale_quant).reshape(*x.shape[:-1], 1)
 
-    def rms_norm(x, gamma, eps=EPS):
+    def rms_norm(x: Any, gamma: Any, eps: float=EPS):
         inv = torch.rsqrt(x.square().mean(-1, keepdim=True) + eps)
         return x * inv * gamma
 
-    def matmul_bf16_input_fp32(a, b):
+    def matmul_bf16_input_fp32(a: Any, b: Any):
         a_fp32 = a.to(torch.bfloat16).float()
         b_fp32 = b.to(torch.bfloat16).float()
         return torch.matmul(a_fp32, b_fp32).float()
 
-    def apply_rope(x_rope, cos, sin):
+    def apply_rope(x_rope: Any, cos: Any, sin: Any):
         # x_rope: [T, ..., ROPE_DIM] with interleaved even/odd rotary pairs.
         x_pair = x_rope.unflatten(-1, (-1, 2))
         x_even, x_odd = x_pair[..., 0], x_pair[..., 1]
@@ -624,13 +626,13 @@ def golden_qkv_proj_rope(tensors):
     tensors["qr_scale"][:] = qr_scale
 
 
-def build_tensor_specs(B, S):
+def build_tensor_specs(B: int, S: int) -> list[TensorSpec]:
     import torch
     from golden import TensorSpec
 
     T = B * S
 
-    def quant_w_per_output_channel(w):
+    def quant_w_per_output_channel(w: Any):
         amax = w.float().abs().amax(dim=0).clamp_min(INT8_AMAX_EPS)
         scale_quant = INT8_SCALE_MAX / amax
         scaled = w.float() * scale_quant.view(1, H * HEAD_DIM)

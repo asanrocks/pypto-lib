@@ -19,7 +19,9 @@ amax+rescale of the same tokens.
 """
 
 
+from typing import Any
 import pypto.language as pl
+from golden import TensorSpec
 from quant import int8_quant_ladder_shim
 from activation import swiglu_limited_shim
 
@@ -297,7 +299,7 @@ def expert_shared_test(
     return sh
 
 
-def _int8_quant_per_row(x):
+def _int8_quant_per_row(x: Any):
     """Per-row (per-token) INT8 symmetric quant matching v3.2 scope2 Stage 2.6."""
     import torch
     rows = x.float().reshape(-1, x.shape[-1])
@@ -309,7 +311,7 @@ def _int8_quant_per_row(x):
     return out_i8.reshape_as(x), scale_dequant.reshape(*x.shape[:-1], 1)
 
 
-def golden_expert_shared(tensors):
+def golden_expert_shared(tensors: dict[str, Any]):
     """Torch reference for the shared expert.
 
     Input is the per-token INT8 quant produced by gate (shared with
@@ -318,7 +320,7 @@ def golden_expert_shared(tensors):
     import torch
     import torch.nn.functional as F
 
-    def dequant_w(w_i8, w_scale):
+    def dequant_w(w_i8: Any, w_scale: Any):
         return w_i8.to(torch.float32) * w_scale.unsqueeze(-1)
 
     x_local_i8 = tensors["x_local_i8"]                       # [T, D] int8
@@ -341,7 +343,7 @@ def golden_expert_shared(tensors):
     tensors["sh"][:] = sh.to(torch.bfloat16)
 
 
-def gen_shared_weight(shape, dequant_std, chan_cv):
+def gen_shared_weight(shape: Any, dequant_std: float, chan_cv: Any):
     """Synthesize a shared-expert per-channel-symmetric INT8 weight + FP32 scale by
     simulating the real DeepSeek-V4-Flash MXFP8 shared-expert quant grid (e4m3, 128x128-block
     E8M0 scale), then re-quantizing per-output-channel. Unlike routed (MXFP4 -> ~37 discrete
@@ -359,7 +361,7 @@ def gen_shared_weight(shape, dequant_std, chan_cv):
 
     FP8_MAX, TINY = 448.0, 1e-20
 
-    def sim_fp8(W, block=128):   # e4m3 + 128x128-block E8M0 (round-up) scale on (out, in)
+    def sim_fp8(W: Any, block: Any=128):   # e4m3 + 128x128-block E8M0 (round-up) scale on (out, in)
         out, inn = W.shape
         Wb = W.reshape(out // block, block, inn // block, block)
         scale = torch.exp2(torch.ceil(torch.log2((Wb.abs().amax(dim=(1, 3), keepdim=True) / FP8_MAX).clamp_min(TINY))))
@@ -375,7 +377,7 @@ def gen_shared_weight(shape, dequant_std, chan_cv):
     return w_i8, scale
 
 
-def build_tensor_specs():
+def build_tensor_specs() -> list[TensorSpec]:
     import torch
     from golden import TensorSpec
 

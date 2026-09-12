@@ -20,7 +20,9 @@ supplies only this instantiation's defaults and the test wrapper's fixture
 shapes."""
 
 
+from typing import Any
 import pypto.language as pl
+from golden import TensorSpec, ScalarSpec
 from quant import int8_amax_fold_shim, int8_quant_ladder_shim
 from sparse_merge import rope_interleave_tables_shim
 
@@ -454,7 +456,7 @@ def prefill_sparse_attn(
     # per-channel weight scale -> BF16. Explicit deps on all proj_b_mm tasks bridge
     # manual_scope -> the return's auto-dep.
     with pl.spmd(pb_act_nreg * pb_act_tblks, name_hint="proj_b_act",
-                 deps=[proj_b_tids[i] for i in range(pb_dchunks * o_groups)]) as act_tid:
+                 deps=[proj_b_tids[i] for i in range(pb_dchunks * o_groups)]) as act_tid:  # noqa — the TaskId capture is the dependency edge (auto-dep), unused by name
         act_idx = pl.tile.get_block_idx()
         nreg = act_idx // pb_act_tblks
         tblk = act_idx - nreg * pb_act_tblks
@@ -553,7 +555,7 @@ def prefill_sparse_attn_test(
     )
     return attn_out
 
-def _quant_w_per_channel(w):
+def _quant_w_per_channel(w: Any):
     """Per-output-channel INT8 quant on the last axis."""
     import torch
 
@@ -563,19 +565,7 @@ def _quant_w_per_channel(w):
     w_i8 = torch.round(scaled).to(torch.int32).to(torch.float16).to(torch.int8)
     return w_i8, (1.0 / scale_quant).float()
 
-def _int8_quant_per_row(x):
-    """Per-row INT8 symmetric quant matching the W8A8C16 activation path."""
-    import torch
-
-    rows = x.float().reshape(-1, x.shape[-1])
-    amax = rows.abs().amax(dim=-1, keepdim=True).clamp_min(INT8_AMAX_EPS)
-    scale_quant = INT8_SCALE_MAX / amax
-    scaled = rows * scale_quant
-    out_i8 = torch.round(scaled).to(torch.int32).to(torch.float16).to(torch.int8)
-    scale_dequant = 1.0 / scale_quant
-    return out_i8.reshape_as(x), scale_dequant.reshape(*x.shape[:-1], 1)
-
-def golden_prefill_sparse_attn(tensors):
+def golden_prefill_sparse_attn(tensors: dict[str, Any]):
     """Self-contained torch reference for the cache-first sparse-attn entry."""
     import torch
 
@@ -630,6 +620,7 @@ def golden_prefill_sparse_attn(tensors):
                 li = cur_li
                 oi = cur_oi
             else:
+                assert mi is not None and li is not None and oi is not None  # set by the first iteration
                 mi_new = torch.maximum(mi, cur_mi)
                 alpha = torch.exp(mi - mi_new)
                 beta = torch.exp(cur_mi - mi_new)
@@ -680,7 +671,7 @@ def get_prefill_cmp_valid(compress_ratio: int) -> int:
         return min(IDX_TOPK, S // compress_ratio, CMP_MAX_BLOCKS * BLOCK_SIZE)
     raise ValueError(f"Unsupported compress_ratio={compress_ratio}; expected one of {SUPPORTED_COMPRESS_RATIOS}")
 
-def build_tensor_specs(compress_ratio: int = DEFAULT_COMPRESS_RATIO):
+def build_tensor_specs(compress_ratio: int = DEFAULT_COMPRESS_RATIO) -> list[TensorSpec | ScalarSpec]:
     import torch
     from golden import ScalarSpec, TensorSpec
     from rope_tables import build_deepseek_v4_rope_tables, materialize_token_rope_tables

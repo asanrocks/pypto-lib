@@ -9,7 +9,9 @@
 # ruff: noqa: F401,F403,F405,F821
 """DeepSeek-V4 Hyper-Connections head projection."""
 
+from typing import Any
 import pypto.language as pl
+from golden import TensorSpec
 
 from packs import Staging
 
@@ -210,7 +212,7 @@ def hc_head_test(
     return y
 
 
-def golden_hc_head(tensors):
+def golden_hc_head(tensors: dict[str, Any]):
     import torch
 
     x = tensors["x_hc"]
@@ -249,14 +251,14 @@ def golden_hc_head(tensors):
         for h in range(HC_MULT):
             y += x_view[:, h, :] * pre[:, h:h + 1]
 
-    def _to_device_bf16(value):
+    def _to_device_bf16(value: Any):
         rounded = (value.contiguous().view(torch.int32) + 0x8000) & -0x10000
         return rounded.view(torch.float32).to(torch.bfloat16)
 
     tensors["y"][:] = _to_device_bf16(y)
 
 
-def build_tensor_specs():
+def build_tensor_specs() -> list[TensorSpec]:
     import torch
     from golden import TensorSpec
 

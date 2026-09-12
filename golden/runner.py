@@ -14,7 +14,7 @@ Public entry points: :func:`run` and :func:`run_jit`.
 
 import statistics
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -243,7 +243,7 @@ def _setup_runtime_dir(runtime_dir: str, *, compile_label: str) -> Path:
 
 
 def _prepare_inputs(
-    specs: list[TensorSpec | ScalarSpec],
+    specs: Sequence[TensorSpec | ScalarSpec],
     tensor_specs: list[TensorSpec],
     scalar_specs: list[ScalarSpec],
     data_dir: Path | None,
@@ -310,7 +310,7 @@ def _prepare_inputs(
 
 def _execute_via_runner(
     work_dir: Path,
-    specs: list[TensorSpec | ScalarSpec],
+    specs: Sequence[TensorSpec | ScalarSpec],
     tensors: dict[str, torch.Tensor],
     scalar_specs_eff: dict[str, ScalarSpec],
     runtime_cfg: dict[str, Any],
@@ -432,7 +432,7 @@ def _bench_raw_enabled() -> bool:
 
 def _run_benchmark(
     compiled: Any,
-    specs: list[TensorSpec | ScalarSpec],
+    specs: Sequence[TensorSpec | ScalarSpec],
     tensors: dict[str, torch.Tensor],
     scalar_specs_eff: dict[str, ScalarSpec],
     runtime_cfg: dict[str, Any],
@@ -598,7 +598,7 @@ def _report_l3_per_rank(stats: Any) -> None:
 
 def _l3_ordered_args(
     compiled: Any,
-    specs: list[TensorSpec | ScalarSpec],
+    specs: Sequence[TensorSpec | ScalarSpec],
     tensors: dict[str, torch.Tensor],
     scalar_specs_eff: dict[str, ScalarSpec],
 ) -> list[Any]:
@@ -621,7 +621,7 @@ def _l3_ordered_args(
 
 def _run_benchmark_l3(
     compiled: Any,
-    specs: list[TensorSpec | ScalarSpec],
+    specs: Sequence[TensorSpec | ScalarSpec],
     tensors: dict[str, torch.Tensor],
     scalar_specs_eff: dict[str, ScalarSpec],
     runtime_cfg: dict[str, Any],
@@ -668,7 +668,7 @@ def _run_benchmark_l3(
 
 def _try_l3_dispatch(
     compiled: Any,
-    specs: list[TensorSpec | ScalarSpec],
+    specs: Sequence[TensorSpec | ScalarSpec],
     tensors: dict[str, torch.Tensor],
     scalar_specs_eff: dict[str, ScalarSpec],
     runtime_cfg: dict[str, Any],
@@ -1013,7 +1013,7 @@ def _maybe_reload_l3(
 
 
 def _compute_golden(
-    specs: list[TensorSpec | ScalarSpec],
+    specs: Sequence[TensorSpec | ScalarSpec],
     tensor_specs: list[TensorSpec],
     scalar_specs_eff: dict[str, ScalarSpec],
     input_snapshot: dict[str, torch.Tensor],
@@ -1070,7 +1070,7 @@ def _validate(
 
 def run(
     program: Any,
-    specs: list[TensorSpec | ScalarSpec],
+    specs: Sequence[TensorSpec | ScalarSpec],
     golden_fn: Callable | None = None,
     golden_data: str | None = None,
     compile_cfg: dict[str, Any] | None = None,
@@ -1279,7 +1279,7 @@ def _JIT_RUNTIME_SCALAR(value: Any, torch_dtype: Any) -> Any:
 
 def run_jit(
     fn: Any,
-    specs: list[TensorSpec | ScalarSpec],
+    specs: Sequence[TensorSpec | ScalarSpec],
     golden_fn: Callable | None = None,
     golden_data: str | None = None,
     compile_cfg: dict[str, Any] | None = None,

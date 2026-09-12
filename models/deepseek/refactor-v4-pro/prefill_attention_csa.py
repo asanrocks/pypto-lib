@@ -20,6 +20,7 @@ import dataclasses
 import functools
 
 import pypto.language as pl
+from golden import TensorSpec, ScalarSpec
 
 from packs import (CmpState, CmpWeights, HcMix, IdxKv, IdxWeights, OProj, Pack,
                     PrefillCsaSlots, PrefillKvPools, QkvRope)
@@ -290,8 +291,8 @@ def prefill_attention_csa(
     rope_dim = pl.tensor.static_dim(qkv.freqs_cos, 1)
     half_rope = rope_dim // 2
     q_lora = pl.tensor.static_dim(qkv.wq_a, 1)
-    idx_head_dim = pl.tensor.static_dim(idx_w.hadamard_idx, 0)
-    idx_n_heads = pl.tensor.static_dim(idx_w.weights_proj, 1)
+    idx_head_dim = pl.tensor.static_dim(idx_w.hadamard_idx, 0)  # noqa — documentation binding: states the contract, unused by this body
+    idx_n_heads = pl.tensor.static_dim(idx_w.weights_proj, 1)  # noqa — documentation binding: states the contract, unused by this body
     x_mixed = pl.create_tensor([tokens, d], dtype=pl.BF16)
     post = pl.create_tensor([tokens, hc_mult], dtype=pl.FP32)
     comb = pl.create_tensor([tokens, hc_mult * hc_mult], dtype=pl.FP32)
@@ -336,7 +337,7 @@ def prefill_attention_csa(
         slots.position_ids, num_tokens, slots.cmp_slot_mapping, slots.state_slot_mapping,
     )
     cmp_kv = pl.reshape(cmp_kv_flat, [cmp_block_num, block_size, 1, head_dim])
-    compress_state = pl.reshape(
+    compress_state = pl.reshape(  # noqa — documentation binding: states the contract, unused by this body
         compress_state_flat, [state_block_num, state_block_size, state_dim]
     )
     # Half-width FP32 cos/sin rows for the indexer Q-RoPE: gather freqs at each token's position
@@ -579,7 +580,7 @@ def prefill_attention_csa_test(
     return kv_cache, cmp_kv, compress_state, idx_kv_cache, idx_kv_scale, inner_compress_state, x_out
 
 
-def golden_prefill_attention_csa(tensors):
+def golden_prefill_attention_csa(tensors: dict[str, Any]):
     """Torch reference for token-major packed CSA with overlay compressor/indexer."""
     import torch
 
@@ -677,7 +678,7 @@ def golden_prefill_attention_csa(tensors):
         if dst_row >= 0:
             kv_cache_flat[dst_row, :] = kv[t]
 
-    def cache_row_from_table(table, slot):
+    def cache_row_from_table(table: Any, slot: Any):
         block = slot // BLOCK_SIZE
         intra = slot % BLOCK_SIZE
         phys_block = int(table[block].item())
@@ -685,7 +686,7 @@ def golden_prefill_attention_csa(tensors):
             return -1
         return phys_block * BLOCK_SIZE + intra
 
-    def assemble_sparse_indices(cmp_topk):
+    def assemble_sparse_indices(cmp_topk: Any):
         swa_idx = torch.full((T, WIN), -1, dtype=torch.int32)
         cmp_idx = torch.full((T, IDX_TOPK), -1, dtype=torch.int32)
         pos = tensors["position_ids"]
@@ -740,17 +741,14 @@ def golden_prefill_attention_csa(tensors):
 
 
 @functools.lru_cache(maxsize=None)
-def _state_block_table(max_blocks, physical_blocks):
+def _state_block_table(max_blocks: Any, physical_blocks: Any):
     """Constant scrambled state block table [max_blocks]."""
     import torch
     blocks = torch.arange(max_blocks, dtype=torch.int32)
     return (blocks * 17 + 3) % physical_blocks
 
 
-def build_tensor_specs(
-    start_pos: int = START_POS,
-    num_tokens: int = T,
-):
+def build_tensor_specs(start_pos: int = START_POS, num_tokens: int = T) -> list[TensorSpec | ScalarSpec]:
     import torch
     from golden import ScalarSpec, TensorSpec
     from rope_tables import build_deepseek_v4_rope_tables
@@ -850,7 +848,7 @@ def build_tensor_specs(
     state_table = _state_block_table(CSA_STATE_MAX_BLOCKS, CSA_STATE_PHYSICAL_BLOCKS)
     def init_compress_state_block_table():
         return state_table.clone()
-    def state_row(abs_pos):
+    def state_row(abs_pos: Any):
         if abs_pos < 0 or abs_pos >= MAX_SEQ_LEN:
             return -1
         block = abs_pos // CSA_STATE_BLOCK_SIZE
@@ -886,7 +884,7 @@ def build_tensor_specs(
     )
     def init_inner_compress_state_block_table():
         return inner_state_table.clone()
-    def inner_state_row(abs_pos):
+    def inner_state_row(abs_pos: Any):
         if abs_pos < 0 or abs_pos >= MAX_SEQ_LEN:
             return -1
         block = abs_pos // INNER_STATE_BLOCK_SIZE
@@ -975,7 +973,7 @@ def build_tensor_specs(
         for block in range(IDX_CACHE_MAX_BLOCKS):
             table[block] = block
         return table
-    def cache_row_from_table(table, slot):
+    def cache_row_from_table(table: Any, slot: Any):
         block = slot // BLOCK_SIZE
         intra = slot % BLOCK_SIZE
         phys_block = int(table[block].item())
@@ -1124,7 +1122,7 @@ def valid_ratio_reldiff(
 
     base_cmp = ratio_reldiff(diff_thd=diff_thd, pct_thd=pct_thd, max_diff_hd=max_diff_hd)
 
-    def cmp(actual, expected, *, actual_outputs, expected_outputs, inputs, rtol, atol):
+    def cmp(actual: Any, expected: Any, *, actual_outputs: Any, expected_outputs: Any, inputs: Any, rtol: float, atol: float):
         tail_nonzero = int(actual[num_tokens:].count_nonzero().item())
         if tail_nonzero:
             return False, f"    inactive x_out tail contains {tail_nonzero} nonzero values"
@@ -1142,7 +1140,7 @@ def valid_ratio_reldiff(
     return cmp
 
 
-def _quant_w_per_output_channel_local(w):
+def _quant_w_per_output_channel_local(w: Any):
     import torch
 
     amax = w.float().abs().amax(dim=0).clamp_min(INT8_AMAX_EPS)

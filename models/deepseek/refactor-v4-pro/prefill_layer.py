@@ -29,7 +29,11 @@ overlay / compressed / state formulas for a single ``[T]`` tile. The kernel just
 gathers the precomputed packed metadata per tile.
 """
 
+from collections.abc import Iterator, Sequence
+from typing import Any
+
 import pypto.language as pl
+from golden import TensorSpec, ScalarSpec
 import pypto.language.distributed as pld
 from pypto.ir.distributed_compiled_program import DistributedConfig
 
@@ -712,7 +716,7 @@ _HISTORY_CACHE_NAMES = {
 }
 
 
-def _req_block_count(kind, child_name):
+def _req_block_count(kind: Any, child_name: Any):
     """Per-request dim0 of a child-local cache/state/table tensor."""
     if child_name == "kv_cache":
         return ORI_CACHE_BLOCKS
@@ -737,7 +741,7 @@ def _req_block_count(kind, child_name):
     raise KeyError(child_name)
 
 
-def _child_to_packed(kind, child_name):
+def _child_to_packed(kind: Any, child_name: Any):
     """Map a child-local cache/state name to its packed-buffer name for this kind."""
     if child_name in ("block_table", "ori_block_table"):
         return "ori_block_table"
@@ -747,7 +751,8 @@ def _child_to_packed(kind, child_name):
     return prefix + child_name
 
 
-def _spec_value(spec, torch):
+def _spec_value(spec: TensorSpec, torch: Any) -> Any:
+    """Materialize a spec's value (its init callable / constant / zeros)."""
     init_value = getattr(spec, "init_value", None)
     if callable(init_value):
         return init_value()
@@ -757,7 +762,7 @@ def _spec_value(spec, torch):
 
 
 
-def _tile_token_meta(kind, context_len, valid_tok, torch):
+def _tile_token_meta(kind: str, context_len: int, valid_tok: int, torch: Any) -> dict[str, Any]:
     """Child-local [T] token metadata for one tile, via the fixed-T child builder.
 
     Reuses the existing single-tile builders, which already encode the
@@ -772,7 +777,7 @@ def _tile_token_meta(kind, context_len, valid_tok, torch):
     return meta
 
 
-def _iter_request_tiles(seq_lens_v, chunk_lens_v, chunk_offsets_v):
+def _iter_request_tiles(seq_lens_v: Any, chunk_lens_v: Any, chunk_offsets_v: Any) -> Iterator[tuple[int, int, int, int, int]]:
     """Yield (request_id, tile_id, context_len, valid_tok, physical_base) per tile."""
     for r in range(len(chunk_lens_v)):
         seq_len = int(seq_lens_v[r])
@@ -786,7 +791,7 @@ def _iter_request_tiles(seq_lens_v, chunk_lens_v, chunk_offsets_v):
             yield r, tile_id, chunk_start + p0, valid, base + p0
 
 
-def _packed_token_metadata(kind, seq_lens_v, chunk_lens_v, chunk_offsets_v, total_tokens, torch):
+def _packed_token_metadata(kind: str, seq_lens_v: Any, chunk_lens_v: Any, chunk_offsets_v: Any, total_tokens: int, torch: Any) -> dict[str, Any]:
     """Assemble rank-shared padded-physical [total_tokens, ...] metadata tensors."""
     pos = torch.zeros(total_tokens, dtype=torch.int32)
     ori_slot = torch.full((total_tokens,), -1, dtype=torch.int64)
@@ -822,7 +827,7 @@ def _packed_token_metadata(kind, seq_lens_v, chunk_lens_v, chunk_offsets_v, tota
     }
 
 
-def _resolve_batch(chunk_lens, start_positions, torch):
+def _resolve_batch(chunk_lens: Any, start_positions: Any, torch: Any):
     """Normalize batch config into logical lengths and padded physical offsets."""
     chunk_lens_v = [int(c) for c in chunk_lens]
     for c in chunk_lens_v:
@@ -855,7 +860,7 @@ def _resolve_batch(chunk_lens, start_positions, torch):
             total_tokens)
 
 
-def build_tensor_specs(layer_id=2, chunk_lens=DEFAULT_CHUNK_LENS, start_positions=None):
+def build_tensor_specs(layer_id: int = 2, chunk_lens: Sequence[int] = DEFAULT_CHUNK_LENS, start_positions: Sequence[int] | None = None) -> list[TensorSpec | ScalarSpec]:
     """Packed batch tensor specs for the chunked prefill layer.
 
     ``chunk_lens`` lists the current-chunk length per request;
@@ -876,7 +881,7 @@ def build_tensor_specs(layer_id=2, chunk_lens=DEFAULT_CHUNK_LENS, start_position
     seq_lens_list = [int(v) for v in seq_lens_t]
     chunk_lens_list = [int(v) for v in chunk_lens_t]
 
-    def kind_specs(build_fn):
+    def kind_specs(build_fn: Any):
         return {s.name: s for s in build_fn(start_pos=0, num_tokens=T) if isinstance(s, TensorSpec)}
 
     swa = kind_specs(build_swa_attention_tensor_specs)
@@ -885,12 +890,12 @@ def build_tensor_specs(layer_id=2, chunk_lens=DEFAULT_CHUNK_LENS, start_position
     active = {"swa": swa, "hca": hca, "csa": csa}[kind]
     src_by_kind = {"swa": swa, "hca": hca, "csa": csa}
 
-    def ranked_init(src):
+    def ranked_init(src: Any):
         def init():
             return torch.stack([_spec_value(src, torch) for _ in range(N_RANKS)], dim=0).contiguous()
         return init
 
-    def replicate(values):
+    def replicate(values: Any):
         def init():
             return torch.stack([values.clone() for _ in range(N_RANKS)], dim=0).contiguous()
         return init
@@ -964,7 +969,7 @@ def build_tensor_specs(layer_id=2, chunk_lens=DEFAULT_CHUNK_LENS, start_position
                  "csa_idx_slot_mapping", "csa_state_slot_mapping", "csa_inner_state_slot_mapping"):
         tensor_specs.append(TensorSpec(name, [N_RANKS, total_tokens], torch.int64, init_value=replicate(meta[name])))
 
-    def resolve_cache_src(packed_name, info):
+    def resolve_cache_src(packed_name: Any, info: Any):
         """Resolve (source spec, source kind, child-local name) for a packed cache."""
         if isinstance(info, tuple):
             sk, cn = info
@@ -981,17 +986,20 @@ def build_tensor_specs(layer_id=2, chunk_lens=DEFAULT_CHUNK_LENS, start_position
     # Fixed-capacity global cache/state pools plus request-local block tables.
     # With start_positions=0 the mutable pools are zero (no history).
     for packed_name, info in _PACKED_CACHE_SPECS.items():
+        # unreachable as written: _PACKED_CACHE_SPECS holds only strings and
+        # 2-tuples, so the len==3 merge branch never runs (flagged by pyright
+        # as Never; kept for the packed-score-merge it was built for)
         if isinstance(info, tuple) and len(info) == 3:
-            src_kind, kv_name, score_name = info
+            src_kind, kv_name, score_name = info  # noqa
             kv_src = src_by_kind[src_kind][kv_name]
             score_src = src_by_kind[src_kind][score_name]
 
             def make_merged_init(
-                src_kind=src_kind,
-                kv_name=kv_name,
-                score_name=score_name,
-                kv_src=kv_src,
-                score_src=score_src,
+                src_kind: Any=src_kind,
+                kv_name: Any=kv_name,
+                score_name: Any=score_name,
+                kv_src: Any=kv_src,
+                score_src: Any=score_src,
             ):
                 def init():
                     blocks = []
@@ -1036,7 +1044,7 @@ def build_tensor_specs(layer_id=2, chunk_lens=DEFAULT_CHUNK_LENS, start_position
         per_req = _spec_value(src, torch)
         is_history = packed_name in _HISTORY_CACHE_NAMES
 
-        def make_init(per_req=per_req, is_history=is_history, src_kind=src_kind, child_name=child_name):
+        def make_init(per_req: Any=per_req, is_history: Any=is_history, src_kind: Any=src_kind, child_name: Any=child_name):
             def init():
                 blocks = []
                 for r in range(batch):
@@ -1071,7 +1079,7 @@ def build_tensor_specs(layer_id=2, chunk_lens=DEFAULT_CHUNK_LENS, start_position
         if not isinstance(spec, TensorSpec) or spec.name in {"x_hc", "x_next", "input_ids"}:
             continue
         if spec.name == "tid2eid":
-            def init_tid2eid(spec=spec):
+            def init_tid2eid(spec: Any=spec):
                 _, vocab, topk = spec.shape
                 ids = torch.arange(vocab, dtype=torch.int64).view(vocab, 1)
                 ks = torch.arange(topk, dtype=torch.int64).view(1, topk)
@@ -1120,7 +1128,7 @@ def build_tensor_specs(layer_id=2, chunk_lens=DEFAULT_CHUNK_LENS, start_position
     ]
 
 
-def golden_prefill_layer(tensors):
+def golden_prefill_layer(tensors: dict[str, Any]):
     """Reference for packed chunked prefill: request/tile loop mirroring the kernel.
 
     For each request, the global cache/state pools are reused across its tiles
@@ -1172,7 +1180,7 @@ def golden_prefill_layer(tensors):
     attn_specs = _KIND_BUILDER[kind](start_pos=0, num_tokens=T)
     x_next = tensors["x_next"]
 
-    def tile_buffer(packed_per_rank, rank, base, _valid, feature_shape, dtype):
+    def tile_buffer(packed_per_rank: Any, rank: Any, base: Any, _valid: Any, feature_shape: Any, dtype: Any):
         buf = torch.zeros((T, *feature_shape), dtype=dtype)
         buf[:] = packed_per_rank[rank, base:base + T]
         return buf
@@ -1232,14 +1240,14 @@ def golden_prefill_layer(tensors):
             x_next[:, base:base + valid] = x_next_tile[:, :valid]
 
 
-def valid_ratio_reldiff(diff_thd, pct_thd):
+def valid_ratio_reldiff(diff_thd: Any, pct_thd: Any):
     """Relative-diff comparator over logical token rows, ignoring padded tails."""
     import torch
     from golden import ratio_reldiff
 
     base_cmp = ratio_reldiff(diff_thd=diff_thd, pct_thd=pct_thd)
 
-    def cmp(actual, expected, **kwargs):
+    def cmp(actual: Any, expected: Any, **kwargs: Any):
         inputs = kwargs.get("inputs", {})
         chunk_lens = inputs.get("chunk_lens")
         chunk_offsets = inputs.get("chunk_offsets")

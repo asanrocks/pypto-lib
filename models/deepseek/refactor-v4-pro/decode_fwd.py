@@ -17,7 +17,7 @@ from typing import Any
 
 import pypto.language as pl
 import pypto.language.distributed as pld
-from golden import run_jit
+from golden import ScalarSpec, TensorSpec, run_jit
 from hc_head import hc_head
 from pypto.ir.distributed_compiled_program import DistributedConfig
 from rmsnorm import rms_norm
@@ -608,7 +608,7 @@ def l3_decode_fwd(
 # layer's standalone attention/moe init; routing metadata, slot mappings and
 # tid2eid carry meaningful values.
 # ---------------------------------------------------------------------------
-def _make_layer_stacked_spec(name, base_specs, layer_count=FWD_NUM_LAYERS):
+def _make_layer_stacked_spec(name: Any, base_specs: Any, layer_count: Any=FWD_NUM_LAYERS):
     import torch
     from golden import TensorSpec
 
@@ -645,12 +645,12 @@ def _make_layer_stacked_spec(name, base_specs, layer_count=FWD_NUM_LAYERS):
     )
 
 
-def _make_shared_spec(name, base_spec, out_name=None):
+def _make_shared_spec(name: Any, base_spec: Any, out_name: Any=None):
     from golden import TensorSpec
     return TensorSpec(out_name or name, list(base_spec.shape), base_spec.dtype, init_value=base_spec.init_value if out_name is None else None, is_output=out_name is not None)
 
 
-def _make_hc_head_spec(name):
+def _make_hc_head_spec(name: Any):
     import torch
     from golden import TensorSpec
 
@@ -679,7 +679,7 @@ def _make_hc_head_spec(name):
     raise ValueError(f"unclassified hc_head spec: {name}")
 
 
-def _make_final_norm_spec(name):
+def _make_final_norm_spec(name: Any):
     import torch
     from golden import TensorSpec
 
@@ -694,9 +694,9 @@ def _make_final_norm_spec(name):
 
 
 def make_forward_metadata_tensors(
-    base_specs,
-    start_pos=DECODE_START_POS,
-    commit_tokens=1,
+    base_specs: Any,
+    start_pos: Any=DECODE_START_POS,
+    commit_tokens: Any=1,
 ):
     import torch
     from decode_metadata import (
@@ -715,7 +715,7 @@ def make_forward_metadata_tensors(
     seq_per_batch = T // B
     win = MODEL_CONFIG.sliding_window
 
-    def physical_blocks_from_spec(name):
+    def physical_blocks_from_spec(name: Any):
         shape = list(base_specs[name].shape)
         block_num_dim = shape[1] if shape[0] == N_RANKS else shape[0]
         return block_num_dim // B
@@ -724,7 +724,7 @@ def make_forward_metadata_tensors(
     csa_state_physical_blocks = physical_blocks_from_spec("csa_compress_state")
     csa_inner_state_physical_blocks = physical_blocks_from_spec("csa_inner_compress_state")
 
-    def ranked(init_single):
+    def ranked(init_single: Any):
         return torch.stack([init_single() for _ in range(N_RANKS)], dim=0)
 
     def init_default_start_pos():
@@ -755,7 +755,7 @@ def make_forward_metadata_tensors(
     def init_kv_seq_lens_single():
         return kv_seq_lens_from_starts(init_start_pos(), seq=seq_per_batch, commit_tokens=commit_tokens)
 
-    def init_block_table_single(max_blocks, physical_blocks=None):
+    def init_block_table_single(max_blocks: Any, physical_blocks: Any=None):
         return block_table(
             batch=B,
             table_blocks=max_blocks,
@@ -804,7 +804,7 @@ def make_forward_metadata_tensors(
     def init_window_swa_lens_single():
         return init_window_swa_metadata_single()[1].contiguous()
 
-    def init_compressed_slot_mapping_single(compress_ratio, max_blocks):
+    def init_compressed_slot_mapping_single(compress_ratio: Any, max_blocks: Any):
         positions = position_ids_from_starts(init_start_pos(), seq=seq_per_batch)
         return mask_uncommitted_compressed_boundaries(compressed_slot_mapping(
             positions,
@@ -813,14 +813,14 @@ def make_forward_metadata_tensors(
             block_size=BLOCK_SIZE,
         ), positions, compress_ratio=compress_ratio, commit_tokens=commit_tokens).reshape(-1).contiguous()
 
-    def init_state_block_table_single(max_blocks, physical_blocks):
+    def init_state_block_table_single(max_blocks: Any, physical_blocks: Any):
         return block_table(
             batch=B,
             table_blocks=max_blocks,
             physical_blocks=physical_blocks,
         )
 
-    def init_state_slot_mapping_single(max_blocks, block_size, physical_blocks):
+    def init_state_slot_mapping_single(max_blocks: Any, block_size: Any, physical_blocks: Any):
         return state_slot_mapping(
             position_ids_from_starts(init_start_pos(), seq=seq_per_batch),
             init_state_block_table_single(max_blocks, physical_blocks),
@@ -852,7 +852,7 @@ def make_forward_metadata_tensors(
     return {name: init_value() for name, init_value in init_by_name.items()}
 
 
-def _make_forward_metadata_specs(base_specs, start_pos=DECODE_START_POS, commit_tokens=1):
+def _make_forward_metadata_specs(base_specs: Any, start_pos: Any=DECODE_START_POS, commit_tokens: Any=1):
     from golden import TensorSpec
 
     metadata_names = [
@@ -893,7 +893,7 @@ def _make_forward_metadata_specs(base_specs, start_pos=DECODE_START_POS, commit_
     }
 
 
-def _ranked_init(single_spec, *, replicated=False):
+def _ranked_init(single_spec: Any, *, replicated: Any=False):
     import torch
 
     def init():
@@ -907,7 +907,7 @@ def _ranked_init(single_spec, *, replicated=False):
 
 
 
-def build_single_layer_tensor_specs(start_pos=DECODE_START_POS, layer_id=10):
+def build_single_layer_tensor_specs(start_pos: Any=DECODE_START_POS, layer_id: Any=10):
     """Per-layer single-rank tensor specs: the base shapes/dtypes/inits that
     build_tensor_specs restacks across the 43 forward layers."""
     import torch
@@ -919,17 +919,14 @@ def build_single_layer_tensor_specs(start_pos=DECODE_START_POS, layer_id=10):
     swa_specs = {
         spec.name: spec
         for spec in build_attention_tensor_specs(start_pos)
-        if isinstance(spec, TensorSpec)
     }
     hca_specs = {
         spec.name: spec
         for spec in build_hca_tensor_specs(start_pos)
-        if isinstance(spec, TensorSpec)
     }
     csa_specs = {
         spec.name: spec
         for spec in build_csa_tensor_specs(start_pos)
-        if isinstance(spec, TensorSpec)
     }
     moe_specs = build_moe_tensor_specs(layer_id)
     moe_tensor_specs = {spec.name: spec for spec in moe_specs if isinstance(spec, TensorSpec)}
@@ -1040,7 +1037,7 @@ def build_single_layer_tensor_specs(start_pos=DECODE_START_POS, layer_id=10):
         ("idx_block_table", csa_specs["idx_block_table"]),
     ]
 
-    specs = [
+    specs: list[TensorSpec | ScalarSpec] = [
         TensorSpec(
             name,
             [N_RANKS, *spec.shape],
@@ -1080,17 +1077,16 @@ def build_single_layer_tensor_specs(start_pos=DECODE_START_POS, layer_id=10):
     return specs
 
 
-def build_tensor_specs(start_pos=DECODE_START_POS, num_tokens=T):
+def build_tensor_specs(start_pos: int = DECODE_START_POS, num_tokens: int = T) -> list[TensorSpec | ScalarSpec]:
     import torch
     from golden import ScalarSpec, TensorSpec
     base_specs = {
         spec.name: spec
         for spec in build_single_layer_tensor_specs(start_pos=start_pos, layer_id=0)
-        if isinstance(spec, TensorSpec)
     }
     metadata_specs = _make_forward_metadata_specs(base_specs, start_pos=start_pos)
     ordered_names = ['x_hc', 'hc_attn_fn', 'hc_attn_scale', 'hc_attn_base', 'attn_norm_w', 'wq_a', 'wq_b', 'wq_b_scale', 'wkv', 'gamma_cq', 'gamma_ckv', 'kv_cache', 'attn_sink', 'wo_a', 'wo_b', 'wo_b_scale', 'hca_cmp_wkv', 'hca_cmp_wgate', 'hca_cmp_ape', 'hca_cmp_norm_w', 'hca_compress_state', 'csa_cmp_wkv', 'csa_cmp_wgate', 'csa_cmp_ape', 'csa_cmp_norm_w', 'csa_compress_state', 'csa_idx_wq_b', 'csa_idx_wq_b_scale', 'csa_weights_proj', 'csa_hadamard_idx', 'csa_inner_wkv', 'csa_inner_wgate', 'csa_inner_ape', 'csa_inner_norm_w', 'csa_inner_compress_state', 'cmp_kv', 'idx_kv_cache', 'idx_kv_scale', 'hc_ffn_fn', 'hc_ffn_scale', 'hc_ffn_base', 'norm_w', 'gate_w', 'gate_bias', 'tid2eid', 'routed_w1', 'routed_w1_scale', 'routed_w3', 'routed_w3_scale', 'routed_w2', 'routed_w2_scale', 'shared_w1', 'shared_w1_scale', 'shared_w3', 'shared_w3_scale', 'shared_w2', 'shared_w2_scale', 'freqs_cos', 'freqs_sin', 'block_table', 'ori_slot_mapping', 'window_swa_indices', 'window_swa_lens', 'swa_slot_mapping', 'swa_indices', 'swa_lens', 'hca_cmp_slot_mapping', 'hca_state_slot_mapping', 'csa_cmp_slot_mapping', 'csa_idx_slot_mapping', 'csa_state_slot_mapping', 'csa_inner_state_slot_mapping', 'position_ids', 'kv_seq_lens', 'hca_compress_state_block_table', 'csa_compress_state_block_table', 'csa_inner_compress_state_block_table', 'cmp_block_table', 'idx_block_table', 'input_ids', 'hc_head_fn', 'hc_head_scale', 'hc_head_base', 'final_norm_w']
-    specs = []
+    specs: list[TensorSpec | ScalarSpec] = []
     for name in ordered_names:
         if name in metadata_specs:
             specs.append(metadata_specs[name])
@@ -1115,7 +1111,7 @@ def build_tensor_specs(start_pos=DECODE_START_POS, num_tokens=T):
     # weights; CACHE_POOL_NAMES are the KV/state caches (the written kv_cache is
     # also is_output=True and read back at the end via RESIDENT_CACHE_OUTPUT_NAMES).
     for spec in specs:
-        if spec.name in RESIDENT_WEIGHT_NAMES or spec.name in CACHE_POOL_NAMES:
+        if isinstance(spec, TensorSpec) and (spec.name in RESIDENT_WEIGHT_NAMES or spec.name in CACHE_POOL_NAMES):
             spec.resident = "stacked"
 
     specs.append(TensorSpec("pre_hc_hidden_out", [N_RANKS, T, HC_MULT, D], torch.float32, is_output=True))

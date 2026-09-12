@@ -16,11 +16,12 @@ Mirrors the MTP-only prolog in the official implementation:
 hidden states with HC lanes: ``[T, HC_MULT, D]``.
 """
 
+from typing import Any
 import pypto.language as pl
+from golden import TensorSpec
 from quant import int8_quant_ladder_shim
 
 from config import (
-    FLASH as M,
     DECODE_BATCH,
     DECODE_SEQ,
     INT8_AMAX_EPS,
@@ -292,7 +293,7 @@ def mtp_projection_test(
     )
 
 
-def _rms_norm(x, weight):
+def _rms_norm(x: Any, weight: Any):
     import torch
 
     shape = x.shape
@@ -305,7 +306,7 @@ def _rms_norm(x, weight):
     return (x_2d * inv * weight.float().view(1, D)).reshape(shape)
 
 
-def golden_mtp_projection(tensors):
+def golden_mtp_projection(tensors: dict[str, Any]):
     import torch
 
     hidden_states = _rms_norm(tensors["hidden_states"], tensors["enorm_w"]) * tensors["e_proj_smooth"].float()
@@ -321,7 +322,7 @@ def golden_mtp_projection(tensors):
     tensors["hidden_states_out"][:] = (hidden_e.unsqueeze(1) + hidden_h).to(torch.float32)
 
 
-def _quantize_rows(x):
+def _quantize_rows(x: Any):
     import torch
 
     amax = x.abs().amax(dim=-1, keepdim=True).clamp_min(INT8_AMAX_EPS)
@@ -331,7 +332,7 @@ def _quantize_rows(x):
     return x_i32.to(torch.float16).to(torch.int8), 1.0 / scale_quant
 
 
-def _quantize_weight_per_out(w):
+def _quantize_weight_per_out(w: Any):
     import torch
 
     amax = w.float().abs().amax(dim=-1).clamp_min(INT8_AMAX_EPS)
@@ -341,7 +342,7 @@ def _quantize_weight_per_out(w):
     return w_i32.to(torch.float16).to(torch.int8), 1.0 / scale_quant
 
 
-def build_tensor_specs(batch=DECODE_BATCH, seq=DECODE_SEQ):
+def build_tensor_specs(batch: int = DECODE_BATCH, seq: int = DECODE_SEQ) -> list[TensorSpec]:
     import torch
     from golden import TensorSpec
 

@@ -47,7 +47,7 @@ class Pack:
 
     def __iter__(self) -> Iterator[Any]:
         """Unpack in field (ABI) order, flattening nested packs — ``kernel(x, *pack, y)``."""
-        for f in dataclasses.fields(self):
+        for f in dataclasses.fields(self):  # pyright: ignore[reportArgumentType] — Pack is a non-dataclass base; fields() accepts it at runtime
             v = getattr(self, f.name)
             if isinstance(v, Pack):
                 yield from v
@@ -61,7 +61,7 @@ class Pack:
                tensors across ranks — ``*stacks[r]`` restores the flat per-rank
                argument stream in field (ABI) order.
         """
-        return type(self)(**{f.name: getattr(self, f.name)[r] for f in dataclasses.fields(self)})
+        return type(self)(**{f.name: getattr(self, f.name)[r] for f in dataclasses.fields(self)})  # pyright: ignore[reportArgumentType] — same non-dataclass-base limitation
 
 
 @dataclasses.dataclass(frozen=True)

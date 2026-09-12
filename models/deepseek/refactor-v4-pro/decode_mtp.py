@@ -26,9 +26,11 @@ The pre-hc hidden tensors keep the projection/prefill MTP layout
 step. The normalized hidden output is ready for logits computation.
 """
 
+from typing import Any
 import argparse
 
 import pypto.language as pl
+from golden import TensorSpec, ScalarSpec
 import pypto.language.distributed as pld
 from pypto.ir.distributed_compiled_program import DistributedConfig
 
@@ -38,7 +40,7 @@ from schedule import MTP_LAYER_ID, MTP_MOE_EPOCH
 # the decode phase shape -- this layer's own fact
 T = DECODE_BATCH * DECODE_SEQ
 from decode_steps import SwaCtx, swa_step
-from layering import AttnHead, AttnOut, MoeRouter, MoeView, QkvProj, RoutedView, SharedView
+from layering import AttnHead, AttnOut, HcMixView, MoeRouter, MoeView, OProjView, QkvProj, RoutedView, SharedView
 from rank_dispatch import rank_loop
 from moe_ring import alloc_moe_ring
 from geometry import (
@@ -191,12 +193,12 @@ def mtp_decode_layer(
         my_rank=my_rank,
     )
     h = AttnHead(
-        hc=HcMix(hc_attn_fn, hc_attn_scale, hc_attn_base),
+        hc=HcMixView(hc_attn_fn, hc_attn_scale, hc_attn_base),
         qkv=QkvProj(attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv),
     )
-    out = AttnOut(attn_sink=attn_sink, o=OProj(wo_a, wo_b, wo_b_scale))
+    out = AttnOut(attn_sink=attn_sink, o=OProjView(wo_a, wo_b, wo_b_scale))
     m = MoeView(
-        hc=HcMix(hc_ffn_fn, hc_ffn_scale, hc_ffn_base),
+        hc=HcMixView(hc_ffn_fn, hc_ffn_scale, hc_ffn_base),
         router=MoeRouter(norm_w, gate_w, gate_bias, tid2eid),
         routed=RoutedView(routed_w1, routed_w1_scale, routed_w3, routed_w3_scale, routed_w2, routed_w2_scale),
         shared=SharedView(shared_w1, shared_w1_scale, shared_w3, shared_w3_scale, shared_w2, shared_w2_scale),
@@ -321,7 +323,7 @@ def l3_mtp_decode_layer(
 
 
 
-def _ranked_init(single_spec, *, replicated=False):
+def _ranked_init(single_spec: Any, *, replicated: Any=False):
     import torch
 
     def init():
@@ -333,7 +335,7 @@ def _ranked_init(single_spec, *, replicated=False):
     return init
 
 
-def _ranked_spec(name, spec, *, replicated=False, is_output=False):
+def _ranked_spec(name: Any, spec: Any, *, replicated: Any=False, is_output: Any=False):
     from golden import TensorSpec
 
     return TensorSpec(
@@ -445,7 +447,7 @@ def _mtp_head_specs():
     }
 
 
-def build_tensor_specs(start_pos=DECODE_START_POS, num_tokens=T):
+def build_tensor_specs(start_pos: int = DECODE_START_POS, num_tokens: int = T) -> list[TensorSpec | ScalarSpec]:
     import torch
     from golden import ScalarSpec, TensorSpec
 
@@ -454,7 +456,6 @@ def build_tensor_specs(start_pos=DECODE_START_POS, num_tokens=T):
     swa_specs = {
         spec.name: spec
         for spec in build_swa_tensor_specs(start_pos)
-        if isinstance(spec, TensorSpec)
     }
     moe_specs = {
         spec.name: spec
@@ -528,7 +529,7 @@ def build_tensor_specs(start_pos=DECODE_START_POS, num_tokens=T):
         "mtp_hc_head_fn", "mtp_hc_head_scale", "mtp_hc_head_base", "mtp_norm_w",
     }
     for spec in specs:
-        if spec.name in resident_names:
+        if isinstance(spec, TensorSpec) and spec.name in resident_names:
             spec.resident = "stacked"
 
     specs.append(TensorSpec("hidden_out", [N_RANKS, T, D], torch.bfloat16, is_output=True))
@@ -537,7 +538,7 @@ def build_tensor_specs(start_pos=DECODE_START_POS, num_tokens=T):
     return specs
 
 
-def golden_mtp_decode_layer(tensors):
+def golden_mtp_decode_layer(tensors: dict[str, Any]):
     import torch
 
     num_tokens = int(tensors["num_tokens"])

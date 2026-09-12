@@ -19,7 +19,9 @@ policy live inside it as contract knobs — the module constants below feed
 only the knobs' defaults and the test wrapper's fixture shapes."""
 
 
+from typing import Any
 import pypto.language as pl
+from golden import TensorSpec, ScalarSpec
 
 from packs import CmpState, CmpWeights
 
@@ -394,7 +396,7 @@ def prefill_compressor_ratio128_test(
     return cmp_kv, compress_state
 
 
-def golden_prefill_compressor_ratio128(tensors):
+def golden_prefill_compressor_ratio128(tensors: dict[str, Any]):
     import torch
 
     num_tokens = int(tensors["num_tokens"])
@@ -409,7 +411,7 @@ def golden_prefill_compressor_ratio128(tensors):
     state_block_table = tensors["compress_state_block_table"]
     cmp_kv_flat = tensors["cmp_kv"].view(HCA_CMP_BLOCK_NUM * BLOCK_SIZE, HEAD_DIM)
 
-    def state_row(abs_pos):
+    def state_row(abs_pos: Any):
         if abs_pos < 0 or abs_pos >= MAX_SEQ_LEN:
             return -1
         block = abs_pos // HCA_STATE_BLOCK_SIZE
@@ -462,7 +464,7 @@ def golden_prefill_compressor_ratio128(tensors):
         score_state_flat[dst_row] = score_proj[t] + tensors["ape"][slot]
 
 
-def build_tensor_specs(start_pos: int = START_POS):
+def build_tensor_specs(start_pos: int = START_POS) -> list[TensorSpec | ScalarSpec]:
     import torch
     from golden import ScalarSpec, TensorSpec
     from rope_tables import build_deepseek_v4_rope_tables
@@ -480,7 +482,7 @@ def build_tensor_specs(start_pos: int = START_POS):
         for block in range(HCA_STATE_MAX_BLOCKS):
             table[block] = (block * 17 + 3) % HCA_STATE_PHYSICAL_BLOCKS
         return table
-    def state_row(abs_pos):
+    def state_row(abs_pos: Any):
         if abs_pos < 0 or abs_pos >= MAX_SEQ_LEN:
             return -1
         table = init_compress_state_block_table()

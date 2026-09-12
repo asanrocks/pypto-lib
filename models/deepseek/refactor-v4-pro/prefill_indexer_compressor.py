@@ -19,7 +19,9 @@ policy live inside it as contract knobs — the module constants below feed
 only the knobs' defaults and the test wrapper's fixture shapes."""
 
 
+from typing import Any
 import pypto.language as pl
+from golden import TensorSpec, ScalarSpec
 from compressor import online_softmax_fold_shim, prefill_rmsnorm_rope_shim, prefill_write_map_shim
 from quant import int8_quant_ladder_shim, int8_row_scales_shim, int8_zero_shim
 
@@ -121,7 +123,7 @@ def prefill_indexer_compressor(
     rebinds).
     """
     # derived geometry (ratio-4 overlapping compressor)
-    head_dim_inv = 1.0 / head_dim
+    head_dim_inv = 1.0 / head_dim  # noqa — documentation binding: states the contract, unused by this body
     nope_dim = head_dim - rope_head_dim
     out_dim = 2 * head_dim
     state_dim = 2 * out_dim
@@ -335,7 +337,7 @@ def prefill_indexer_compressor(
             pl.cast(final_kv[final_base : final_base + packed_rms_tile, 0:head_dim], target_type=pl.BF16, mode="rint"),
             target_type=pl.FP32)
         # amax = max(|x|); abs-based (max(row_max, -row_min) is wrong on signed KV)
-        kv_scale_q_row, kv_amax = int8_row_scales_shim(
+        kv_scale_q_row, kv_amax = int8_row_scales_shim(  # noqa — the shim returns (scale, amax); only the scale is consumed here
             kv_blk_f32, packed_rms_tile, int8_amax_eps, int8_scale_max
         )
         kv_scale_dq_col = pl.reshape(pl.recip(kv_scale_q_row), [packed_rms_tile, 1])
@@ -391,7 +393,7 @@ def prefill_indexer_compressor(
 
 
 @pl.jit.inline
-def _compressor_shim(
+def _compressor_shim(  # noqa — used cross-module (prefill_indexer imports it); pyright's full-program unused-scan misses it
     x: pl.Tensor[[T, D], pl.BF16],
     compress_state: pl.Tensor[[INNER_STATE_BLOCK_NUM, INNER_STATE_BLOCK_SIZE, COMPRESS_STATE_DIM], pl.FP32],
     inner_compress_state_block_table: pl.Tensor[[INNER_STATE_MAX_BLOCKS], pl.INT32],
@@ -501,7 +503,7 @@ def prefill_indexer_compressor_test(
     return kv, compress_state, idx_kv_cache, idx_kv_scale
 
 
-def golden_prefill_indexer_compressor(tensors):
+def golden_prefill_indexer_compressor(tensors: dict[str, Any]):
     import torch
 
     kv_proj = tensors["x"].float() @ tensors["wkv"].float().t()   # wkv stored [OUT_DIM, D] for b_trans
@@ -523,7 +525,7 @@ def golden_prefill_indexer_compressor(tensors):
     hadamard = tensors["hadamard"].float()
     kv = torch.zeros(MAX_CMP_WRITES, IDX_HEAD_DIM, dtype=torch.int8)
 
-    def state_row(abs_pos):
+    def state_row(abs_pos: Any):
         if abs_pos < 0 or abs_pos >= MAX_SEQ_LEN:
             return -1
         block = abs_pos // INNER_STATE_BLOCK_SIZE
@@ -627,7 +629,7 @@ def golden_prefill_indexer_compressor(tensors):
     tensors["idx_kv_scale"][:] = idx_kv_scale
 
 
-def build_tensor_specs(start_pos: int = START_POS):
+def build_tensor_specs(start_pos: int = START_POS) -> list[TensorSpec | ScalarSpec]:
     import torch
     from golden import ScalarSpec, TensorSpec
     from rope_tables import build_deepseek_v4_rope_tables
@@ -646,7 +648,7 @@ def build_tensor_specs(start_pos: int = START_POS):
         for block in range(INNER_STATE_MAX_BLOCKS):
             table[block] = (block * 17 + 3) % CSA_INNER_STATE_PHYSICAL_BLOCKS
         return table
-    def state_row(abs_pos):
+    def state_row(abs_pos: Any):
         if abs_pos < 0 or abs_pos >= MAX_SEQ_LEN:
             return -1
         table = init_inner_compress_state_block_table()
@@ -695,7 +697,7 @@ def build_tensor_specs(start_pos: int = START_POS):
                 phys = (block * 5 + 1) % IDX_CACHE_MAX_BLOCKS
             table[block] = phys
         return table
-    def idx_row(cmp_slot):
+    def idx_row(cmp_slot: Any):
         table = init_idx_block_table()
         block = cmp_slot // BLOCK_SIZE
         intra = cmp_slot % BLOCK_SIZE

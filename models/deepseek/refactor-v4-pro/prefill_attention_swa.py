@@ -19,6 +19,7 @@ from collections.abc import Callable
 import dataclasses
 
 import pypto.language as pl
+from golden import TensorSpec, ScalarSpec
 
 from packs import HcMix, OProj, PrefillSwaKv, QkvRope
 from config import (
@@ -340,7 +341,7 @@ def prefill_attention_swa_test(
     return kv_cache, x_out
 
 
-def _quant_w_per_output_channel(w):
+def _quant_w_per_output_channel(w: Any):
     import torch
 
     amax = w.float().abs().amax(dim=0).clamp_min(INT8_AMAX_EPS)
@@ -352,7 +353,7 @@ def _quant_w_per_output_channel(w):
     return w_i8, (1.0 / scale_quant).float()
 
 
-def golden_prefill_attention_swa(tensors):
+def golden_prefill_attention_swa(tensors: dict[str, Any]):
     """Torch reference for token-major packed SWA prefill."""
     import torch
 
@@ -405,7 +406,7 @@ def golden_prefill_attention_swa(tensors):
         if dst_row >= 0:
             kv_cache_flat[dst_row, :] = kv[t]
 
-    def cache_row_from_table(table, slot):
+    def cache_row_from_table(table: Any, slot: Any):
         block = slot // BLOCK_SIZE
         intra = slot % BLOCK_SIZE
         phys_block = int(table[block].item())
@@ -459,10 +460,7 @@ def golden_prefill_attention_swa(tensors):
     tensors["x_out"][:] = y
 
 
-def build_tensor_specs(
-    start_pos: int = START_POS,
-    num_tokens: int = T,
-):
+def build_tensor_specs(start_pos: int = START_POS, num_tokens: int = T) -> list[TensorSpec | ScalarSpec]:
     import torch
     from golden import ScalarSpec, TensorSpec
     from rope_tables import build_deepseek_v4_rope_tables
@@ -533,7 +531,7 @@ def build_tensor_specs(
         for block in range(BLOCK_NUM):
             tbl[block] = block
         return tbl
-    def cache_row_from_table(table, slot):
+    def cache_row_from_table(table: Any, slot: Any):
         block = slot // BLOCK_SIZE
         intra = slot % BLOCK_SIZE
         phys_block = int(table[block].item())
@@ -619,14 +617,14 @@ def valid_ratio_reldiff(
     base_cmp = ratio_reldiff(diff_thd=diff_thd, pct_thd=pct_thd, max_diff_hd=max_diff_hd)
 
     def cmp(
-        actual,
-        expected,
+        actual: Any,
+        expected: Any,
         *,
-        actual_outputs,
-        expected_outputs,
-        inputs,
-        rtol,
-        atol,
+        actual_outputs: Any,
+        expected_outputs: Any,
+        inputs: Any,
+        rtol: float,
+        atol: float,
     ):
         tail_nonzero = int(actual[num_tokens:].count_nonzero().item())
         if tail_nonzero:

@@ -9,9 +9,11 @@
 """DeepSeek-V4 MoE FFN router (decode): RMSNorm + gate + topk + normalize."""
 
 
+from typing import Any
 import dataclasses
 
 import pypto.language as pl
+from golden import TensorSpec, ScalarSpec
 from quant import int8_quant_ladder_shim
 
 from packs import Pack
@@ -89,7 +91,7 @@ def gate(
     t, d = pl.tensor.static_shape(x_mixed)
     n_experts = pl.tensor.static_dim(gate_w, 0)
     topk = pl.tensor.static_dim(indices, 1)
-    vocab = pl.tensor.static_dim(tid2eid, 0)
+    vocab = pl.tensor.static_dim(tid2eid, 0)  # noqa — documentation binding: states the contract, unused by this body
     # tiling policy (the block's own scheduling decision)
     t_tile = 8
     gate_t_tile = 8
@@ -340,7 +342,7 @@ def gate_test(
     return x_norm_i8, x_norm_scale, indices, weights
 
 
-def _per_token_int8_quant(x_bf16):
+def _per_token_int8_quant(x_bf16: Any):
     import torch
     x_f32 = x_bf16.float()
     amax = x_f32.abs().amax(dim=-1, keepdim=True).clamp_min(INT8_AMAX_EPS)
@@ -351,7 +353,7 @@ def _per_token_int8_quant(x_bf16):
     return x_i8, scale_dq
 
 
-def golden_gate_core(tensors):
+def golden_gate_core(tensors: dict[str, Any]):
     import torch
 
     num_tokens = max(0, min(T, int(tensors.get("num_tokens", T))))
@@ -405,7 +407,7 @@ def golden_gate_core(tensors):
     tensors["weights"][:] = weights.to(torch.float32)
 
 
-def build_tensor_specs(layer_id=0, num_tokens=T):
+def build_tensor_specs(layer_id: int = 0, num_tokens: int = T) -> list[TensorSpec | ScalarSpec]:
     import torch
     from golden import ScalarSpec, TensorSpec
 
@@ -438,11 +440,11 @@ def build_tensor_specs(layer_id=0, num_tokens=T):
     ]
 
 
-def gate_tile_prefix_compare(num_tokens, base_cmp):
+def gate_tile_prefix_compare(num_tokens: Any, base_cmp: Any):
     active_count = max(0, min(T, int(num_tokens)))
     active_gate_tokens = min(T, ((active_count + GATE_M_TILE - 1) // GATE_M_TILE) * GATE_M_TILE)
 
-    def cmp(actual, expected, **kwargs):
+    def cmp(actual: Any, expected: Any, **kwargs: Any):
         if active_gate_tokens <= 0:
             return True, ""
         return base_cmp(actual[:active_gate_tokens], expected[:active_gate_tokens], **kwargs)

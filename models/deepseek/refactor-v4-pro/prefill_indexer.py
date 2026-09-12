@@ -15,6 +15,7 @@ indices consumed by packed CSA prefill sparse attention.
 from typing import Any
 from collections.abc import Callable
 import pypto.language as pl
+from golden import TensorSpec, ScalarSpec
 from quant import int8_amax_fold_shim, int8_quant_ladder_shim
 
 
@@ -374,7 +375,7 @@ def prefill_indexer(
     return idx_kv_cache, idx_kv_scale, score, cmp_topk_indices
 
 
-def _int8_quant_per_row(x):
+def _int8_quant_per_row(x: Any):
     """Per-row INT8 symmetric quant matching the runtime W8A8C16 activation path.
 
     Mirrors decode_indexer._int8_quant_per_row: round-to-int8 via fp16 to match the device
@@ -390,7 +391,7 @@ def _int8_quant_per_row(x):
     return out_i8.reshape_as(x), scale_dequant.reshape(*x.shape[:-1], 1)
 
 
-def golden_prefill_indexer_core(tensors):
+def golden_prefill_indexer_core(tensors: dict[str, Any]):
     import torch
 
     compressor_tensors = {
@@ -485,7 +486,7 @@ def golden_prefill_indexer_core(tensors):
     return cmp_topk_indices, score_full
 
 
-def golden_prefill_indexer(tensors):
+def golden_prefill_indexer(tensors: dict[str, Any]):
     import torch
 
     cmp_topk_indices, score_full = golden_prefill_indexer_core(tensors)
@@ -601,7 +602,7 @@ def prefill_indexer_test(
     return score, idx_kv_cache, idx_kv_scale, topk_idxs
 
 
-def gen_shared_weight(shape, dequant_std, chan_cv):
+def gen_shared_weight(shape: Any, dequant_std: float, chan_cv: Any):
     """Synthesize a per-output-channel-symmetric INT8 weight + FP32 scale on the real
     DeepSeek-V4-Flash MXFP8 grid (e4m3 + 128x128-block E8M0 scale), then re-quantize
     per-output-channel. Mirrors decode_indexer.gen_shared_weight; ``shape`` last dim is the
@@ -611,7 +612,7 @@ def gen_shared_weight(shape, dequant_std, chan_cv):
 
     FP8_MAX, TINY = 448.0, 1e-20
 
-    def sim_fp8(W, block=128):
+    def sim_fp8(W: Any, block: Any=128):
         out, inn = W.shape
         Wb = W.reshape(out // block, block, inn // block, block)
         scale = torch.exp2(torch.ceil(torch.log2((Wb.abs().amax(dim=(1, 3), keepdim=True) / FP8_MAX).clamp_min(TINY))))
@@ -627,7 +628,7 @@ def gen_shared_weight(shape, dequant_std, chan_cv):
     return w_i8, scale
 
 
-def build_tensor_specs(start_pos: int = START_POS):
+def build_tensor_specs(start_pos: int = START_POS) -> list[TensorSpec | ScalarSpec]:
     import torch
     from golden import ScalarSpec, TensorSpec
     from rope_tables import build_deepseek_v4_rope_tables, materialize_half_rope_tables
@@ -652,7 +653,7 @@ def build_tensor_specs(start_pos: int = START_POS):
         for block in range(INNER_STATE_MAX_BLOCKS):
             table[block] = (block * 17 + 3) % CSA_INNER_STATE_PHYSICAL_BLOCKS
         return table
-    def state_row(abs_pos):
+    def state_row(abs_pos: Any):
         if abs_pos < 0 or abs_pos >= MAX_SEQ_LEN:
             return -1
         table = init_inner_compress_state_block_table()
@@ -722,7 +723,7 @@ def build_tensor_specs(start_pos: int = START_POS):
         for block in range(IDX_CACHE_MAX_BLOCKS):
             table[block] = block
         return table
-    def idx_row(cmp_slot):
+    def idx_row(cmp_slot: Any):
         table = init_idx_block_table()
         block = cmp_slot // BLOCK_SIZE
         intra = cmp_slot % BLOCK_SIZE
@@ -812,7 +813,7 @@ if __name__ == "__main__":
     parser.add_argument("--dump-passes", action="store_true", default=False)
     args = parser.parse_args()
 
-    def topk_idxs_compare(actual, expected, *, actual_outputs, expected_outputs, inputs, rtol, atol):
+    def topk_idxs_compare(actual: Any, expected: Any, *, actual_outputs: Any, expected_outputs: Any, inputs: Any, rtol: float, atol: float):
         score = actual_outputs["score"]
         a_top = actual[..., :IDX_TOPK]
         e_top = expected[..., :IDX_TOPK]

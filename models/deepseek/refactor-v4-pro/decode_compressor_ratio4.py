@@ -17,7 +17,9 @@ policy live inside it as contract knobs — the module constants below feed
 only the knobs' defaults and the test wrapper's fixture shapes."""
 
 
+from typing import Any
 import pypto.language as pl
+from golden import TensorSpec
 from compressor import compressor_scatter_shim, kv_score_proj_shim, online_softmax_fold_shim, rmsnorm_rope_tail_shim, state_row
 
 from packs import CmpState, CmpWeights
@@ -297,7 +299,7 @@ def compressor_test(
     return kv, compress_state, cmp_kv_cache
 
 
-def golden_compressor(tensors):
+def golden_compressor(tensors: dict[str, Any]):
     """Torch reference for Compressor.forward (decode branch, ratio=4 overlap)."""
     import torch
 
@@ -323,7 +325,7 @@ def golden_compressor(tensors):
     pooled = torch.zeros(bsz, 1, HEAD_DIM, dtype=torch.float32, device=x.device)
     should_compress_rows = torch.zeros(bsz, dtype=torch.bool, device=x.device)
 
-    def read_front_state(b, abs_pos):
+    def read_front_state(b: Any, abs_pos: Any):
         blk_id = int(compress_state_block_table[b, abs_pos // COMPRESS_STATE_BLOCK_SIZE].item())
         if blk_id < 0:
             return (
@@ -336,7 +338,7 @@ def golden_compressor(tensors):
             compress_state[blk_id, intra, OUT_DIM:OUT_DIM + HEAD_DIM],
         )
 
-    def read_back_state(b, abs_pos):
+    def read_back_state(b: Any, abs_pos: Any):
         blk_id = int(compress_state_block_table[b, abs_pos // COMPRESS_STATE_BLOCK_SIZE].item())
         if blk_id < 0:
             return (
@@ -397,7 +399,7 @@ def golden_compressor(tensors):
     if not bool(should_compress_rows.any()):
         return
 
-    def rmsnorm(x, w):
+    def rmsnorm(x: Any, w: Any):
         x = x.float()
         var = x.square().mean(-1, keepdim=True)
         x = x * torch.rsqrt(var + EPS)
@@ -429,7 +431,7 @@ def golden_compressor(tensors):
     tensors["cmp_kv_cache"][:] = cmp_kv_cache
 
 
-def build_tensor_specs(start_pos=None):
+def build_tensor_specs(start_pos: int | None = None) -> list[TensorSpec]:
     import torch  # type: ignore[import]
     from decode_metadata import (
         block_table,

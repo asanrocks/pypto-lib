@@ -14,7 +14,9 @@ config below supplies only this instantiation's defaults and the test
 wrapper's fixture shapes."""
 
 
+from typing import Any
 import pypto.language as pl
+from golden import TensorSpec
 
 from packs import OProj
 from sparse_merge import sparse_merge_shim, sparse_oproj_shim
@@ -102,7 +104,7 @@ def sparse_attn_swa(
     win = pl.tensor.static_dim(swa_indices, 1)
     o_groups = pl.tensor.static_dim(o_proj.wo_a, 0)
     # derived geometry
-    nope_dim = head_dim - rope_dim
+    nope_dim = head_dim - rope_dim  # noqa — documentation binding: states the contract, unused by this body
     half_rope = rope_dim // 2
     heads_per_group = h // o_groups
     o_group_in = heads_per_group * head_dim
@@ -181,7 +183,7 @@ def sparse_attn_swa(
     sparse_blk_li = pl.create_tensor([t * (h // h_tile) * sparse_blocks * h_tile, 1], dtype=pl.FP32)
     sparse_blk_oi = pl.create_tensor([t * (h // h_tile) * sparse_blocks * h_tile, head_dim], dtype=pl.FP32)
 
-    with pl.spmd(t, name_hint="qk_pv", deps=[gather_tids[0]], allow_early_resolve=True) as qk_tid:
+    with pl.spmd(t, name_hint="qk_pv", deps=[gather_tids[0]], allow_early_resolve=True) as qk_tid:  # noqa — the TaskId capture is the dependency edge (auto-dep), unused by name
         qk_t = pl.tile.get_block_idx()
         qk_token_base = qk_t * (h // h_tile) * sparse_blocks * h_tile
         for qk_sb in pl.unroll(sparse_blocks):
@@ -221,7 +223,7 @@ def sparse_attn_swa(
     # and store granularity.
     rope_cos_il = pl.create_tensor([t, rope_dim], dtype=pl.FP32)
     rope_sin_signed = pl.create_tensor([t, rope_dim], dtype=pl.FP32)
-    with pl.at(level=pl.Level.CORE_GROUP, name_hint="rope_cs") as rope_tid:
+    with pl.at(level=pl.Level.CORE_GROUP, name_hint="rope_cs") as rope_tid:  # noqa — the TaskId capture is the dependency edge (auto-dep), unused by name
         cs_ones = pl.full([t, rope_interleave_tile], dtype=pl.FP32, value=1.0)
         cs_range_i32 = pl.arange(0, [1, rope_interleave_tile], dtype=pl.INT32)
         cs_range = pl.cast(cs_range_i32, target_type=pl.FP32)
@@ -346,20 +348,7 @@ def sparse_attn_test(
     return attn_out
 
 
-def _int8_quant_per_row(x):
-    """Per-row INT8 symmetric quant matching the runtime W8A8C16 activation path."""
-    import torch
-
-    rows = x.float().reshape(-1, x.shape[-1])
-    amax = rows.abs().amax(dim=-1, keepdim=True).clamp_min(INT8_AMAX_EPS)
-    scale_quant = INT8_SCALE_MAX / amax
-    scaled = rows * scale_quant
-    out_i8 = torch.round(scaled).to(torch.int32).to(torch.float16).to(torch.int8)
-    scale_dequant = 1.0 / scale_quant
-    return out_i8.reshape_as(x), scale_dequant.reshape(*x.shape[:-1], 1)
-
-
-def _quant_w_per_channel(w):
+def _quant_w_per_channel(w: Any):
     """Per-output-channel INT8 quant on the last axis."""
     import torch
 
@@ -370,7 +359,7 @@ def _quant_w_per_channel(w):
     return w_i8, (1.0 / scale_quant).float()
 
 
-def golden_sparse_attn(tensors):
+def golden_sparse_attn(tensors: dict[str, Any]):
     """Torch reference: sparse_attn decode path followed by grouped o_proj."""
     import torch
 
@@ -479,10 +468,7 @@ def golden_sparse_attn(tensors):
 
     tensors["attn_out"][:] = out.to(torch.bfloat16)
 
-def build_tensor_specs(
-    causal_regression_fixture: bool = False,
-    short_window_fixture: bool = False,
-):
+def build_tensor_specs(causal_regression_fixture: bool = False, short_window_fixture: bool = False) -> list[TensorSpec]:
     """Build deterministic demo tensors for the merged standalone harness."""
     import torch
     from decode_metadata import block_table

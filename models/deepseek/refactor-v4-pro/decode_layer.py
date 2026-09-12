@@ -14,7 +14,9 @@ The resulting per-rank hidden states feed the N-rank EP MoE path. The EP world
 size is chosen with --ep (2/4/8, default 2), inherited from moe; see __main__.
 """
 
+from typing import Any
 import pypto.language as pl
+from golden import TensorSpec, ScalarSpec
 import pypto.language.distributed as pld
 from pypto.ir.distributed_compiled_program import DistributedConfig
 
@@ -44,6 +46,7 @@ from decode_attention_swa import (
 
 from decode_attention_hca import (
     LAYOUT as HCA_LAYOUT,
+    HcaMainCmp,
     attention_hca_shim,
     HcaKindView,
     build_tensor_specs as build_hca_tensor_specs,
@@ -51,6 +54,9 @@ from decode_attention_hca import (
 )
 from decode_attention_csa import (
     LAYOUT as CSA_LAYOUT,
+    CsaIdxW,
+    CsaInnerCmp,
+    CsaMainCmp,
     attention_csa_shim,
     CsaKindView,
     build_tensor_specs as build_csa_tensor_specs,
@@ -72,6 +78,8 @@ from decode_steps import (
 )
 from layering import (
     AttnHead,
+    HcMixView,
+    OProjView,
     AttnOut,
     MoeRouter,
     MoeView,
@@ -225,9 +233,9 @@ def decode_layer(
     # Geometry (tokens / hc width / hidden) is read from the hc stack operand
     # (static extents in the decode world) — no duplicated knobs.
     t, hc_mult, d = pl.tensor.static_shape(x_hc)
-    hc = HcMix(hc_attn_fn, hc_attn_scale, hc_attn_base)
+    hc = HcMixView(hc_attn_fn, hc_attn_scale, hc_attn_base)
     qkv_proj = QkvProj(attn_norm_w, wq_a, wq_b, wq_b_scale, wkv, gamma_cq, gamma_ckv)
-    o = OProj(wo_a, wo_b, wo_b_scale)
+    o = OProjView(wo_a, wo_b, wo_b_scale)
 
     ctx = StepCtx(
         freqs_cos=freqs_cos, freqs_sin=freqs_sin,
@@ -253,7 +261,7 @@ def decode_layer(
     h = AttnHead(hc=hc, qkv=qkv_proj)
     out = AttnOut(attn_sink=attn_sink, o=o)
     m = MoeView(
-        hc=HcMix(hc_ffn_fn, hc_ffn_scale, hc_ffn_base),
+        hc=HcMixView(hc_ffn_fn, hc_ffn_scale, hc_ffn_base),
         router=MoeRouter(norm_w, gate_w, gate_bias, tid2eid),
         routed=RoutedView(routed_w1, routed_w1_scale, routed_w3, routed_w3_scale, routed_w2, routed_w2_scale),
         shared=SharedView(shared_w1, shared_w1_scale, shared_w3, shared_w3_scale, shared_w2, shared_w2_scale),
@@ -265,17 +273,17 @@ def decode_layer(
                  x_hc, x_attn, x_next, layer_id, pl.const(1, pl.INT32))
     elif layer_id % 2 == 1:
         c_hca = HcaKindView(
-            main_w=CmpWeights(hca_cmp_wkv, hca_cmp_wgate, hca_cmp_ape, hca_cmp_norm_w),
+            main_w=HcaMainCmp(hca_cmp_wkv, hca_cmp_wgate, hca_cmp_ape, hca_cmp_norm_w),
             main_state=hca_compress_state,
         )
         hca_step(attention_hca_shim, moe, ctx, h, kv_cache, out, c_hca, cmp_kv, m,
                  x_hc, x_attn, x_next, layer_id, pl.const(1, pl.INT32))
     else:
         c_csa = CsaKindView(
-            main_w=CmpWeights(csa_cmp_wkv, csa_cmp_wgate, csa_cmp_ape, csa_cmp_norm_w),
+            main_w=CsaMainCmp(csa_cmp_wkv, csa_cmp_wgate, csa_cmp_ape, csa_cmp_norm_w),
             main_state=csa_compress_state,
-            idx_w=IdxWeights(csa_idx_wq_b, csa_idx_wq_b_scale, csa_weights_proj, csa_hadamard_idx),
-            inner_w=CmpWeights(csa_inner_wkv, csa_inner_wgate, csa_inner_ape, csa_inner_norm_w),
+            idx_w=CsaIdxW(csa_idx_wq_b, csa_idx_wq_b_scale, csa_weights_proj, csa_hadamard_idx),
+            inner_w=CsaInnerCmp(csa_inner_wkv, csa_inner_wgate, csa_inner_ape, csa_inner_norm_w),
             inner_state=csa_inner_compress_state,
         )
         csa_step(attention_csa_shim, moe, ctx, h, kv_cache, out, c_csa, cmp_kv, idx_kv_cache, idx_kv_scale, m,
@@ -444,7 +452,7 @@ def l3_decode_layer(
 
 
 
-def golden_decode_layer(tensors):
+def golden_decode_layer(tensors: dict[str, Any]):
     import torch
 
     x_attn = torch.empty_like(tensors["x_hc"])
@@ -487,7 +495,7 @@ def golden_decode_layer(tensors):
     golden_moe(moe_tensors)
 
 
-def golden_decode_layer_hca(tensors):
+def golden_decode_layer_hca(tensors: dict[str, Any]):
     import torch
 
     x_attn = torch.empty_like(tensors["x_hc"])
@@ -535,7 +543,7 @@ def golden_decode_layer_hca(tensors):
     golden_moe(moe_tensors)
 
 
-def golden_decode_layer_csa(tensors):
+def golden_decode_layer_csa(tensors: dict[str, Any]):
     import torch
 
     x_attn = torch.empty_like(tensors["x_hc"])
@@ -598,7 +606,7 @@ def golden_decode_layer_csa(tensors):
     golden_moe(moe_tensors)
 
 
-def golden_decode_layer_auto(tensors):
+def golden_decode_layer_auto(tensors: dict[str, Any]):
     attention_mode = attention_kind_for_layer(int(tensors["layer_id"]))
     if attention_mode == "swa":
         golden_decode_layer(tensors)
@@ -642,7 +650,7 @@ def golden_decode_layer_auto(tensors):
         golden_decode_layer_csa(mapped)
 
 
-def _ranked_init(single_spec, *, replicated=False):
+def _ranked_init(single_spec: Any, *, replicated: Any=False):
     import torch
 
     def init():
@@ -656,7 +664,7 @@ def _ranked_init(single_spec, *, replicated=False):
 
 
 
-def build_tensor_specs(start_pos=DECODE_START_POS, layer_id=10):
+def build_tensor_specs(start_pos: int = DECODE_START_POS, layer_id: int = 10) -> list[TensorSpec | ScalarSpec]:
     import torch
     from decode_metadata import block_table
     from golden import ScalarSpec, TensorSpec
@@ -666,17 +674,14 @@ def build_tensor_specs(start_pos=DECODE_START_POS, layer_id=10):
     swa_specs = {
         spec.name: spec
         for spec in build_attention_tensor_specs(start_pos)
-        if isinstance(spec, TensorSpec)
     }
     hca_specs = {
         spec.name: spec
         for spec in build_hca_tensor_specs(start_pos)
-        if isinstance(spec, TensorSpec)
     }
     csa_specs = {
         spec.name: spec
         for spec in build_csa_tensor_specs(start_pos)
-        if isinstance(spec, TensorSpec)
     }
     moe_specs = build_moe_tensor_specs(layer_id)
     moe_tensor_specs = {spec.name: spec for spec in moe_specs if isinstance(spec, TensorSpec)}
@@ -787,7 +792,7 @@ def build_tensor_specs(start_pos=DECODE_START_POS, layer_id=10):
         ("idx_block_table", csa_specs["idx_block_table"]),
     ]
 
-    specs = [
+    specs: list[TensorSpec | ScalarSpec] = [
         TensorSpec(
             name,
             [N_RANKS, *spec.shape],
@@ -844,7 +849,7 @@ def build_tensor_specs(start_pos=DECODE_START_POS, layer_id=10):
         "csa_compress_state", "csa_inner_compress_state", "hca_compress_state",
     }
     for spec in specs:
-        if spec.name in RESIDENT_WEIGHT_NAMES or spec.name in RESIDENT_CACHE_NAMES:
+        if isinstance(spec, TensorSpec) and (spec.name in RESIDENT_WEIGHT_NAMES or spec.name in RESIDENT_CACHE_NAMES):
             spec.resident = "stacked"
 
     specs.extend([

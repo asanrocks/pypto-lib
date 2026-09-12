@@ -20,6 +20,7 @@ from collections.abc import Callable
 import dataclasses
 
 import pypto.language as pl
+from golden import TensorSpec
 
 from config import (
     FLASH as M,
@@ -300,7 +301,7 @@ def attention_swa_test(
     return x_out
 
 
-def golden_attention_swa(tensors):
+def golden_attention_swa(tensors: dict[str, Any]):
     """End-to-end orchestration for the ratio=0 (SWA) layers.
     Mirrors Block.hc_pre + Attention.forward (decode branch, ratio==0 path: no compressor,
     no indexer, no cmp_kv) + Block.hc_post."""
@@ -328,8 +329,8 @@ def golden_attention_swa(tensors):
 
     # ===== Attention.forward (model.py:484-543), ratio==0 branch =====
     position_ids = tensors["position_ids"].to(torch.int64)
-    bsz, seqlen = B, S
-    win = WIN
+    bsz, seqlen = B, S  # noqa — documentation binding: states the contract, unused by this body
+    win = WIN  # noqa — documentation binding: states the contract, unused by this body
     rd = ROPE_HEAD_DIM
 
     freqs_cos = tensors["freqs_cos"]
@@ -403,7 +404,7 @@ def golden_attention_swa(tensors):
     tensors["x_out"][:] = y
 
 
-def build_tensor_specs(start_pos=None):
+def build_tensor_specs(start_pos: int | None = None) -> list[TensorSpec]:
     import torch  # type: ignore[import]
     from decode_metadata import (
         block_table,
@@ -418,7 +419,7 @@ def build_tensor_specs(start_pos=None):
 
     shared_freqs_cos, shared_freqs_sin = build_deepseek_v4_rope_tables(M, 0, dtype=torch.bfloat16)
 
-    def quant_w_per_output_channel(w):
+    def quant_w_per_output_channel(w: Any):
         amax = w.float().abs().amax(dim=0).clamp_min(INT8_AMAX_EPS)
         scale_quant = INT8_SCALE_MAX / amax
         scaled = w.float() * scale_quant.view(1, H * HEAD_DIM)
@@ -427,7 +428,7 @@ def build_tensor_specs(start_pos=None):
         w_i8 = w_i32.to(torch.float16).to(torch.int8)
         return w_i8, (1.0 / scale_quant).float()
 
-    def quant_w_per_row(w):
+    def quant_w_per_row(w: Any):
         amax = w.float().abs().amax(dim=-1).clamp_min(INT8_AMAX_EPS)
         scale_quant = INT8_SCALE_MAX / amax
         scaled = w.float() * scale_quant.unsqueeze(-1)
@@ -470,7 +471,7 @@ def build_tensor_specs(start_pos=None):
         return shared_freqs_cos.clone()
     def init_freqs_sin():
         return shared_freqs_sin.clone()
-    def init_normalized_cache(shape):
+    def init_normalized_cache(shape: Any):
         cache = torch.randn(*shape)
         denom = cache.float().pow(2).mean(dim=-1, keepdim=True).sqrt().clamp_min(EPS)
         return (cache / denom).to(torch.bfloat16)

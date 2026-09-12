@@ -14,7 +14,9 @@ Supports both decode and prefill batch/sequence sizes via dynamic-shape tensors.
 # ``hc_post_prefill`` processes only the active prefix of a static prefill tensor
 # and deterministically zero-fills its inactive tail.
 
+from typing import Any
 import pypto.language as pl
+from golden import TensorSpec
 
 from config import DECODE_BATCH, DECODE_SEQ, PREFILL_BATCH, PREFILL_SEQ
 
@@ -205,7 +207,7 @@ def hc_post_test(
     return y
 
 
-def golden_hc_post(tensors):
+def golden_hc_post(tensors: dict[str, Any]):
     """Torch reference, direct port of model.py Block.hc_post 684-687."""
     import torch
 
@@ -226,14 +228,14 @@ def golden_hc_post(tensors):
     tensors["y"][:] = y
 
 
-def golden_hc_post_prefill(tensors):
+def golden_hc_post_prefill(tensors: dict[str, Any]):
     """Prefill reference: compute active rows and zero the static tail."""
     golden_hc_post(tensors)
     num_tokens = int(tensors["num_tokens"])
     tensors["y"][num_tokens:] = 0
 
 
-def build_tensor_specs(B, S):
+def build_tensor_specs(B: int, S: int) -> list[TensorSpec]:
     import torch
     from golden import TensorSpec
 

@@ -20,7 +20,9 @@ supplies only this instantiation's defaults and the test wrapper's fixture
 shapes."""
 
 
+from typing import Any
 import pypto.language as pl
+from golden import TensorSpec
 
 from packs import OProj
 from sparse_merge import sparse_merge_shim, sparse_oproj_shim
@@ -151,9 +153,9 @@ def sparse_attn(
     t, h, head_dim = pl.tensor.static_shape(q)
     rope_dim = pl.tensor.static_dim(freqs_cos, 1)
     win = pl.tensor.static_dim(window_swa_indices, 1)
-    d = pl.tensor.static_dim(o_proj.wo_b, 0)
+    d = pl.tensor.static_dim(o_proj.wo_b, 0)  # noqa — documentation binding: states the contract, unused by this body
     o_groups = pl.tensor.static_dim(o_proj.wo_a, 0)
-    o_lora = pl.tensor.static_dim(o_proj.wo_a, 1)
+    o_lora = pl.tensor.static_dim(o_proj.wo_a, 1)  # noqa — documentation binding: states the contract, unused by this body
     half_rope = rope_dim // 2
     heads_per_group = h // o_groups
     o_group_in = heads_per_group * head_dim
@@ -281,7 +283,7 @@ def sparse_attn(
     # One lane per core. Each lane walks its planned items -- the (token, block)
     # work is derived per item, and qk_pv directly gathers window/compressed KV
     # rows into the shared matmul operand.
-    with pl.spmd(num_qk_cores, name_hint="qk_pv", deps=[qk_plan_tid]) as qk_tid:
+    with pl.spmd(num_qk_cores, name_hint="qk_pv", deps=[qk_plan_tid]) as qk_tid:  # noqa — the TaskId capture is the dependency edge (auto-dep), unused by name
         qk_core = pl.tile.get_block_idx()
         # Items for this lane: qk_core, qk_core + num_qk_cores, ...  The per-lane
         # count is derived from the lane index (no stored per-core count); a lane
@@ -492,20 +494,7 @@ def sparse_attn_test(
     return attn_out
 
 
-def _int8_quant_per_row(x):
-    """Per-row INT8 symmetric quant matching the runtime W8A8C16 activation path."""
-    import torch
-
-    rows = x.float().reshape(-1, x.shape[-1])
-    amax = rows.abs().amax(dim=-1, keepdim=True).clamp_min(INT8_AMAX_EPS)
-    scale_quant = INT8_SCALE_MAX / amax
-    scaled = rows * scale_quant
-    out_i8 = torch.round(scaled).to(torch.int32).to(torch.float16).to(torch.int8)
-    scale_dequant = 1.0 / scale_quant
-    return out_i8.reshape_as(x), scale_dequant.reshape(*x.shape[:-1], 1)
-
-
-def _quant_w_per_channel(w):
+def _quant_w_per_channel(w: Any):
     """Per-output-channel INT8 quant on the last axis."""
     import torch
 
@@ -516,7 +505,7 @@ def _quant_w_per_channel(w):
     return w_i8, (1.0 / scale_quant).float()
 
 
-def golden_sparse_attn(tensors):
+def golden_sparse_attn(tensors: dict[str, Any]):
     """Torch reference: sparse_attn decode path followed by grouped o_proj."""
     import torch
 
@@ -643,13 +632,7 @@ def golden_sparse_attn(tensors):
 
     tensors["attn_out"][:] = out.to(torch.bfloat16)
 
-def build_tensor_specs(
-    compress_ratio: int = DEFAULT_COMPRESS_RATIO,
-    causal_regression_fixture: bool = False,
-    short_window_fixture: bool = False,
-    mixed_topk_fixture: bool = False,
-    cache_window_replacement_fixture: bool = False,
-):
+def build_tensor_specs(compress_ratio: int = DEFAULT_COMPRESS_RATIO, causal_regression_fixture: bool = False, short_window_fixture: bool = False, mixed_topk_fixture: bool = False, cache_window_replacement_fixture: bool = False) -> list[TensorSpec]:
     """Build deterministic demo tensors for the merged standalone harness."""
     import torch
     from decode_metadata import block_table

@@ -19,7 +19,9 @@ policy live inside it as contract knobs — the module constants below feed
 only the knobs' defaults and the test wrapper's fixture shapes."""
 
 
+from typing import Any
 import pypto.language as pl
+from golden import TensorSpec, ScalarSpec
 from compressor import online_softmax_fold_shim, prefill_rmsnorm_rope_shim, prefill_write_map_shim
 
 from packs import CmpState, CmpWeights
@@ -109,7 +111,7 @@ def prefill_compressor_ratio4(
     # and the jit-inline shim specializes per caller arg types, so the
     # operands arrive with dynamic extents while the capacities are static.
     # derived geometry (ratio-4 overlapping compressor)
-    head_dim_inv = 1.0 / head_dim
+    head_dim_inv = 1.0 / head_dim  # noqa — documentation binding: states the contract, unused by this body
     nope_dim = head_dim - rope_head_dim
     out_dim = 2 * head_dim
     state_dim = 2 * out_dim
@@ -347,7 +349,7 @@ def prefill_compressor_ratio4(
     return cmp_kv_flat, compress_state_flat
 
 
-def golden_prefill_compressor_ratio4(tensors):
+def golden_prefill_compressor_ratio4(tensors: dict[str, Any]):
     """Packed token-major torch reference for ratio-4 prefill compressor."""
     import torch
 
@@ -370,7 +372,7 @@ def golden_prefill_compressor_ratio4(tensors):
     kv_proj = x @ wkv.t()    # wkv stored [OUT_DIM, D] for b_trans
     score_proj = x @ wgate.t()
 
-    def state_row(abs_pos):
+    def state_row(abs_pos: Any):
         if abs_pos < 0 or abs_pos >= MAX_SEQ_LEN:
             return -1
         block = abs_pos // CSA_STATE_BLOCK_SIZE
@@ -536,7 +538,7 @@ def prefill_compressor_ratio4_test(
     return cmp_kv, compress_state
 
 
-def build_tensor_specs(start_pos: int = START_POS):
+def build_tensor_specs(start_pos: int = START_POS) -> list[TensorSpec | ScalarSpec]:
     import torch
     from golden import ScalarSpec, TensorSpec
     from rope_tables import build_deepseek_v4_rope_tables
@@ -551,7 +553,7 @@ def build_tensor_specs(start_pos: int = START_POS):
         for block in range(CSA_STATE_MAX_BLOCKS):
             table[block] = (block * 17 + 3) % CSA_STATE_PHYSICAL_BLOCKS
         return table
-    def state_row(abs_pos):
+    def state_row(abs_pos: Any):
         if abs_pos < 0 or abs_pos >= MAX_SEQ_LEN:
             return -1
         table = init_compress_state_block_table()
