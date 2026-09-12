@@ -56,25 +56,27 @@ from prefill_sparse_attn import (
 )
 
 
+from geometry import (
+    D,
+    H,
+    HC_DIM,
+    HC_MULT,
+    HEAD_DIM,
+    IDX_TOPK,
+    MAX_SEQ_LEN,
+    MIX_HC,
+    O_GROUPS,
+    O_GROUP_IN,
+    O_LORA,
+    Q_LORA,
+    ROPE_DIM,
+    ROPE_HEAD_DIM,
+    WIN,
+)
+
 B = PREFILL_BATCH
 S = PREFILL_SEQ
 T = B * S
-D = M.hidden_size
-H = M.num_attention_heads
-HEAD_DIM = M.head_dim
-ROPE_HEAD_DIM = M.qk_rope_head_dim
-ROPE_DIM = ROPE_HEAD_DIM
-Q_LORA = M.q_lora_rank
-MAX_SEQ_LEN = M.max_position_embeddings
-WIN = M.sliding_window
-IDX_TOPK = M.index_topk
-HC_MULT = M.hc_mult
-MIX_HC = M.mix_hc
-HC_DIM = M.hc_dim
-O_LORA = M.o_lora_rank
-O_GROUPS = M.o_groups
-HEADS_PER_GROUP = H // O_GROUPS
-O_GROUP_IN = HEADS_PER_GROUP * HEAD_DIM
 
 # prefill_sparse_attn cache/topk contract (mirrors prefill_sparse_attn).
 SPARSE_ORI_MAX_BLOCKS = PREFILL_ORI_MAX_BLOCKS

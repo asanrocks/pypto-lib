@@ -36,24 +36,28 @@ from decode_sparse_attn_swa import sparse_attn_swa_shim
 from packs import HcMix, OProj, QkvRope, SwaKv
 
 
-# model config
+# model geometry — the EP-invariant core from the one owner (geometry.py);
+# the instantiation below binds only this module's phase/kind facts.
+from geometry import (
+    D,
+    EPS,
+    H,
+    HC_DIM,
+    HC_MULT,
+    HEAD_DIM,
+    MAX_SEQ_LEN,
+    MIX_HC,
+    O_GROUPS,
+    O_GROUP_IN,
+    O_LORA,
+    Q_LORA,
+    ROPE_HEAD_DIM,
+    WIN,
+)
+
 B = DECODE_BATCH
 S = DECODE_SEQ
 T = B * S
-EPS = M.rms_norm_eps
-D = M.hidden_size
-H = M.num_attention_heads
-HEAD_DIM = M.head_dim
-ROPE_HEAD_DIM = M.qk_rope_head_dim
-Q_LORA = M.q_lora_rank
-WIN = M.sliding_window
-HC_MULT = M.hc_mult
-MIX_HC = M.mix_hc
-HC_DIM = M.hc_dim
-MAX_SEQ_LEN = M.max_position_embeddings
-O_LORA = M.o_lora_rank
-O_GROUPS = M.o_groups
-O_GROUP_IN = H * HEAD_DIM // O_GROUPS
 
 # kernel-local (SWA: ratio-0, no compressor/indexer)
 ORI_MAX_BLOCKS = KV_ORI_MAX_BLOCKS

@@ -39,26 +39,29 @@ from config import (
 )
 
 # Prefill target shape. T is fixed at 128.
-# model config — the block's single instantiation below is this module's
-# only config read; the kernel itself is a pure function of its contract.
+# model geometry — imported from the one owner (geometry.py); the
+# instantiation below binds only this module's phase/kind-specific
+# facts. The kernel itself is a pure function of its contract.
+from geometry import (
+    D,
+    H,
+    HALF_ROPE,
+    HEAD_DIM,
+    IDX_TOPK,
+    NOPE_DIM,
+    O_GROUPS,
+    O_GROUP_IN,
+    O_LORA,
+    ROPE_DIM,
+    SOFTMAX_SCALE,
+    WIN,
+)
+
 B = PREFILL_BATCH
 S = PREFILL_SEQ
 T = B * S
 
-D = M.hidden_size
-H = M.num_attention_heads
-HEAD_DIM = M.head_dim
-ROPE_DIM = M.qk_rope_head_dim
-HALF_ROPE = ROPE_DIM // 2
 ROPE_HALF = HALF_ROPE
-NOPE_DIM = M.nope_head_dim
-IDX_TOPK = M.index_topk
-WIN = M.sliding_window
-SOFTMAX_SCALE = M.softmax_scale
-O_LORA = M.o_lora_rank
-O_GROUPS = M.o_groups
-HEADS_PER_GROUP = H // O_GROUPS
-O_GROUP_IN = HEADS_PER_GROUP * HEAD_DIM
 
 # Cache shapes.
 SUPPORTED_COMPRESS_RATIOS = (0, 4, 128)

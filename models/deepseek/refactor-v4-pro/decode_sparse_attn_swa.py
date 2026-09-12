@@ -20,7 +20,6 @@ from packs import OProj
 from quant import int8_quant_ladder_shim, int8_row_scales_shim, int8_zero_shim
 
 from config import (
-    FLASH as M,
     DECODE_BATCH,
     DECODE_SEQ,
     BLOCK_SIZE,
@@ -31,23 +30,26 @@ from config import (
 )
 
 
-# model config — the block's single instantiation below is this module's
-# only config read; the kernel itself is a pure function of its contract.
+# model geometry — imported from the one owner (geometry.py); the
+# instantiation below binds only this module's phase/kind-specific
+# facts. The kernel itself is a pure function of its contract.
+from geometry import (
+    D,
+    H,
+    HALF_ROPE,
+    HEAD_DIM,
+    NOPE_DIM,
+    O_GROUPS,
+    O_GROUP_IN,
+    O_LORA,
+    ROPE_DIM,
+    SOFTMAX_SCALE,
+    WIN,
+)
+
 B = DECODE_BATCH
 S = DECODE_SEQ
 T = B * S
-D = M.hidden_size
-H = M.num_attention_heads
-HEAD_DIM = M.head_dim
-ROPE_DIM = M.qk_rope_head_dim
-HALF_ROPE = ROPE_DIM // 2
-NOPE_DIM = M.nope_head_dim
-WIN = M.sliding_window
-SOFTMAX_SCALE = M.softmax_scale
-O_LORA = M.o_lora_rank
-O_GROUPS = M.o_groups
-HEADS_PER_GROUP = H // O_GROUPS
-O_GROUP_IN = HEADS_PER_GROUP * HEAD_DIM
 
 # kernel-local
 ORI_MAX_BLOCKS = KV_ORI_MAX_BLOCKS

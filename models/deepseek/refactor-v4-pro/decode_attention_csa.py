@@ -68,28 +68,32 @@ from qkv_proj_rope import qkv_proj_rope_shim
 from rmsnorm import rms_norm_shim
 from decode_sparse_attn import sparse_attn_shim
 
-# model config
+# model geometry — the EP-invariant core from the one owner (geometry.py);
+# the instantiation below binds only this module's phase/kind facts.
+from geometry import (
+    D,
+    EPS,
+    H,
+    HALF_ROPE,
+    HC_DIM,
+    HC_MULT,
+    HEAD_DIM,
+    IDX_HEAD_DIM,
+    IDX_N_HEADS,
+    MAX_SEQ_LEN,
+    MIX_HC,
+    O_GROUPS,
+    O_GROUP_IN,
+    O_LORA,
+    Q_LORA,
+    ROPE_HEAD_DIM,
+    WIN,
+)
+
 B = DECODE_BATCH
 S = DECODE_SEQ
 T = B * S
-EPS = M.rms_norm_eps
-D = M.hidden_size
-H = M.num_attention_heads
-HEAD_DIM = M.head_dim
-ROPE_HEAD_DIM = M.qk_rope_head_dim
-HALF_ROPE = ROPE_HEAD_DIM // 2
-Q_LORA = M.q_lora_rank
-WIN = M.sliding_window
-MAX_SEQ_LEN = M.max_position_embeddings
-HC_MULT = M.hc_mult
-MIX_HC = M.mix_hc
-HC_DIM = M.hc_dim
-IDX_N_HEADS = M.index_n_heads
-IDX_HEAD_DIM = M.index_head_dim
 INDEXER_SCORE_LEN = MAX_SEQ_LEN // 4
-O_LORA = M.o_lora_rank
-O_GROUPS = M.o_groups
-O_GROUP_IN = H * HEAD_DIM // O_GROUPS
 
 # kernel-local
 COMPRESS_RATIO = 4

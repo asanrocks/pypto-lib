@@ -71,29 +71,32 @@ from prefill_sparse_attn import (
     prefill_sparse_attn_shim,
 )
 
+from geometry import (
+    D,
+    H,
+    HALF_ROPE,
+    HC_DIM,
+    HC_MULT,
+    HEAD_DIM,
+    IDX_HEAD_DIM,
+    IDX_N_HEADS,
+    IDX_TOPK,
+    MAX_SEQ_LEN,
+    MIX_HC,
+    O_GROUPS,
+    O_GROUP_IN,
+    O_LORA,
+    Q_LORA,
+    ROPE_HEAD_DIM,
+    WIN,
+)
+
 B = PREFILL_BATCH
 S = PREFILL_SEQ
 T = B * S
-D = M.hidden_size
-H = M.num_attention_heads
-HEAD_DIM = M.head_dim
-ROPE_HEAD_DIM = M.qk_rope_head_dim
-HALF_ROPE = ROPE_HEAD_DIM // 2
-Q_LORA = M.q_lora_rank
-MAX_SEQ_LEN = M.max_position_embeddings
-WIN = M.sliding_window
 COMPRESS_RATIO = 4
 START_POS = 0
-IDX_HEAD_DIM = M.index_head_dim
-IDX_N_HEADS = M.index_n_heads
-IDX_TOPK = M.index_topk
 SPARSE_TOPK = WIN + IDX_TOPK
-HC_MULT = M.hc_mult
-MIX_HC = M.mix_hc
-HC_DIM = M.hc_dim
-O_LORA = M.o_lora_rank
-O_GROUPS = M.o_groups
-O_GROUP_IN = H * HEAD_DIM // O_GROUPS
 COFF = 2
 MAIN_OUT_DIM = COFF * HEAD_DIM
 MAIN_COMPRESS_STATE_DIM = 2 * MAIN_OUT_DIM

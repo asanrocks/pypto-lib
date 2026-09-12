@@ -44,26 +44,29 @@ from prefill_sparse_attn import (
 )
 
 
-# model config
+# model geometry — the EP-invariant core from the one owner (geometry.py);
+# the instantiation below binds only this module's phase/kind facts.
+from geometry import (
+    D,
+    H,
+    HC_DIM,
+    HC_MULT,
+    HEAD_DIM,
+    IDX_TOPK,
+    MAX_SEQ_LEN,
+    MIX_HC,
+    O_GROUPS,
+    O_GROUP_IN,
+    O_LORA,
+    Q_LORA,
+    ROPE_DIM,
+    ROPE_HEAD_DIM,
+    WIN,
+)
+
 B = PREFILL_BATCH
 S = PREFILL_SEQ
 T = B * S
-D = M.hidden_size
-H = M.num_attention_heads
-HEAD_DIM = M.head_dim
-ROPE_DIM = M.qk_rope_head_dim
-ROPE_HEAD_DIM = ROPE_DIM
-Q_LORA = M.q_lora_rank
-MAX_SEQ_LEN = M.max_position_embeddings
-WIN = M.sliding_window
-IDX_TOPK = M.index_topk
-HC_MULT = M.hc_mult
-MIX_HC = M.mix_hc
-HC_DIM = M.hc_dim
-O_LORA = M.o_lora_rank
-O_GROUPS = M.o_groups
-HEADS_PER_GROUP = H // O_GROUPS
-O_GROUP_IN = HEADS_PER_GROUP * HEAD_DIM
 
 # SWA cache/topk contract. The ratio-0 path has only the sliding-window cache:
 # single request, one window page, so the cache block count, the block_table
