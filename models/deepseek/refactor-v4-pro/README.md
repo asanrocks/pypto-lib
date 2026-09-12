@@ -176,3 +176,15 @@ once in the driver body.
   kept side by side on purpose.
 - Fixture/golden code (`build_tensor_specs`, `golden_*`) — the
   device-validation surface, not the refactor surface.
+- The prefill attention kinds' qkv head (hc_pre → rms → rope-rows →
+  qkv, verbatim across csa/hca/swa) — the natural next extraction, but
+  it needs the attention-block-class design first: who owns the
+  callable set at the hop (each attention shim hardcodes it today) and
+  how the pack fields cross the jit-inline ABI (the hop is flat; the
+  packs would be rebuilt inside it, duplicating the attention shims'
+  pack construction). The csa/hca indices build (the swa-window +
+  cmp-topk row assembly) shares the same shape and the same deferral.
+- The W8A8 K-pipelined GEMM idiom (~30 sites) — each site's loop
+  scaffolding (spmd nesting, tiles, pipeline stages) is its block's own
+  scheduling decision; extracting it means owning the loop. Deferred to
+  a future GEMM block.
