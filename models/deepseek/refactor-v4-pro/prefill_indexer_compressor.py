@@ -41,7 +41,7 @@ from config import (
 # (mirrors decode_indexer_compressor).
 EPS = M.rms_norm_eps
 D = M.hidden_size
-HEAD_DIM = M.index_head_dim
+IDX_HEAD_DIM = M.index_head_dim
 ROPE_HEAD_DIM = M.qk_rope_head_dim
 NOPE_HEAD_DIM = M.index_nope_head_dim
 MAX_SEQ_LEN = M.max_position_embeddings
@@ -51,7 +51,7 @@ MAX_SEQ_LEN = M.max_position_embeddings
 COMPRESS_RATIO = 4
 OVERLAP = COMPRESS_RATIO == 4
 COFF = 1 + int(OVERLAP)
-OUT_DIM = COFF * HEAD_DIM
+OUT_DIM = COFF * IDX_HEAD_DIM
 STATE_LEN = COFF * COMPRESS_RATIO
 
 IDX_CACHE_MAX_BLOCKS = PREFILL_IDX_MAX_BLOCKS
@@ -86,7 +86,7 @@ def prefill_indexer_compressor(
     inner_state_slot_mapping,
     t=T,
     d=D,
-    head_dim=HEAD_DIM,
+    head_dim=IDX_HEAD_DIM,
     rope_head_dim=ROPE_HEAD_DIM,
     eps=EPS,
     fp32_neg_inf=FP32_NEG_INF,
@@ -403,11 +403,11 @@ def _compressor_shim(
     wkv: pl.Tensor[[OUT_DIM, D], pl.BF16],
     wgate: pl.Tensor[[OUT_DIM, D], pl.BF16],
     ape: pl.Tensor[[COMPRESS_RATIO, OUT_DIM], pl.FP32],
-    norm_w: pl.Tensor[[HEAD_DIM], pl.BF16],
+    norm_w: pl.Tensor[[IDX_HEAD_DIM], pl.BF16],
     freqs_cos: pl.Tensor[[MAX_SEQ_LEN, ROPE_HEAD_DIM], pl.BF16],
     freqs_sin: pl.Tensor[[MAX_SEQ_LEN, ROPE_HEAD_DIM], pl.BF16],
-    hadamard: pl.Tensor[[HEAD_DIM, HEAD_DIM], pl.BF16],
-    idx_kv_cache: pl.Out[pl.Tensor[[PREFILL_IDX_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], pl.INT8]],
+    hadamard: pl.Tensor[[IDX_HEAD_DIM, IDX_HEAD_DIM], pl.BF16],
+    idx_kv_cache: pl.Out[pl.Tensor[[PREFILL_IDX_BLOCK_NUM, BLOCK_SIZE, 1, IDX_HEAD_DIM], pl.INT8]],
     idx_kv_scale: pl.Out[pl.Tensor[[PREFILL_IDX_BLOCK_NUM, BLOCK_SIZE, 1, 1], pl.FP32]],
     idx_block_table: pl.Tensor[[IDX_CACHE_MAX_BLOCKS], pl.INT32],
     position_ids: pl.Tensor[[T], pl.INT32],
@@ -447,7 +447,7 @@ def _compressor_shim(
 @pl.jit
 def prefill_indexer_compressor_test(
     x: pl.Tensor[[T, D], pl.BF16],
-    kv: pl.Out[pl.Tensor[[MAX_CMP_WRITES, HEAD_DIM], pl.INT8]],
+    kv: pl.Out[pl.Tensor[[MAX_CMP_WRITES, IDX_HEAD_DIM], pl.INT8]],
     compress_state: pl.InOut[
         pl.Tensor[[INNER_STATE_BLOCK_NUM, INNER_STATE_BLOCK_SIZE, COMPRESS_STATE_DIM], pl.FP32]
     ],
@@ -455,11 +455,11 @@ def prefill_indexer_compressor_test(
     wkv: pl.Tensor[[OUT_DIM, D], pl.BF16],
     wgate: pl.Tensor[[OUT_DIM, D], pl.BF16],
     ape: pl.Tensor[[COMPRESS_RATIO, OUT_DIM], pl.FP32],
-    norm_w: pl.Tensor[[HEAD_DIM], pl.BF16],
+    norm_w: pl.Tensor[[IDX_HEAD_DIM], pl.BF16],
     freqs_cos: pl.Tensor[[MAX_SEQ_LEN, ROPE_HEAD_DIM], pl.BF16],
     freqs_sin: pl.Tensor[[MAX_SEQ_LEN, ROPE_HEAD_DIM], pl.BF16],
-    hadamard: pl.Tensor[[HEAD_DIM, HEAD_DIM], pl.BF16],
-    idx_kv_cache: pl.InOut[pl.Tensor[[PREFILL_IDX_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], pl.INT8]],
+    hadamard: pl.Tensor[[IDX_HEAD_DIM, IDX_HEAD_DIM], pl.BF16],
+    idx_kv_cache: pl.InOut[pl.Tensor[[PREFILL_IDX_BLOCK_NUM, BLOCK_SIZE, 1, IDX_HEAD_DIM], pl.INT8]],
     idx_kv_scale: pl.InOut[pl.Tensor[[PREFILL_IDX_BLOCK_NUM, BLOCK_SIZE, 1, 1], pl.FP32]],
     idx_block_table: pl.Tensor[[IDX_CACHE_MAX_BLOCKS], pl.INT32],
     position_ids: pl.Tensor[[T], pl.INT32],
@@ -475,12 +475,12 @@ def prefill_indexer_compressor_test(
         hadamard, idx_kv_cache, idx_kv_scale, idx_block_table,
         position_ids, num_tokens, idx_slot_mapping, inner_state_slot_mapping,
     )
-    idx_kv_cache = pl.reshape(idx_kv_cache_flat, [PREFILL_IDX_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM])
+    idx_kv_cache = pl.reshape(idx_kv_cache_flat, [PREFILL_IDX_BLOCK_NUM, BLOCK_SIZE, 1, IDX_HEAD_DIM])
     idx_kv_scale = pl.reshape(idx_kv_scale_flat, [PREFILL_IDX_BLOCK_NUM, BLOCK_SIZE, 1, 1])
     compress_state = pl.reshape(
         compress_state_flat, [INNER_STATE_BLOCK_NUM, INNER_STATE_BLOCK_SIZE, COMPRESS_STATE_DIM]
     )
-    idx_kv_cache_flat = pl.reshape(idx_kv_cache, [PREFILL_IDX_BLOCK_NUM * BLOCK_SIZE, HEAD_DIM])
+    idx_kv_cache_flat = pl.reshape(idx_kv_cache, [PREFILL_IDX_BLOCK_NUM * BLOCK_SIZE, IDX_HEAD_DIM])
     for kv_block in pl.spmd(MAX_CMP_WRITES // PACKED_RMS_TILE, name_hint="prefill_idx_c4_kv_test_extract"):
         kv_base = kv_block * PACKED_RMS_TILE
         for kv_dt in pl.range(PACKED_RMS_TILE):
@@ -498,11 +498,11 @@ def prefill_indexer_compressor_test(
                 src_row = pl.cast(src_row_raw, pl.INDEX)
                 # C8 readback: raw INT8 cache rows in compressed order (dequant scale checked separately
                 # via idx_kv_scale). A vector INT8->float widen mis-lanes, so expose the int8 as-is.
-                kv[kv_i : kv_i + 1, 0:HEAD_DIM] = idx_kv_cache_flat[src_row : src_row + 1, 0:HEAD_DIM]
+                kv[kv_i : kv_i + 1, 0:IDX_HEAD_DIM] = idx_kv_cache_flat[src_row : src_row + 1, 0:IDX_HEAD_DIM]
             else:
                 # INT8 zero via the fp16->int8 cast (a direct pl.full INT8 hits an i8 texpands wall)
-                kv_zero = int8_zero_shim(1, HEAD_DIM)
-                kv[kv_i : kv_i + 1, 0:HEAD_DIM] = kv_zero
+                kv_zero = int8_zero_shim(1, IDX_HEAD_DIM)
+                kv[kv_i : kv_i + 1, 0:IDX_HEAD_DIM] = kv_zero
     return kv, compress_state, idx_kv_cache, idx_kv_scale
 
 
@@ -520,13 +520,13 @@ def golden_prefill_indexer_compressor(tensors):
     state_block_table = tensors["inner_compress_state_block_table"]
     idx_kv_cache = tensors["idx_kv_cache"]        # C8: INT8 KV
     idx_kv_scale = tensors["idx_kv_scale"]        # C8: per-position FP32 dequant scale
-    cache_rows = idx_kv_cache.view(idx_kv_cache.shape[0] * BLOCK_SIZE, 1, HEAD_DIM)[:, 0, :]
+    cache_rows = idx_kv_cache.view(idx_kv_cache.shape[0] * BLOCK_SIZE, 1, IDX_HEAD_DIM)[:, 0, :]
     scale_rows = idx_kv_scale.view(idx_kv_scale.shape[0] * BLOCK_SIZE, 1, 1)[:, 0, 0]
     position_ids = tensors["position_ids"]
     ape = tensors["ape"]
     norm_w = tensors["norm_w"]
     hadamard = tensors["hadamard"].float()
-    kv = torch.zeros(MAX_CMP_WRITES, HEAD_DIM, dtype=torch.int8)
+    kv = torch.zeros(MAX_CMP_WRITES, IDX_HEAD_DIM, dtype=torch.int8)
 
     def state_row(abs_pos):
         if abs_pos < 0 or abs_pos >= MAX_SEQ_LEN:
@@ -546,22 +546,22 @@ def golden_prefill_indexer_compressor(tensors):
         write_pos = int(position_ids[token_id].item())
         cur_start = write_pos + 1 - COMPRESS_RATIO
         prev_start = cur_start - COMPRESS_RATIO
-        pool_kv = torch.zeros(STATE_LEN, HEAD_DIM, dtype=torch.float32)
-        pool_score = torch.full((STATE_LEN, HEAD_DIM), float("-inf"), dtype=torch.float32)
+        pool_kv = torch.zeros(STATE_LEN, IDX_HEAD_DIM, dtype=torch.float32)
+        pool_score = torch.full((STATE_LEN, IDX_HEAD_DIM), float("-inf"), dtype=torch.float32)
 
         for s in range(COMPRESS_RATIO):
             prev_abs = prev_start + s
             if write_pos >= 2 * COMPRESS_RATIO - 1:
                 prev_row = state_row(prev_abs)
                 if prev_row >= 0:
-                    pool_kv[s] = kv_state_flat[prev_row, :HEAD_DIM]
-                    pool_score[s] = score_state_flat[prev_row, :HEAD_DIM]
+                    pool_kv[s] = kv_state_flat[prev_row, :IDX_HEAD_DIM]
+                    pool_score[s] = score_state_flat[prev_row, :IDX_HEAD_DIM]
 
             cur_abs = cur_start + s
             cur_row = state_row(cur_abs)
             if cur_row >= 0:
-                pool_kv[COMPRESS_RATIO + s] = kv_state_flat[cur_row, HEAD_DIM:OUT_DIM]
-                pool_score[COMPRESS_RATIO + s] = score_state_flat[cur_row, HEAD_DIM:OUT_DIM]
+                pool_kv[COMPRESS_RATIO + s] = kv_state_flat[cur_row, IDX_HEAD_DIM:OUT_DIM]
+                pool_score[COMPRESS_RATIO + s] = score_state_flat[cur_row, IDX_HEAD_DIM:OUT_DIM]
 
         for t in range(int(tensors["num_tokens"])):
             pos = int(position_ids[t].item())
@@ -573,9 +573,9 @@ def golden_prefill_indexer_compressor(tensors):
                 col0 = 0
             else:
                 pool_slot = COMPRESS_RATIO + pos - cur_start
-                col0 = HEAD_DIM
-            pool_kv[pool_slot] = kv_proj[t, col0 : col0 + HEAD_DIM]
-            pool_score[pool_slot] = score_proj[t, col0 : col0 + HEAD_DIM] + ape[ape_slot, col0 : col0 + HEAD_DIM]
+                col0 = IDX_HEAD_DIM
+            pool_kv[pool_slot] = kv_proj[t, col0 : col0 + IDX_HEAD_DIM]
+            pool_score[pool_slot] = score_proj[t, col0 : col0 + IDX_HEAD_DIM] + ape[ape_slot, col0 : col0 + IDX_HEAD_DIM]
 
         init_slot = STATE_LEN - 1
         mi = pool_score[init_slot : init_slot + 1].clone()
@@ -594,10 +594,10 @@ def golden_prefill_indexer_compressor(tensors):
             mi = mi_next
         pooled = oi / li
         inv_rms = torch.rsqrt(pooled.square().mean(dim=-1, keepdim=True) + EPS)
-        normed_fp32 = pooled * inv_rms * norm_w.float().view(1, HEAD_DIM)
+        normed_fp32 = pooled * inv_rms * norm_w.float().view(1, IDX_HEAD_DIM)
         normed = normed_fp32.clone()
         normed[:, 0:NOPE_HEAD_DIM] = normed_fp32[:, 0:NOPE_HEAD_DIM].to(torch.bfloat16).float()
-        rope_pair = normed_fp32[..., NOPE_HEAD_DIM:HEAD_DIM].unflatten(-1, (-1, 2))
+        rope_pair = normed_fp32[..., NOPE_HEAD_DIM:IDX_HEAD_DIM].unflatten(-1, (-1, 2))
         rope_even = rope_pair[..., 0]
         rope_odd = rope_pair[..., 1]
         cmp_pos = write_pos + 1 - COMPRESS_RATIO
@@ -605,7 +605,7 @@ def golden_prefill_indexer_compressor(tensors):
         sin = tensors["freqs_sin"][cmp_pos : cmp_pos + 1, 0 : ROPE_HEAD_DIM // 2].float()
         rot_even = rope_even * cos - rope_odd * sin
         rot_odd = rope_even * sin + rope_odd * cos
-        normed[:, NOPE_HEAD_DIM:HEAD_DIM] = torch.stack([rot_even, rot_odd], dim=-1).flatten(-2).to(torch.bfloat16).float()
+        normed[:, NOPE_HEAD_DIM:IDX_HEAD_DIM] = torch.stack([rot_even, rot_odd], dim=-1).flatten(-2).to(torch.bfloat16).float()
         final = normed.to(torch.bfloat16).float() @ hadamard
         final_bf16 = final.to(torch.bfloat16)[0]
         # C8 quant-on-write: int8 + per-position dequant scale of the bf16-rounded compressed row
@@ -678,18 +678,18 @@ def build_tensor_specs(start_pos: int = START_POS):
     def init_ape():
         return torch.randn(COMPRESS_RATIO, OUT_DIM) * 0.1528
     def init_norm_w():
-        return 0.6850 + 0.2610 * torch.randn(HEAD_DIM)
+        return 0.6850 + 0.2610 * torch.randn(IDX_HEAD_DIM)
     def init_freqs_cos():
         return shared_freqs_cos.clone()
     def init_freqs_sin():
         return shared_freqs_sin.clone()
     def init_hadamard():
         h = torch.ones((1, 1))
-        while h.shape[0] < HEAD_DIM:
+        while h.shape[0] < IDX_HEAD_DIM:
             h = torch.cat([torch.cat([h, h], dim=1), torch.cat([h, -h], dim=1)], dim=0)
-        return (h * (HEAD_DIM ** -0.5)).to(torch.bfloat16)
+        return (h * (IDX_HEAD_DIM ** -0.5)).to(torch.bfloat16)
     def init_idx_kv_cache():
-        return torch.zeros(PREFILL_IDX_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM, dtype=torch.int8)
+        return torch.zeros(PREFILL_IDX_BLOCK_NUM, BLOCK_SIZE, 1, IDX_HEAD_DIM, dtype=torch.int8)
     def init_idx_kv_scale():
         return torch.zeros(PREFILL_IDX_BLOCK_NUM, BLOCK_SIZE, 1, 1)
     def init_idx_block_table():
@@ -728,17 +728,17 @@ def build_tensor_specs(start_pos: int = START_POS):
 
     return [
         TensorSpec("x", [T, D], torch.bfloat16, init_value=init_x),
-        TensorSpec("kv", [MAX_CMP_WRITES, HEAD_DIM], torch.int8, is_output=True),
+        TensorSpec("kv", [MAX_CMP_WRITES, IDX_HEAD_DIM], torch.int8, is_output=True),
         TensorSpec("compress_state", [INNER_STATE_BLOCK_NUM, INNER_STATE_BLOCK_SIZE, COMPRESS_STATE_DIM], torch.float32, init_value=init_compress_state, is_output=True),
         TensorSpec("inner_compress_state_block_table", [INNER_STATE_MAX_BLOCKS], torch.int32, init_value=init_inner_compress_state_block_table),
         TensorSpec("wkv", [OUT_DIM, D], torch.bfloat16, init_value=init_wkv),
         TensorSpec("wgate", [OUT_DIM, D], torch.bfloat16, init_value=init_wgate),
         TensorSpec("ape", [COMPRESS_RATIO, OUT_DIM], torch.float32, init_value=init_ape),
-        TensorSpec("norm_w", [HEAD_DIM], torch.bfloat16, init_value=init_norm_w),
+        TensorSpec("norm_w", [IDX_HEAD_DIM], torch.bfloat16, init_value=init_norm_w),
         TensorSpec("freqs_cos", [MAX_SEQ_LEN, ROPE_HEAD_DIM], torch.bfloat16, init_value=init_freqs_cos),
         TensorSpec("freqs_sin", [MAX_SEQ_LEN, ROPE_HEAD_DIM], torch.bfloat16, init_value=init_freqs_sin),
-        TensorSpec("hadamard", [HEAD_DIM, HEAD_DIM], torch.bfloat16, init_value=init_hadamard),
-        TensorSpec("idx_kv_cache", [PREFILL_IDX_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], torch.int8, init_value=init_idx_kv_cache, is_output=True),
+        TensorSpec("hadamard", [IDX_HEAD_DIM, IDX_HEAD_DIM], torch.bfloat16, init_value=init_hadamard),
+        TensorSpec("idx_kv_cache", [PREFILL_IDX_BLOCK_NUM, BLOCK_SIZE, 1, IDX_HEAD_DIM], torch.int8, init_value=init_idx_kv_cache, is_output=True),
         TensorSpec("idx_kv_scale", [PREFILL_IDX_BLOCK_NUM, BLOCK_SIZE, 1, 1], torch.float32, init_value=init_idx_kv_scale, is_output=True),
         TensorSpec("idx_block_table", [IDX_CACHE_MAX_BLOCKS], torch.int32, init_value=init_idx_block_table),
         TensorSpec("position_ids", [T], torch.int32, init_value=init_position_ids),

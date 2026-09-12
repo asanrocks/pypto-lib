@@ -45,7 +45,7 @@ B = DECODE_BATCH
 S = DECODE_SEQ
 EPS = M.rms_norm_eps
 D = M.hidden_size
-HEAD_DIM = M.index_head_dim
+IDX_HEAD_DIM = M.index_head_dim
 ROPE_HEAD_DIM = M.qk_rope_head_dim
 MAX_SEQ_LEN = M.max_position_embeddings
 
@@ -54,7 +54,7 @@ MAX_SEQ_LEN = M.max_position_embeddings
 COMPRESS_RATIO = 4
 OVERLAP = COMPRESS_RATIO == 4
 COFF = 1 + int(OVERLAP)
-OUT_DIM = COFF * HEAD_DIM
+OUT_DIM = COFF * IDX_HEAD_DIM
 COMPRESS_STATE_BLOCK_SIZE = C4A_COMPRESSOR_BLOCK_SIZE
 COMPRESS_STATE_PHYSICAL_BLOCKS = 65
 COMPRESS_STATE_MAX_BLOCKS = (MAX_SEQ_LEN + COMPRESS_STATE_BLOCK_SIZE - 1) // COMPRESS_STATE_BLOCK_SIZE
@@ -312,17 +312,17 @@ def indexer_compressor(
 @pl.jit
 def compressor_test(
     x: pl.Tensor[[B, S, D], pl.BF16],
-    kv: pl.Out[pl.Tensor[[B, S, HEAD_DIM], pl.FP32]],
+    kv: pl.Out[pl.Tensor[[B, S, IDX_HEAD_DIM], pl.FP32]],
     compress_state: pl.InOut[pl.Tensor[[COMPRESS_STATE_BLOCK_NUM, COMPRESS_STATE_BLOCK_SIZE, COMPRESS_STATE_DIM], pl.FP32]],
     compress_state_block_table: pl.Tensor[[B, COMPRESS_STATE_MAX_BLOCKS], pl.INT32],
     wkv: pl.Tensor[[OUT_DIM, D], pl.BF16],
     wgate: pl.Tensor[[OUT_DIM, D], pl.BF16],
     ape: pl.Tensor[[COMPRESS_RATIO, OUT_DIM], pl.FP32],
-    norm_w: pl.Tensor[[HEAD_DIM], pl.BF16],
+    norm_w: pl.Tensor[[IDX_HEAD_DIM], pl.BF16],
     cos: pl.Tensor[[B, ROPE_HEAD_DIM // 2], pl.FP32],
     sin: pl.Tensor[[B, ROPE_HEAD_DIM // 2], pl.FP32],
-    hadamard: pl.Tensor[[HEAD_DIM, HEAD_DIM], pl.BF16],
-    idx_kv_cache: pl.InOut[pl.Tensor[[IDX_CACHE_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], pl.INT8]],
+    hadamard: pl.Tensor[[IDX_HEAD_DIM, IDX_HEAD_DIM], pl.BF16],
+    idx_kv_cache: pl.InOut[pl.Tensor[[IDX_CACHE_BLOCK_NUM, BLOCK_SIZE, 1, IDX_HEAD_DIM], pl.INT8]],
     idx_kv_scale: pl.InOut[pl.Tensor[[IDX_CACHE_BLOCK_NUM, BLOCK_SIZE, 1, 1], pl.FP32]],
     position_ids: pl.Tensor[[B, S], pl.INT32],
     idx_slot_mapping: pl.Tensor[[B, S], pl.INT64],
@@ -345,7 +345,7 @@ def compressor_test(
         inner_state_slot_mapping,
         late_dep,
     )
-    kv = pl.reshape(kv_flat, [B, S, HEAD_DIM])
+    kv = pl.reshape(kv_flat, [B, S, IDX_HEAD_DIM])
     return kv, compress_state, idx_kv_cache, idx_kv_scale
 
 
@@ -374,33 +374,33 @@ def golden_compressor(tensors):
     kv = x @ wkv.t()                    # [B, S, OUT_DIM]  (wkv stored [OUT_DIM, D] for b_trans)
     score = x @ wgate.t()               # [B, S, OUT_DIM]
 
-    pooled = torch.zeros(bsz, 1, HEAD_DIM, dtype=torch.float32, device=x.device)
+    pooled = torch.zeros(bsz, 1, IDX_HEAD_DIM, dtype=torch.float32, device=x.device)
     should_compress_rows = torch.zeros(bsz, dtype=torch.bool, device=x.device)
 
     def read_front_state(b, abs_pos):
         blk_id = int(compress_state_block_table[b, abs_pos // COMPRESS_STATE_BLOCK_SIZE].item())
         if blk_id < 0:
             return (
-                torch.zeros(HEAD_DIM, dtype=torch.float32, device=x.device),
-                torch.full((HEAD_DIM,), float("-inf"), dtype=torch.float32, device=x.device),
+                torch.zeros(IDX_HEAD_DIM, dtype=torch.float32, device=x.device),
+                torch.full((IDX_HEAD_DIM,), float("-inf"), dtype=torch.float32, device=x.device),
             )
         intra = abs_pos % COMPRESS_STATE_BLOCK_SIZE
         return (
-            compress_state[blk_id, intra, :HEAD_DIM],
-            compress_state[blk_id, intra, OUT_DIM:OUT_DIM + HEAD_DIM],
+            compress_state[blk_id, intra, :IDX_HEAD_DIM],
+            compress_state[blk_id, intra, OUT_DIM:OUT_DIM + IDX_HEAD_DIM],
         )
 
     def read_back_state(b, abs_pos):
         blk_id = int(compress_state_block_table[b, abs_pos // COMPRESS_STATE_BLOCK_SIZE].item())
         if blk_id < 0:
             return (
-                torch.zeros(HEAD_DIM, dtype=torch.float32, device=x.device),
-                torch.full((HEAD_DIM,), float("-inf"), dtype=torch.float32, device=x.device),
+                torch.zeros(IDX_HEAD_DIM, dtype=torch.float32, device=x.device),
+                torch.full((IDX_HEAD_DIM,), float("-inf"), dtype=torch.float32, device=x.device),
             )
         intra = abs_pos % COMPRESS_STATE_BLOCK_SIZE
         return (
-            compress_state[blk_id, intra, HEAD_DIM:OUT_DIM],
-            compress_state[blk_id, intra, OUT_DIM + HEAD_DIM:],
+            compress_state[blk_id, intra, IDX_HEAD_DIM:OUT_DIM],
+            compress_state[blk_id, intra, OUT_DIM + IDX_HEAD_DIM:],
         )
 
     for b in range(bsz):
@@ -431,8 +431,8 @@ def golden_compressor(tensors):
             for s in range(ratio):
                 abs_pos = prev_window_start + s
                 if abs_pos < 0:
-                    kv_rows.append(torch.zeros(HEAD_DIM, dtype=torch.float32, device=x.device))
-                    score_rows.append(torch.full((HEAD_DIM,), float("-inf"), dtype=torch.float32, device=x.device))
+                    kv_rows.append(torch.zeros(IDX_HEAD_DIM, dtype=torch.float32, device=x.device))
+                    score_rows.append(torch.full((IDX_HEAD_DIM,), float("-inf"), dtype=torch.float32, device=x.device))
                     continue
                 kv_row, score_row = read_front_state(b, abs_pos)
                 kv_rows.append(kv_row)
@@ -529,7 +529,7 @@ def build_tensor_specs(start_pos=None):
     def init_ape():
         return torch.randn(COMPRESS_RATIO, OUT_DIM) * 0.1528
     def init_norm_w():
-        return 0.6850 + 0.2610 * torch.randn(HEAD_DIM)
+        return 0.6850 + 0.2610 * torch.randn(IDX_HEAD_DIM)
     def init_rope_positions():
         first_pos = init_position_ids().to(torch.int64)[:, 0]
         cmp_offset = COMPRESS_RATIO - (first_pos % COMPRESS_RATIO)
@@ -539,9 +539,9 @@ def build_tensor_specs(start_pos=None):
     def init_sin():
         return materialize_half_rope_tables(shared_freqs_cos, shared_freqs_sin, init_rope_positions())[1]
     def init_hadamard():
-        return torch.rand(HEAD_DIM, HEAD_DIM) * (HEAD_DIM ** -0.5)
+        return torch.rand(IDX_HEAD_DIM, IDX_HEAD_DIM) * (IDX_HEAD_DIM ** -0.5)
     def init_idx_kv_cache():
-        return torch.zeros(IDX_CACHE_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM, dtype=torch.int8)
+        return torch.zeros(IDX_CACHE_BLOCK_NUM, BLOCK_SIZE, 1, IDX_HEAD_DIM, dtype=torch.int8)
     def init_idx_kv_scale():
         return torch.zeros(IDX_CACHE_BLOCK_NUM, BLOCK_SIZE, 1, 1)
     def init_idx_block_table():
@@ -582,17 +582,17 @@ def build_tensor_specs(start_pos=None):
 
     return [
         TensorSpec("x", [B, S, D], torch.bfloat16, init_value=init_x),
-        TensorSpec("kv", [B, S, HEAD_DIM], torch.float32, is_output=True),
+        TensorSpec("kv", [B, S, IDX_HEAD_DIM], torch.float32, is_output=True),
         TensorSpec("compress_state", [COMPRESS_STATE_BLOCK_NUM, COMPRESS_STATE_BLOCK_SIZE, COMPRESS_STATE_DIM], torch.float32, init_value=init_compress_state, is_output=True),
         TensorSpec("compress_state_block_table", [B, COMPRESS_STATE_MAX_BLOCKS], torch.int32, init_value=init_compress_state_block_table),
         TensorSpec("wkv", [OUT_DIM, D], torch.bfloat16, init_value=init_wkv),
         TensorSpec("wgate", [OUT_DIM, D], torch.bfloat16, init_value=init_wgate),
         TensorSpec("ape", [COMPRESS_RATIO, OUT_DIM], torch.float32, init_value=init_ape),
-        TensorSpec("norm_w", [HEAD_DIM], torch.bfloat16, init_value=init_norm_w),
+        TensorSpec("norm_w", [IDX_HEAD_DIM], torch.bfloat16, init_value=init_norm_w),
         TensorSpec("cos", [B, ROPE_HEAD_DIM // 2], torch.float32, init_value=init_cos),
         TensorSpec("sin", [B, ROPE_HEAD_DIM // 2], torch.float32, init_value=init_sin),
-        TensorSpec("hadamard", [HEAD_DIM, HEAD_DIM], torch.bfloat16, init_value=init_hadamard),
-        TensorSpec("idx_kv_cache", [IDX_CACHE_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], torch.int8, init_value=init_idx_kv_cache, is_output=True),
+        TensorSpec("hadamard", [IDX_HEAD_DIM, IDX_HEAD_DIM], torch.bfloat16, init_value=init_hadamard),
+        TensorSpec("idx_kv_cache", [IDX_CACHE_BLOCK_NUM, BLOCK_SIZE, 1, IDX_HEAD_DIM], torch.int8, init_value=init_idx_kv_cache, is_output=True),
         TensorSpec("idx_kv_scale", [IDX_CACHE_BLOCK_NUM, BLOCK_SIZE, 1, 1], torch.float32, init_value=init_idx_kv_scale, is_output=True),
         TensorSpec("position_ids", [B, S], torch.int32, init_value=init_position_ids),
         TensorSpec("idx_slot_mapping", [B, S], torch.int64, init_value=init_idx_slot_mapping),
