@@ -42,6 +42,7 @@ from prefill_sparse_attn import (
     golden_prefill_sparse_attn,
     prefill_sparse_attn_shim,
 )
+from attention import ori_cache_write_shim
 
 
 # model config
@@ -198,12 +199,7 @@ def prefill_attention_swa(
 
     kv_cache_flat = pl.reshape(swa_kv.cache, [block_num * block_size, head_dim])
     with pl.at(level=pl.Level.CORE_GROUP, name_hint="prefill_swa_cache_write"):
-        for write_t in pl.range(tokens):
-            if write_t < num_tokens:
-                write_row_raw = pl.read(swa_kv.ori_slot_mapping, [write_t])
-                if write_row_raw >= 0:
-                    write_row = pl.cast(write_row_raw, pl.INDEX)
-                    kv_cache_flat[write_row : write_row + 1, :] = kv[write_t : write_t + 1, :]
+        ori_cache_write_shim(kv, kv_cache_flat, swa_kv.ori_slot_mapping, num_tokens)
 
     swa_indices = pl.create_tensor([tokens, win], dtype=pl.INT32)
     with pl.at(level=pl.Level.CORE_GROUP, name_hint="prefill_swa_window_indices"):

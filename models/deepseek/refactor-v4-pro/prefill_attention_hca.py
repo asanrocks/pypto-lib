@@ -73,6 +73,7 @@ from geometry import (
     ROPE_HEAD_DIM,
     WIN,
 )
+from attention import ori_cache_write_shim
 
 B = PREFILL_BATCH
 S = PREFILL_SEQ
@@ -221,12 +222,7 @@ def prefill_attention_hca(
 
     kv_cache_flat = pl.reshape(pools.cache, [ori_block_num * block_size, head_dim])
     with pl.at(level=pl.Level.CORE_GROUP, name_hint="prefill_hca_cache_write"):
-        for write_t in pl.range(tokens):
-            if write_t < num_tokens:
-                write_row_raw = pl.read(pools.ori_slot_mapping, [write_t])
-                if write_row_raw >= 0:
-                    write_row = pl.cast(write_row_raw, pl.INDEX)
-                    kv_cache_flat[write_row : write_row + 1, :] = kv[write_t : write_t + 1, :]
+        ori_cache_write_shim(kv, kv_cache_flat, pools.ori_slot_mapping, num_tokens)
 
     cmp_kv_flat, compress_state_flat = compressor_fn(
         x_normed,
