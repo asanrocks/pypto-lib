@@ -38,12 +38,10 @@ from geometry import (
 from decode_attention_swa import (
     LAYOUT as SWA_LAYOUT,
     attention_swa_shim,
-    B,
-    BLOCK_SIZE,
-    T,
     build_tensor_specs as build_attention_tensor_specs,
     golden_attention_swa,
 )
+
 from decode_attention_hca import (
     LAYOUT as HCA_LAYOUT,
     attention_hca_shim,
@@ -58,7 +56,13 @@ from decode_attention_csa import (
     build_tensor_specs as build_csa_tensor_specs,
     golden_attention_csa,
 )
-from config import DECODE_START_POS
+from config import BLOCK_SIZE, DECODE_BATCH, DECODE_SEQ, DECODE_START_POS
+
+# the decode phase shape -- this layer's own fact, read from the phase
+# config directly (the leaf kinds bind their own copies for their fixtures)
+B = DECODE_BATCH
+S = DECODE_SEQ
+T = B * S
 from schedule import attention_kind_for_layer, validate_layer_id
 from decode_steps import (
     StepCtx,

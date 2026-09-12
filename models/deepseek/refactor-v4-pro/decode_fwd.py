@@ -44,12 +44,10 @@ from geometry import (
 )
 from decode_attention_swa import (
     LAYOUT as SWA_LAYOUT,
-    B,
-    BLOCK_SIZE,
-    T,
     attention_swa_shim,
     build_tensor_specs as build_attention_tensor_specs,
 )
+
 from decode_attention_hca import (
     LAYOUT as HCA_LAYOUT,
     HcaKindView,
@@ -66,7 +64,13 @@ from decode_attention_csa import (
     attention_csa_shim,
     build_tensor_specs as build_csa_tensor_specs,
 )
-from config import DECODE_START_POS, FLASH as MODEL_CONFIG
+from config import BLOCK_SIZE, DECODE_BATCH, DECODE_SEQ, DECODE_START_POS, FLASH as MODEL_CONFIG
+
+# the decode phase shape -- this layer's own fact, read from the phase
+# config directly (the leaf kinds bind their own copies for their fixtures)
+B = DECODE_BATCH
+S = DECODE_SEQ
+T = B * S
 from schedule import (
     CSA_NUM_LAYERS,
     FWD_LAST_LAYER,

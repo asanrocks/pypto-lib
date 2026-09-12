@@ -32,26 +32,29 @@ import pypto.language as pl
 import pypto.language.distributed as pld
 from pypto.ir.distributed_compiled_program import DistributedConfig
 
-from config import DECODE_START_POS
+from config import BLOCK_SIZE, DECODE_BATCH, DECODE_SEQ, DECODE_START_POS
 from schedule import MTP_LAYER_ID, MTP_MOE_EPOCH
+
+# the decode phase shape -- this layer's own fact
+T = DECODE_BATCH * DECODE_SEQ
 from decode_steps import SwaCtx, swa_step
 from layering import AttnHead, AttnOut, MoeRouter, MoeView, QkvProj, RoutedView, SharedView
 from rank_dispatch import rank_loop
 from moe_ring import alloc_moe_ring
-from decode_attention_swa import (
-    attention_swa_shim,
-    BLOCK_SIZE,
-    HEAD_DIM,
+from geometry import (
     H,
+    HEAD_DIM,
     MAX_SEQ_LEN,
     O_GROUP_IN,
     O_GROUPS,
     O_LORA,
-    ORI_BLOCK_NUM,
     Q_LORA,
     ROPE_HEAD_DIM,
-    T,
     WIN,
+)
+from decode_attention_swa import (
+    LAYOUT as SWA_LAYOUT,
+    attention_swa_shim,
     build_tensor_specs as build_swa_tensor_specs,
     golden_attention_swa,
 )
@@ -111,7 +114,7 @@ def mtp_decode_layer(
     gamma_ckv: pl.Tensor[[HEAD_DIM], pl.BF16],
     freqs_cos: pl.Tensor[[MAX_SEQ_LEN, ROPE_HEAD_DIM], pl.BF16],
     freqs_sin: pl.Tensor[[MAX_SEQ_LEN, ROPE_HEAD_DIM], pl.BF16],
-    kv_cache: pl.InOut[pl.Tensor[[ORI_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], pl.BF16]],
+    kv_cache: pl.InOut[pl.Tensor[[SWA_LAYOUT.ori_block_num, BLOCK_SIZE, 1, HEAD_DIM], pl.BF16]],
     swa_slot_mapping: pl.Tensor[[T], pl.INT64],
     swa_indices: pl.Tensor[[T, WIN], pl.INT32],
     swa_lens: pl.Tensor[[T], pl.INT32],
@@ -232,7 +235,7 @@ def l3_mtp_decode_layer(
     gamma_ckv: pl.Tensor[[N_RANKS, HEAD_DIM], pl.BF16],
     freqs_cos: pl.Tensor[[N_RANKS, MAX_SEQ_LEN, ROPE_HEAD_DIM], pl.BF16],
     freqs_sin: pl.Tensor[[N_RANKS, MAX_SEQ_LEN, ROPE_HEAD_DIM], pl.BF16],
-    kv_cache: pl.InOut[pl.Tensor[[N_RANKS, ORI_BLOCK_NUM, BLOCK_SIZE, 1, HEAD_DIM], pl.BF16]],
+    kv_cache: pl.InOut[pl.Tensor[[N_RANKS, SWA_LAYOUT.ori_block_num, BLOCK_SIZE, 1, HEAD_DIM], pl.BF16]],
     swa_slot_mapping: pl.Tensor[[N_RANKS, T], pl.INT64],
     swa_indices: pl.Tensor[[N_RANKS, T, WIN], pl.INT32],
     swa_lens: pl.Tensor[[N_RANKS, T], pl.INT32],
