@@ -371,7 +371,7 @@ def sparse_attn_hca(
     # the atom; only the gather and rope build above are this kind's own.
     sparse_oproj_shim(
         o_packed, o_proj.wo_a, o_proj.wo_b, o_proj.wo_b_scale, attn_out, merge_tid, t,
-        INT8_AMAX_EPS, INT8_SCALE_MAX,
+        int8_amax_eps, int8_scale_max,
     )
 
     return
