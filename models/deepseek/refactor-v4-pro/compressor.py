@@ -21,9 +21,57 @@ facade annotations on the shims (packs cannot cross a jit-call boundary;
 the weight tensors pass individually), host knobs unannotated, and every
 call as a plain top-level assignment / bare expression statement (the
 splice contract — see quant.py's sharp-edges note).
+
+The online-softmax fold — the (mi, li, oi) accumulator step every
+compressor's pool runs per window slot — is shared here as a pure value
+atom (``online_softmax_fold``). What stays at each site is everything
+layout- or scheduling-bearing: the window arithmetic, the state reads
+that produce each slot's score/kv operands, and the buffer/variable
+write-backs the fold's result feeds.
 """
 
 import pypto.language as pl
+
+
+@pl.expand
+def online_softmax_fold(mi, li, oi, score, kv):
+    """One online-softmax accumulator fold over a window slot.
+
+    Contract: ``mi``/``li``/``oi`` are the running per-head max / sum of
+    exp / sum of exp-weighted kv, ``score``/``kv`` the slot's new
+    contribution — all same-shaped staged FP32 views. Returns the folded
+    ``(mi, li, oi)`` triple; the caller owns every write-back. The math is
+    the standard streaming-softmax update: ``mi' = max(mi, score)``, the
+    old and new contributions rescaled by ``exp(mi - mi')`` /
+    ``exp(score - mi')`` respectively.
+
+    Expand+shim, not a plain helper: the fold updates loop-carried state,
+    and routing that through a plain helper's value return left the
+    intermediates as nested expression trees — the memory planner then
+    materialized them at different sizes/offsets and the device golden
+    failed (placement, not math). The jit-inline hop keeps every
+    intermediate a named statement in the spliced body, matching the
+    historical IR's materialization.
+    """
+    mi_next = pl.maximum(mi, score)
+    alpha = pl.exp(pl.sub(mi, mi_next))
+    beta = pl.exp(pl.sub(score, mi_next))
+    li = pl.add(pl.mul(alpha, li), beta)
+    oi = pl.add(pl.mul(oi, alpha), pl.mul(kv, beta))
+    return mi_next, li, oi
+
+
+@pl.jit.inline
+def online_softmax_fold_shim(
+    mi: pl.Tensor,
+    li: pl.Tensor,
+    oi: pl.Tensor,
+    score: pl.Tensor,
+    kv: pl.Tensor,
+):
+    """The jit-inline ABI hop over ``online_softmax_fold`` (see
+    ``quant.int8_row_scales_shim``)."""
+    return online_softmax_fold(mi, li, oi, score, kv)
 
 
 @pl.expand

@@ -21,7 +21,7 @@ only the knobs' defaults and the test wrapper's fixture shapes."""
 
 import pypto.language as pl
 from quant import int8_quant_ladder_shim, int8_row_scales_shim
-from compressor import compressor_scatter_shim, kv_score_proj_shim
+from compressor import compressor_scatter_shim, kv_score_proj_shim, online_softmax_fold_shim
 
 from packs import CmpState, CmpWeights
 
@@ -190,12 +190,7 @@ def indexer_compressor(
                             prev_row = prev_blk_id * state_block_size + prev_intra
                             front_score = compress_state_flat[prev_row : prev_row + 1, out_dim + h0 : out_dim + h0 + head_tile]
                             front_kv = compress_state_flat[prev_row : prev_row + 1, h0 : h0 + head_tile]
-                        mi_next_front = pl.maximum(mi, front_score)
-                        alpha_front = pl.exp(pl.sub(mi, mi_next_front))
-                        beta_front = pl.exp(pl.sub(front_score, mi_next_front))
-                        li = pl.add(pl.mul(alpha_front, li), beta_front)
-                        oi = pl.add(pl.mul(oi, alpha_front), pl.mul(front_kv, beta_front))
-                        mi = mi_next_front
+                        mi, li, oi = online_softmax_fold_shim(mi, li, oi, front_score, front_kv)
 
                     for slot in pl.range(0, compress_ratio - 1):
                         cur_abs = cur_window_start_b + slot
@@ -206,12 +201,7 @@ def indexer_compressor(
                         back_col0 = out_dim + head_dim + h0
                         back_score = compress_state_flat[cur_row : cur_row + 1, back_col0 : back_col0 + head_tile]
                         back_kv = compress_state_flat[cur_row : cur_row + 1, head_dim + h0 : head_dim + h0 + head_tile]
-                        mi_next_back = pl.maximum(mi, back_score)
-                        alpha_back = pl.exp(pl.sub(mi, mi_next_back))
-                        beta_back = pl.exp(pl.sub(back_score, mi_next_back))
-                        li = pl.add(pl.mul(alpha_back, li), beta_back)
-                        oi = pl.add(pl.mul(oi, alpha_back), pl.mul(back_kv, beta_back))
-                        mi = mi_next_back
+                        mi, li, oi = online_softmax_fold_shim(mi, li, oi, back_score, back_kv)
 
                     pooled_chunk = pl.div(oi, li)
                     pooled_kv[pad_idx : pad_idx + 1, h0 : h0 + head_tile] = pooled_chunk

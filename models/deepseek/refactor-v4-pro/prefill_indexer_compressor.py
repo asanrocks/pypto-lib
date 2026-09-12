@@ -20,7 +20,7 @@ only the knobs' defaults and the test wrapper's fixture shapes."""
 
 
 import pypto.language as pl
-from compressor import prefill_rmsnorm_rope_shim, prefill_write_map_shim
+from compressor import online_softmax_fold_shim, prefill_rmsnorm_rope_shim, prefill_write_map_shim
 from quant import int8_quant_ladder_shim, int8_row_scales_shim, int8_zero_shim
 
 from packs import CmpState, CmpWeights
@@ -301,11 +301,7 @@ def prefill_indexer_compressor(
                     oi = oi_buf[0:1, 0:head_chunk]
                     slot_score = pool_score_tile[pool_slot_i : pool_slot_i + 1, 0:head_chunk]
                     slot_kv = pool_kv_tile[pool_slot_i : pool_slot_i + 1, 0:head_chunk]
-                    mi_next = pl.maximum(mi, slot_score)
-                    alpha = pl.exp(pl.sub(mi, mi_next))
-                    beta = pl.exp(pl.sub(slot_score, mi_next))
-                    li_next = pl.add(pl.mul(alpha, li), beta)
-                    oi_next = pl.add(pl.mul(oi, alpha), pl.mul(slot_kv, beta))
+                    mi_next, li_next, oi_next = online_softmax_fold_shim(mi, li, oi, slot_score, slot_kv)
                     mi_buf[0:1, 0:head_chunk] = mi_next
                     li_buf[0:1, 0:head_chunk] = li_next
                     oi_buf[0:1, 0:head_chunk] = oi_next
