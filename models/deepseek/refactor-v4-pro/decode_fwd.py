@@ -25,26 +25,28 @@ from rmsnorm import rms_norm
 # decode_fwd is self-contained: it imports kernels, constants, and per-kind
 # spec builders directly from the leaf modules (no dependency on decode_layer).
 # Import order matches decode_layer: attention kinds, then config, then moe.
-from decode_attention_swa import (
-    B,
-    BLOCK_SIZE,
+from geometry import (
     D,
+    H,
     HC_DIM,
     HC_MULT,
-    H,
     HEAD_DIM,
     MAX_SEQ_LEN,
     MIX_HC,
-    O_GROUPS,
     O_GROUP_IN,
+    O_GROUPS,
     O_LORA,
+    Q_LORA,
+    ROPE_HEAD_DIM,
+    WIN as SWA_WIN,
+)
+from decode_attention_swa import (
+    B,
+    BLOCK_SIZE,
     ORI_BLOCK_NUM,
     ORI_MAX_BLOCKS,
     ORI_TABLE_MAX_BLOCKS,
-    Q_LORA,
-    ROPE_HEAD_DIM,
     T,
-    WIN as SWA_WIN,
     attention_swa_shim,
     build_tensor_specs as build_attention_tensor_specs,
 )

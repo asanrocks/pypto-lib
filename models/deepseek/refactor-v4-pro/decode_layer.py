@@ -18,27 +18,29 @@ import pypto.language as pl
 import pypto.language.distributed as pld
 from pypto.ir.distributed_compiled_program import DistributedConfig
 
+from geometry import (
+    D,
+    H,
+    HC_DIM,
+    HC_MULT,
+    HEAD_DIM,
+    MAX_SEQ_LEN,
+    MIX_HC,
+    O_GROUP_IN,
+    O_GROUPS,
+    O_LORA,
+    Q_LORA,
+    ROPE_HEAD_DIM,
+    WIN as SWA_WIN,
+)
 from decode_attention_swa import (
     attention_swa_shim,
     B,
     BLOCK_SIZE,
-    D,
-    HC_DIM,
-    HC_MULT,
-    H,
-    HEAD_DIM,
-    MAX_SEQ_LEN,
-    MIX_HC,
-    O_GROUPS,
-    O_GROUP_IN,
-    O_LORA,
     ORI_BLOCK_NUM,
     ORI_MAX_BLOCKS,
     ORI_TABLE_MAX_BLOCKS,
-    Q_LORA,
-    ROPE_HEAD_DIM,
     T,
-    WIN as SWA_WIN,
     build_tensor_specs as build_attention_tensor_specs,
     golden_attention_swa,
 )
