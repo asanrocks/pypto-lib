@@ -93,7 +93,7 @@ T_DYN = pl.dynamic("T_DYN")  # T = B * S
 #               task, ordered by the runtime task graph (dep_gen ON), applied to ALL T.
 # Switch via env DSV4_HC_PRE_IMPL={syncall,separate} or by reassigning this module global
 # before the kernel is traced (the __main__ below wires it to --impl).
-HC_PRE_IMPL = os.environ.get("DSV4_HC_PRE_IMPL", "separate").lower()
+HC_PRE_IMPL: str = os.environ.get("DSV4_HC_PRE_IMPL", "separate").lower()
 
 
 HC_DIM_INV = 1.0 / HC_DIM

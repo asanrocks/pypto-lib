@@ -152,7 +152,8 @@ def scan_cross_regime(corpus: pathlib.Path) -> tuple[int, int]:
         kernel_reads: set[str] = set()
         fixture_reads: set[str] = set()
         module_reads: set[str] = set()
-        fn_spans = [(n.lineno, n.end_lineno) for n in tree.body if isinstance(n, ast.FunctionDef)]
+        fn_spans = [(n.lineno, n.end_lineno) for n in tree.body
+                   if isinstance(n, ast.FunctionDef) and n.end_lineno is not None]
         for fn in [n for n in tree.body if isinstance(n, ast.FunctionDef)]:
             # body only — annotation reads are ABI documentation, not body reads
             # (same rule as the module-binder scan above)

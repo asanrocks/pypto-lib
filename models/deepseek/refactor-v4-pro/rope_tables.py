@@ -42,9 +42,10 @@ def rope_profile_for_compress_ratio(config: Any, compress_ratio: int) -> tuple[f
 
 
 def _linear_ramp_factor(low: int, high: int, dim: int, *, device: torch.device | None = None) -> torch.Tensor:
-    if low == high:
-        high = high + 0.001
-    ramp = (torch.arange(dim, dtype=torch.float32, device=device) - low) / (high - low)
+    span = high - low
+    if span == 0:
+        span = 0.001   # degenerate ramp: avoid dividing by zero
+    ramp = (torch.arange(dim, dtype=torch.float32, device=device) - low) / span
     return torch.clamp(ramp, 0, 1)
 
 

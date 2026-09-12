@@ -25,9 +25,11 @@ from config import (DECODE_BATCH, DECODE_SEQ, PREFILL_BATCH, PREFILL_SEQ,
 from geometry import (
     D,
     EPS,
+    HALF_ROPE,
     H,
     HEAD_DIM,
     MAX_SEQ_LEN,
+    NOPE_DIM,
     Q_LORA,
     ROPE_DIM,
 )
@@ -583,8 +585,8 @@ def golden_qkv_proj_rope(tensors):
         # x_rope: [T, ..., ROPE_DIM] with interleaved even/odd rotary pairs.
         x_pair = x_rope.unflatten(-1, (-1, 2))
         x_even, x_odd = x_pair[..., 0], x_pair[..., 1]
-        cos_v = cos[..., :ROPE_HALF]
-        sin_v = sin[..., :ROPE_HALF]
+        cos_v = cos[..., :HALF_ROPE]
+        sin_v = sin[..., :HALF_ROPE]
         while cos_v.ndim < x_even.ndim:
             cos_v = cos_v.unsqueeze(-2)
             sin_v = sin_v.unsqueeze(-2)

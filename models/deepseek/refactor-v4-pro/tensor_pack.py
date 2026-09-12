@@ -50,7 +50,7 @@ from packs import Pack
 __all__ = ["layer_view", "view_leaves"]
 
 
-def _pack_fields(cls: type) -> list[dataclasses.Field]:
+def _pack_fields(cls: type) -> list[dataclasses.Field[Any]]:
     fields = dataclasses.fields(cls)
     if not fields:
         raise TypeError(f"{cls.__name__} has no dataclass fields")
@@ -71,7 +71,10 @@ def _leaf_geometry(annotation: Any, where: str) -> tuple[list[int], Any]:
     if shape is None or dtype is None or not shape:
         raise TypeError(f"{where}: leaf annotation {annotation!r} has no shape/dtype")
     for dim in shape:
-        if not isinstance(dim, int) or dim <= 0:
+        # defensive: leaf shapes cross a trust boundary (annotation data can
+        # carry non-int dims at runtime) -- the isinstance is load-bearing even
+        # though the static type says int
+        if not isinstance(dim, int) or dim <= 0:  # pyright: ignore[reportUnnecessaryIsInstance]
             raise TypeError(
                 f"{where}: leaf shape {shape!r} must be concrete positive ints "
                 "(dynamic dims belong on the stacks pack, never on a view leaf)"
@@ -207,5 +210,6 @@ def layer_view(
     wrapper.__name__ = name
     wrapper.__qualname__ = name
     wrapper.__doc__ = doc
-    wrapper.__source__ = source
+    # the generated body's source: a dynamic attribute by design (inspection surface)
+    wrapper.__source__ = source  # pyright: ignore[reportFunctionMemberAccess]
     return wrapper

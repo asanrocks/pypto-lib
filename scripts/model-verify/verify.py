@@ -216,7 +216,9 @@ def build_side(corpus_dir: pathlib.Path, pairs: list[tuple[str, str]]) -> tuple[
 
 
 def _fn_map(prog: Any) -> dict[str, Any]:
-    fns = prog.functions
+    from pypto.pypto_core import ir
+
+    fns: dict[str, ir.Function] | list[ir.Function] | Any = prog.functions
     return {f.name: f for f in (fns.values() if isinstance(fns, dict) else fns)}
 
 
@@ -326,8 +328,8 @@ def compare_ptoas(prog_a: Any, prog_b: Any) -> tuple[bool, str]:
     same = diff = skipped = 0
     first_diff = first_skip = ""
     for key in sorted(trees["a"]):
-        dump_a, err_a = _ptoas_run(ptoas, trees["a"][key], out, "a")
-        dump_b, err_b = _ptoas_run(ptoas, trees["b"][key], out, "b")
+        dump_a, _ = _ptoas_run(ptoas, trees["a"][key], out, "a")
+        dump_b, _ = _ptoas_run(ptoas, trees["b"][key], out, "b")
         if dump_a is None and dump_b is None:
             skipped += 1
             first_skip = first_skip or key

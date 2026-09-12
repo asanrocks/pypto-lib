@@ -637,7 +637,9 @@ def golden_prefill_sparse_attn(tensors):
                 oi = oi * alpha + cur_oi * beta
                 mi = mi_new
 
-        if mi is not None:
+        # all three stats are set together (the loop runs at least once --
+        # `gathered` is non-empty here), so narrow them together
+        if mi is not None and li is not None and oi is not None:
             denom = li + torch.exp(attn_sink.unsqueeze(-1) - mi)
             o[t] = oi / denom
 

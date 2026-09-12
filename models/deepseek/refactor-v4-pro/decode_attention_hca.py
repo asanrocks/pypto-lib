@@ -77,7 +77,7 @@ T = B * S
 
 # kernel-local (HCA: ratio-128 main compressor, no indexer)
 COMPRESS_RATIO = 128  # HCA
-OVERLAP = COMPRESS_RATIO == 4   # always False for HCA
+OVERLAP = False   # HCA (ratio 128) never overlaps -- COFF stays 1
 COFF = 1 + int(OVERLAP)         # always 1 for HCA
 MAIN_OUT_DIM = COFF * HEAD_DIM
 ORI_MAX_BLOCKS = KV_ORI_MAX_BLOCKS

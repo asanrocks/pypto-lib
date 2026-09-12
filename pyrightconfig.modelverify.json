@@ -1,0 +1,21 @@
+{
+    "typeCheckingMode": "strict",
+    "reportMissingTypeStubs": false,
+    "reportMissingModuleSource": false,
+    "reportPrivateUsage": false,
+    "reportUnknownArgumentType": false,
+    "reportUnknownLambdaType": false,
+    "reportUnknownMemberType": false,
+    "reportUnknownParameterType": false,
+    "reportUnknownVariableType": false,
+    "include": ["scripts/model-verify", "models/deepseek/refactor-v4-pro"],
+    "exclude": ["**/__pycache__", "models/deepseek/refactor-v4-pro/verify_parity.py"],
+    "extraPaths": [
+        "/data/wangmingzhe/workspace/subprojects/pypto-2/python",
+        "models/deepseek/refactor-v4-pro",
+        "scripts/model-verify"
+    ],
+    "pythonVersion": "3.12",
+    "venv": "/data/wangmingzhe/workspace/subprojects/pypto-2/.venv",
+    "verboseOutput": false
+}
