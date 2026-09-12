@@ -440,3 +440,62 @@ def sparse_oproj_shim(
         o_packed, wo_a, wo_b, wo_b_scale, attn_out, merge_tid, t,
         int8_amax_eps, int8_scale_max,
     )
+
+
+@pl.expand
+def rope_interleave_tables(
+    freqs_cos,
+    freqs_sin,
+    rope_cos_il,
+    rope_sin_signed,
+    t,
+    half_rope,
+    rope_tile=16,
+):
+    """The head-invariant interleaved inverse-RoPE tables, as an expansion
+    entrance (one half-table tile per spmd block).
+
+    Contract: ``freqs_cos``/``freqs_sin`` are the ``[t, half_rope]`` BF16
+    half tables; ``rope_cos_il``/``rope_sin_signed`` are the ``[t,
+    2 * half_rope]`` FP32 outputs, written whole: ``cos`` dup-gathered to
+    the interleaved lane order (``j >> 1``) and ``sin`` additionally
+    sign-folded (``[+1, -1, ...]`` — the conjugate rotation's sign).
+    Head-invariant, so building them per head would repeat the same
+    dup-gather per head on the bottleneck Vec engine — build once, hoisted
+    above the merge that consumes them. ``t``/``half_rope`` are host ints;
+    ``rope_tile`` is the half-width tile per block (host knob; 16 keeps the
+    interleave pair inside one 32-column vector tile).
+    """
+    interleave_tile = 2 * rope_tile
+    for cp in pl.spmd(half_rope // rope_tile, name_hint="rope_cs"):
+        cp_r0 = cp * rope_tile
+        cp_c0 = 2 * cp_r0
+        cs_col = pl.col_expand_mul(
+            pl.full([t, interleave_tile], dtype=pl.FP32, value=1.0),
+            pl.cast(pl.arange(0, [1, interleave_tile], dtype=pl.INT32), target_type=pl.FP32))
+        cs_dup_f = pl.cast(pl.cast(pl.mul(cs_col, 0.5), target_type=pl.INT32, mode="trunc"), target_type=pl.FP32)
+        cs_dup_idx = pl.cast(cs_dup_f, target_type=pl.INT32)                                      # j>>1
+        cs_lane = pl.sub(cs_col, pl.mul(cs_dup_f, 2.0))                                           # j%2
+        cs_sign = pl.neg(pl.sub(pl.mul(cs_lane, 2.0), 1.0))                                       # [+1,-1,...] (conjugate)
+        cs_cos = pl.cast(freqs_cos[0:t, cp_r0 : cp_r0 + rope_tile], target_type=pl.FP32)
+        cs_sin = pl.cast(freqs_sin[0:t, cp_r0 : cp_r0 + rope_tile], target_type=pl.FP32)
+        rope_cos_il[0:t, cp_c0 : cp_c0 + interleave_tile] = pl.gather(cs_cos, dim=-1, index=cs_dup_idx)
+        rope_sin_signed[0:t, cp_c0 : cp_c0 + interleave_tile] = pl.mul(
+            pl.gather(cs_sin, dim=-1, index=cs_dup_idx), cs_sign)
+
+
+@pl.jit.inline
+def rope_interleave_tables_shim(
+    freqs_cos: pl.Tensor,
+    freqs_sin: pl.Tensor,
+    rope_cos_il: pl.Tensor,
+    rope_sin_signed: pl.Tensor,
+    t,
+    half_rope,
+    rope_tile=16,
+):
+    """The jit-inline ABI hop over ``rope_interleave_tables`` (see
+    ``quant.int8_row_scales_shim``)."""
+    return rope_interleave_tables(
+        freqs_cos, freqs_sin, rope_cos_il, rope_sin_signed, t, half_rope, rope_tile,
+    )

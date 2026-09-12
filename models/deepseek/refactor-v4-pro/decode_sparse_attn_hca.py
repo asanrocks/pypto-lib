@@ -23,7 +23,7 @@ shapes."""
 import pypto.language as pl
 
 from packs import OProj
-from sparse_merge import sparse_merge_shim, sparse_oproj_shim
+from sparse_merge import rope_interleave_tables_shim, sparse_merge_shim, sparse_oproj_shim
 
 from config import (
     DECODE_BATCH,
@@ -178,6 +178,7 @@ def sparse_attn_hca(
     gather_win_rows = win // gather_segs
     gather_cmp_rows = (padded_topk - win) // gather_segs
     h_tile = 16
+    rope_tile = 16   # half-table tile per rope_cs block (the atom's knob)
     # qk_pv cube-batch tile (M for the QK/PV matmuls). Batching qk_m_tile head rows
     # per matmul extracts the shared KV tile L1->L0 once per qk_m_tile/h_tile
     # head-tiles (2x reuse at 32) instead of per h_tile head-tile, then slices the
@@ -186,8 +187,6 @@ def sparse_attn_hca(
     # Vec budget without a cross-core split. 64 is infeasible without further work
     # (its [64,128] softmax and co-resident QK+PV L0C accumulators overflow Vec/L0C).
     qk_m_tile = 32
-    rope_tile = 16
-    rope_interleave_tile = 2 * rope_tile
 
 
     assert t % valid_token_tile == 0
@@ -339,21 +338,9 @@ def sparse_attn_hca(
     # so it overlaps it and is off merge_norm's critical path.
     rope_cos_il = pl.create_tensor([t, rope_dim], dtype=pl.FP32)
     rope_sin_signed = pl.create_tensor([t, rope_dim], dtype=pl.FP32)
-    for cp in pl.spmd(half_rope // rope_tile, name_hint="rope_cs"):
-        cp_r0 = cp * rope_tile
-        cp_c0 = 2 * cp_r0
-        cs_col = pl.col_expand_mul(
-            pl.full([t, rope_interleave_tile], dtype=pl.FP32, value=1.0),
-            pl.cast(pl.arange(0, [1, rope_interleave_tile], dtype=pl.INT32), target_type=pl.FP32))
-        cs_dup_f = pl.cast(pl.cast(pl.mul(cs_col, 0.5), target_type=pl.INT32, mode="trunc"), target_type=pl.FP32)
-        cs_dup_idx = pl.cast(cs_dup_f, target_type=pl.INT32)                                      # j>>1
-        cs_lane = pl.sub(cs_col, pl.mul(cs_dup_f, 2.0))                                           # j%2
-        cs_sign = pl.neg(pl.sub(pl.mul(cs_lane, 2.0), 1.0))                                       # [+1,-1,...] (conjugate)
-        cs_cos = pl.cast(freqs_cos[0:t, cp_r0 : cp_r0 + rope_tile], target_type=pl.FP32)
-        cs_sin = pl.cast(freqs_sin[0:t, cp_r0 : cp_r0 + rope_tile], target_type=pl.FP32)
-        rope_cos_il[0:t, cp_c0 : cp_c0 + rope_interleave_tile] = pl.gather(cs_cos, dim=-1, index=cs_dup_idx)
-        rope_sin_signed[0:t, cp_c0 : cp_c0 + rope_interleave_tile] = pl.mul(
-            pl.gather(cs_sin, dim=-1, index=cs_dup_idx), cs_sign)
+    # The kind-neutral shared atom (sparse_merge.py): interleaved cos +
+    # sign-folded sin tables, one half-table tile per spmd block.
+    rope_interleave_tables_shim(freqs_cos, freqs_sin, rope_cos_il, rope_sin_signed, t, half_rope, rope_tile)
 
     # Online-softmax merge across sparse-K tiles, sink-norm, fused inverse RoPE:
     # the kind-neutral shared tail (sparse_merge.py). The rope-table build above
