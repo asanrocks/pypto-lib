@@ -35,13 +35,16 @@ from config import (
 
 
 # model config
+from geometry import (
+    D,
+    EPS,
+    HEAD_DIM,
+    MAX_SEQ_LEN,
+    ROPE_HEAD_DIM,
+)
+
 B = DECODE_BATCH
 S = DECODE_SEQ
-EPS = M.rms_norm_eps
-D = M.hidden_size
-HEAD_DIM = M.head_dim
-ROPE_HEAD_DIM = M.qk_rope_head_dim
-MAX_SEQ_LEN = M.max_position_embeddings
 
 # kernel-local (ratio-4 overlapping compressor)
 COMPRESS_RATIO = 4

@@ -11,17 +11,20 @@ activations for both decode and prefill attention paths."""
 
 import pypto.language as pl
 
-from config import FLASH as M, DECODE_BATCH, DECODE_SEQ, PREFILL_BATCH, PREFILL_SEQ
+from config import DECODE_BATCH, DECODE_SEQ, PREFILL_BATCH, PREFILL_SEQ
 
 
 # Dynamic shape variables.
+from geometry import (
+    D,
+    EPS,
+)
+
 T_DYN = pl.dynamic("T_DYN")  # T = B * S
 
 
 # model config — the block's single instantiation below is this module's
 # only config read; the kernel itself is a pure function of its contract.
-D = M.hidden_size
-EPS = M.rms_norm_eps
 
 # tiling defaults (overridable per call site)
 D_TILE = 128

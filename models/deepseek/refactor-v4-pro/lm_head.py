@@ -32,6 +32,10 @@ from packs import Staging
 from rank_dispatch import rank_loop
 
 
+from geometry import (
+    D,
+)
+
 T_DYN = pl.dynamic("LM_HEAD_T_DYN")
 
 
@@ -65,7 +69,6 @@ T = DECODE_TOKENS
 # as a re-goldened tuning decision, never as a refactor side effect.
 T_MAX = max(DECODE_TOKENS, PREFILL_TOKENS)
 STAGING = Staging(t_max=T_MAX)
-D = M.hidden_size  # 4096 hidden size.
 VOCAB = M.vocab_size  # 129280 vocabulary size.
 
 LM_HEAD_K_CHUNK = 128  # K tile width; D / 128 = 32 matmul accumulation blocks.

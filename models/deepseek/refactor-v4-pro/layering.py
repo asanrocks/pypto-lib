@@ -46,7 +46,7 @@ from typing import Any
 
 import pypto.language as pl
 
-from config import BLOCK_SIZE, CMP_KV_BLOCK_NUM, DECODE_ORI_BLOCK_NUM, FLASH as M
+from config import BLOCK_SIZE, CMP_KV_BLOCK_NUM, DECODE_ORI_BLOCK_NUM
 # moe FIRST, gate after — load-bearing order: moe's import shrinks config's
 # expert count to the active EP world (moe.py's documented contract), and gate
 # reads the shrunk value at its own import. Several drivers import layering
@@ -59,17 +59,20 @@ from qkv_proj_rope import QkvProj  # noqa: F401 — re-exported likewise
 from tensor_pack import layer_view
 
 # model config (phase-invariant; T and the cache pool geometry live in config)
-D = M.hidden_size
-H = M.num_attention_heads
-HEAD_DIM = M.head_dim
-Q_LORA = M.q_lora_rank
-MIX_HC = M.mix_hc
-HC_DIM = M.hc_dim
-O_LORA = M.o_lora_rank
-O_GROUPS = M.o_groups
-O_GROUP_IN = H * HEAD_DIM // O_GROUPS
 
 # the ori/compressed KV pool geometry is shared by decode and prefill (config)
+from geometry import (
+    D,
+    H,
+    HC_DIM,
+    HEAD_DIM,
+    MIX_HC,
+    O_GROUPS,
+    O_GROUP_IN,
+    O_LORA,
+    Q_LORA,
+)
+
 ORI_BLOCK_NUM = DECODE_ORI_BLOCK_NUM
 CMP_BLOCK_NUM = CMP_KV_BLOCK_NUM
 

@@ -27,6 +27,14 @@ from config import (
 )
 
 # Dynamic shape variables.
+from geometry import (
+    D,
+    EPS,
+    HEAD_DIM,
+    MAX_SEQ_LEN,
+    ROPE_HEAD_DIM,
+)
+
 B_DYN = pl.dynamic("B_DYN")
 S_DYN = pl.dynamic("S_DYN")
 COMPRESS_STATE_MAX_BLOCKS_DYN = pl.dynamic("COMPRESS_STATE_MAX_BLOCKS_DYN")
@@ -36,11 +44,6 @@ CMP_BLOCK_NUM_DYN = pl.dynamic("CMP_BLOCK_NUM_DYN")
 # model config
 B = DECODE_BATCH
 S = DECODE_SEQ
-EPS = M.rms_norm_eps
-D = M.hidden_size
-HEAD_DIM = M.head_dim
-ROPE_HEAD_DIM = M.qk_rope_head_dim
-MAX_SEQ_LEN = M.max_position_embeddings
 
 # kernel-local (ratio-128 non-overlap compressor)
 COMPRESS_RATIO = 128

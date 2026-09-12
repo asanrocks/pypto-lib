@@ -36,17 +36,20 @@ from prefill_indexer_compressor import (
 )
 
 # model config (mirrors decode_indexer)
-D = M.hidden_size
-ROPE_HEAD_DIM = M.qk_rope_head_dim
-IDX_N_HEADS = M.index_n_heads
-IDX_HEAD_DIM = M.index_head_dim
-Q_LORA = M.q_lora_rank
+from geometry import (
+    D,
+    IDX_HEAD_DIM,
+    IDX_N_HEADS,
+    IDX_TOPK,
+    MAX_SEQ_LEN,
+    Q_LORA,
+    ROPE_HEAD_DIM,
+)
+
 WEIGHTS_SCALE = M.index_weights_scale
-MAX_SEQ_LEN = M.max_position_embeddings
 
 # kernel-local
 COMPRESS_RATIO = 4   # the indexer only runs on ratio-4 layers
-IDX_TOPK = M.index_topk
 INNER_OVERLAP = COMPRESS_RATIO == 4
 INNER_COFF = 1 + int(INNER_OVERLAP)
 INNER_HEAD_DIM = IDX_HEAD_DIM

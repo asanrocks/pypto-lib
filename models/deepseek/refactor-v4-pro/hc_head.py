@@ -18,11 +18,14 @@ from config import FLASH as M, DECODE_TOKENS, PREFILL_TOKENS
 
 # Fixture geometry (the leaf test surface below). The kernel body reads its
 # geometry from its operands; the staging capacity alone is caller policy.
+from geometry import (
+    D,
+    EPS,
+    HC_DIM,
+    HC_MULT,
+)
+
 T = DECODE_TOKENS
-D = M.hidden_size
-HC_MULT = M.hc_mult
-HC_DIM = M.hc_dim
-EPS = M.rms_norm_eps
 HC_EPS = M.hc_eps
 HC_DIM_INV = 1.0 / HC_DIM
 

@@ -17,22 +17,25 @@ from quant import int8_quant_ladder_shim
 
 from packs import Pack, Staging
 
-from config import (FLASH as M, DECODE_BATCH, DECODE_SEQ, PREFILL_BATCH, PREFILL_SEQ,
+from config import (DECODE_BATCH, DECODE_SEQ, PREFILL_BATCH, PREFILL_SEQ,
                     INT8_SCALE_MAX, INT8_AMAX_EPS)
 
 
 # Dynamic shape variables.
+from geometry import (
+    D,
+    EPS,
+    H,
+    HEAD_DIM,
+    MAX_SEQ_LEN,
+    Q_LORA,
+    ROPE_DIM,
+)
+
 T_DYN = pl.dynamic("T_DYN")  # T = B * S
 
 
 # model config
-D = M.hidden_size
-H = M.num_attention_heads
-HEAD_DIM = M.head_dim
-ROPE_DIM = M.qk_rope_head_dim
-Q_LORA = M.q_lora_rank
-EPS = M.rms_norm_eps
-MAX_SEQ_LEN = M.max_position_embeddings
 
 # Module-level tiling constants feed only the leaf fixture and the shim
 # annotations; each kernel body owns (and in-body validates) its own tiling

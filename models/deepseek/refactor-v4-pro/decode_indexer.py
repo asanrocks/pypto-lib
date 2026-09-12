@@ -33,22 +33,25 @@ from decode_indexer_compressor import indexer_compressor
 
 # model config — the block's single instantiation below is this module's
 # only config read; the kernel itself is a pure function of its contract.
+from geometry import (
+    D,
+    IDX_HEAD_DIM,
+    IDX_N_HEADS,
+    IDX_TOPK,
+    MAX_SEQ_LEN,
+    Q_LORA,
+    ROPE_HEAD_DIM,
+)
+
 B = DECODE_BATCH
 S = DECODE_SEQ
 T = B * S
-D = M.hidden_size
-Q_LORA = M.q_lora_rank
-ROPE_HEAD_DIM = M.qk_rope_head_dim
-IDX_N_HEADS = M.index_n_heads
-IDX_HEAD_DIM = M.index_head_dim
 WEIGHTS_SCALE = M.index_weights_scale
-MAX_SEQ_LEN = M.max_position_embeddings
 OFFSET = M.sliding_window
 
 # kernel-local (the fixture surface's copy — the kernel derives its own
 # from the contract knobs)
 COMPRESS_RATIO = 4   # the indexer only runs on ratio-4 layers
-IDX_TOPK = M.index_topk
 INNER_OVERLAP = COMPRESS_RATIO == 4
 INNER_COFF = 1 + int(INNER_OVERLAP)
 INNER_HEAD_DIM = IDX_HEAD_DIM

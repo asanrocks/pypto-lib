@@ -75,6 +75,13 @@ import pypto.language as pl
 from config import FLASH as M, DECODE_BATCH, DECODE_SEQ, PREFILL_BATCH, PREFILL_SEQ
 
 
+from geometry import (
+    D,
+    HC_DIM,
+    HC_MULT,
+    MIX_HC,
+)
+
 T_DYN = pl.dynamic("T_DYN")  # T = B * S
 
 # Implementation selector (both versions are UNIFIED -- one code path for decode AND
@@ -88,10 +95,6 @@ T_DYN = pl.dynamic("T_DYN")  # T = B * S
 HC_PRE_IMPL = os.environ.get("DSV4_HC_PRE_IMPL", "separate").lower()
 
 
-D = M.hidden_size
-HC_MULT = M.hc_mult
-MIX_HC = M.mix_hc
-HC_DIM = M.hc_dim
 HC_DIM_INV = 1.0 / HC_DIM
 HC_SINKHORN_ITER = M.hc_sinkhorn_iters
 HC_EPS = M.hc_eps

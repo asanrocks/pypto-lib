@@ -30,14 +30,17 @@ from config import (
 )
 
 
+from geometry import (
+    D,
+    EPS,
+    HC_MULT,
+)
+
 T_DYN = pl.dynamic("T_DYN")  # T = B * S
 # model config — the block's single instantiation below is this module's
 # only config read; the kernel itself is a pure function of its contract.
 # D_CHUNK / D_INV stay module-level because golden/_rms_norm mirrors the
 # kernel's chunked sq_sum reduction.
-D = M.hidden_size
-HC_MULT = M.hc_mult
-EPS = M.rms_norm_eps
 D_INV = 1.0 / D
 D_CHUNK = 128
 

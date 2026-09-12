@@ -35,16 +35,19 @@ from config import (
 
 # model config — the block's single instantiation below is this module's
 # only config read; the kernel itself is a pure function of its contract.
+from geometry import (
+    D,
+    EPS,
+    HEAD_DIM,
+    MAX_SEQ_LEN,
+    ROPE_HEAD_DIM,
+)
+
 B = PREFILL_BATCH
 S = PREFILL_SEQ
 T = B * S
-EPS = M.rms_norm_eps
-D = M.hidden_size
-HEAD_DIM = M.head_dim
-ROPE_HEAD_DIM = M.qk_rope_head_dim
 ROPE_HALF = ROPE_HEAD_DIM // 2
 NOPE_HEAD_DIM = HEAD_DIM - ROPE_HEAD_DIM
-MAX_SEQ_LEN = M.max_position_embeddings
 
 # kernel-local (ratio-128 compressor; the fixture surface's copy — the
 # kernel derives its own from the contract knobs)
