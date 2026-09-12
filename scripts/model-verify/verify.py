@@ -33,8 +33,18 @@ PTOAS  compile both to ``.pto`` and byte-compare ptoas ``--emit-pto-ir``
        post-optimization dumps per kernel — the backend optimizer is the
        strongest canonicalizer available (it also absorbs codegen naming
        nondeterminism, so a plain byte comparison is sound).
+TYPING the strict typing gate over the harness + the refactored corpus
+       (``typecheck.py``), run last and corpus-wide — pyright strict with
+       the mechanical Unknown* family disabled and kernel args annotated.
+       Not a canonicalization rung: it gates the *source*, not the
+       generated program, and skips (never fails) when the checker file
+       is absent beside this script.
 
-Status: ``PASS@<level>`` at the first level that matches, else ``FAIL``.
+Status: ``PASS@<level>`` at the first IR level that matches; the run is
+``GREEN`` when that level is green AND typing passes, ``FAIL@PARITY``
+when the IR comparison fails, ``FAIL@TYPING`` when the IR is green but
+typing fails.  Both failure kinds run to completion (typing runs after
+an IR failure too, for the full picture).
 Every level is equally green — the level is diagnostic, not a severity.
 The report is per function at each level (RAW/OPT compare same-named
 functions; PTOAS compares compiled kernels), with a module rollup of the
@@ -49,7 +59,9 @@ script's.
 
 Self-contained: stdlib + pypto (+ torch, which the corpus itself imports).
 No other repository scripts are imported — copy this file anywhere the
-corpora and a pypto install exist and it works.
+corpora and a pypto install exist and it works.  The TYPING level is the
+one deliberate exception: it invokes ``typecheck.py`` from its own
+directory and reports *skipped* when that checker is absent.
 
 Usage (the pypto worktree's venv python; any same-shaped corpus pair —
 e.g. v4-flash — works via --baseline/--refactored):
@@ -105,6 +117,16 @@ next steps:
   - intended but structural?  mirror the change into the baseline, re-run
     the baseline goldens until PASS, then re-run this script — the corpora
     must return to lockstep.  (Baseline edits are the user's call.)
+"""
+
+TYPING_GUIDANCE = """
+next steps (TYPING):
+  - the typing gate covers the harness + the refactored corpus; failures
+    are per (file, rule) in the report above.
+  - fix the diagnostics (or suppress a common DSL limitation with an
+    inline `# noqa` stating the reason), then re-run.  The ratchet
+    baseline (typing_baseline.txt) may only shrink; `typecheck.py
+    --update` rewrites it after a fix.
 """
 
 
@@ -355,6 +377,28 @@ def compare_ptoas(prog_a: Any, prog_b: Any) -> tuple[bool, str]:
 
 
 # ---------------------------------------------------------------------------
+# the typing level
+# ---------------------------------------------------------------------------
+
+
+def check_typing() -> tuple[bool, str, list[str]]:
+    """The strict typing gate, as the ladder's last level.
+
+    Runs ``typecheck.py`` (this directory) in a subprocess — verify.py
+    stays import-free of it, so a copy without the checker reports
+    *skipped*, never FAIL.  Returns (ok, summary, detail lines); the
+    detail lines are typecheck's own per-diagnostic output.
+    """
+    tc = SCRIPT_DIR / "typecheck.py"
+    if not tc.is_file():
+        return True, "skipped (no typecheck.py next to verify.py)", []
+    r = subprocess.run([sys.executable, str(tc)], capture_output=True, text=True, check=False)
+    lines = [ln for ln in r.stdout.splitlines() if ln.strip()]
+    summary = next((ln for ln in lines if "failure(s)" in ln), lines[-1] if lines else "no output")
+    return r.returncode == 0, summary, lines
+
+
+# ---------------------------------------------------------------------------
 # the ladder
 # ---------------------------------------------------------------------------
 
@@ -397,7 +441,7 @@ def ladder(prog_a: Any, prog_b: Any, owners: dict[str, str]) -> tuple[str, list[
     report.append(f"PTOAS  {summary}")
     if ok:
         return "PASS@PTOAS", report, diff_fns
-    return "FAIL", report, diff_fns
+    return "FAIL@PARITY", report, diff_fns
 
 
 def main() -> int:
@@ -435,7 +479,7 @@ def main() -> int:
         print(f"\n{fn_name}  =>  {status}")
         for line in report:
             print(f"  {line}")
-        if status == "FAIL":
+        if status == "FAIL@PARITY":
             failed = True
         for name in diff_fns:
             all_diff_fns.setdefault(name, owners.get(name, "?"))
@@ -453,8 +497,21 @@ def main() -> int:
         for mod in sorted(by_mod):
             print(f"  {mod}.py: {', '.join(sorted(by_mod[mod]))}")
 
+    # TYPING runs last and corpus-wide — the source gate after the IR gate.
+    typing_ok, typing_summary, typing_detail = check_typing()
+    print(f"\nTYPING  {typing_summary}")
+    if not typing_ok:
+        for line in typing_detail:
+            if line != typing_summary:
+                print(f"        {line}")
+
     if failed:
         print(FAIL_GUIDANCE)
+        print("[verify] FAIL@PARITY")
+        return 1
+    if not typing_ok:
+        print(TYPING_GUIDANCE)
+        print("[verify] FAIL@TYPING")
         return 1
     print("[verify] GREEN")
     return 0

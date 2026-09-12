@@ -40,9 +40,16 @@ every level equally green:
 | RAW | pre-pass IR, per function, structural equality with auto-mapping | none |
 | OPT | post-Default-pipeline IR, per function | the real C++ pipeline — no Python-side folds |
 | PTOAS | `ptoas --emit-pto-ir` post-optimization dumps, per kernel, byte-compare | the backend optimizer — also absorbs codegen naming nondeterminism |
+| TYPING | the strict typing gate (`typecheck.py`), last and corpus-wide | n/a — gates the source, not the generated program |
 
-A FAIL prints every differing function with its owning module and
-first-mismatch location, plus a module rollup.
+A failing IR level prints every differing function with its owning module
+and first-mismatch location, plus a module rollup. The run's overall
+status is `GREEN` (IR green **and** typing green), `FAIL@PARITY` (the IR
+comparison failed), or `FAIL@TYPING` (IR green, typing red — typing's
+per-diagnostic report and its own guidance print). Both failure kinds run
+to completion (typing runs after an IR failure too, for the full
+picture). The TYPING level skips — never fails — when `typecheck.py` is
+absent beside `verify.py` (the script stays copyable/self-contained).
 
 ## The protocol around it
 
