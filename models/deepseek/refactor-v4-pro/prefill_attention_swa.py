@@ -14,6 +14,8 @@ tokens. SWA consumes lowered metadata such as position_ids, slot mappings, and
 window-ring sparse indices.
 """
 
+import dataclasses
+
 import pypto.language as pl
 
 from packs import HcMix, OProj, PrefillSwaKv, QkvRope
@@ -80,6 +82,24 @@ START_POS = 0
 SPARSE_ORI_MAX_BLOCKS = PREFILL_ORI_MAX_BLOCKS
 SPARSE_ORI_BLOCK_NUM = PREFILL_ORI_BLOCK_NUM
 SPARSE_CMP_MAX_BLOCKS = PREFILL_CMP_MAX_BLOCKS
+
+
+@dataclasses.dataclass(frozen=True)
+class Layout:
+    """The kind's cache/pool geometry, as one object.
+
+    The composition tier (prefill_layer, prefill_fwd) consumes this
+    instead of importing the module constants individually; the CAPS
+    names above stay bound for this module's own fixtures and the
+    kernel's defaulted host knobs. The values derive exactly as before
+    -- the object only groups them.
+    """
+    ori_block_num: int
+
+
+LAYOUT = Layout(
+    ori_block_num=BLOCK_NUM,
+)
 
 # HC tiling, mirrored from hc_pre/hc_post but using prefill B/S/T.
 

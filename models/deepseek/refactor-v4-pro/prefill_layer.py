@@ -86,7 +86,7 @@ from hc_pre import hc_pre
 from qkv_proj_rope import materialize_rope_rows_shim, qkv_proj_rope_shim
 from rmsnorm import rms_norm_shim
 from prefill_attention_swa import (
-    BLOCK_NUM as SWA_ORI_BLOCK_NUM,
+    LAYOUT as SWA_LAYOUT,
     BLOCK_SIZE as SWA_BLOCK_SIZE,
     build_tensor_specs as build_swa_attention_tensor_specs,
     golden_prefill_attention_swa,
@@ -94,13 +94,7 @@ from prefill_attention_swa import (
     prefill_sparse_attn_shim,
 )
 from prefill_attention_hca import (
-    COMPRESS_RATIO as HCA_COMPRESS_RATIO,
-    HCA_CMP_BLOCK_NUM,
-    HCA_ORI_BLOCK_NUM,
-    HCA_STATE_BLOCK_NUM,
-    HCA_STATE_BLOCK_SIZE,
-    HCA_STATE_MAX_BLOCKS,
-    MAIN_OUT_DIM as HCA_MAIN_OUT_DIM,
+    LAYOUT as HCA_LAYOUT,
     build_tensor_specs as build_hca_attention_tensor_specs,
     golden_prefill_attention_hca,
     prefill_attention_hca,
@@ -119,22 +113,8 @@ from geometry import (
     ROPE_HEAD_DIM,
 )
 from prefill_attention_csa import (
+    LAYOUT as CSA_LAYOUT,
     BLOCK_SIZE,
-    COMPRESS_RATIO as CSA_COMPRESS_RATIO,
-    CSA_CMP_BLOCK_NUM,
-    CSA_ORI_BLOCK_NUM,
-    CSA_STATE_BLOCK_NUM,
-    CSA_STATE_BLOCK_SIZE,
-    CSA_STATE_MAX_BLOCKS,
-    IDX_CACHE_MAX_BLOCKS,
-    INNER_OUT_DIM,
-    INNER_STATE_BLOCK_NUM,
-    INNER_STATE_BLOCK_SIZE,
-    INNER_STATE_MAX_BLOCKS,
-    MAIN_OUT_DIM as CSA_MAIN_OUT_DIM,
-    PREFILL_IDX_BLOCK_NUM,
-    SPARSE_CMP_MAX_BLOCKS,
-    SPARSE_ORI_MAX_BLOCKS,
     build_tensor_specs as build_csa_attention_tensor_specs,
     golden_prefill_attention_csa,
     prefill_attention_csa,
@@ -142,8 +122,8 @@ from prefill_attention_csa import (
 from prefill_compressor_ratio4 import prefill_compressor_ratio4_shim
 from prefill_indexer import prefill_indexer_shim
 assert SWA_BLOCK_SIZE == BLOCK_SIZE, "SWA/HCA/CSA must share the PyPTO block size"
-assert SWA_ORI_BLOCK_NUM == HCA_ORI_BLOCK_NUM == CSA_ORI_BLOCK_NUM
-assert HCA_CMP_BLOCK_NUM == CSA_CMP_BLOCK_NUM
+assert SWA_LAYOUT.ori_block_num == HCA_LAYOUT.ori_block_num == CSA_LAYOUT.ori_block_num
+assert HCA_LAYOUT.cmp_block_num == CSA_LAYOUT.cmp_block_num
 
 # ``T`` is the fixed child-kernel token-tile capacity (Qwen's ``TOK_TILE``). It is
 # NOT the packed token total. The packed prefill only ever feeds the children a
@@ -154,12 +134,12 @@ DEFAULT_CHUNK_LENS = (T, T + T // 2)
 # Per-request contiguous block/state counts (each request owns one such slice; the
 # packed buffer dim0 is ``user_batch * <count>``). The cache/state block tables are
 # request-local so the children see block ids starting at 0 inside their slice.
-ORI_CACHE_BLOCKS = CSA_ORI_BLOCK_NUM
-CMP_CACHE_BLOCKS = CSA_CMP_BLOCK_NUM
-IDX_CACHE_BLOCKS = PREFILL_IDX_BLOCK_NUM
-ORI_TABLE_BLOCKS = SPARSE_ORI_MAX_BLOCKS
-CMP_TABLE_BLOCKS = SPARSE_CMP_MAX_BLOCKS
-IDX_TABLE_BLOCKS = IDX_CACHE_MAX_BLOCKS
+ORI_CACHE_BLOCKS = CSA_LAYOUT.ori_block_num
+CMP_CACHE_BLOCKS = CSA_LAYOUT.cmp_block_num
+IDX_CACHE_BLOCKS = CSA_LAYOUT.idx_block_num
+ORI_TABLE_BLOCKS = CSA_LAYOUT.sparse_ori_max_blocks
+CMP_TABLE_BLOCKS = CSA_LAYOUT.sparse_cmp_max_blocks
+IDX_TABLE_BLOCKS = CSA_LAYOUT.idx_cache_max_blocks
 
 # Dynamic (batch-dependent) kernel-signature dims. Kept local to this file so
 # config.py and the fixed-T child kernels stay untouched (issue #591 §1).
@@ -201,33 +181,33 @@ def prefill_layer_core(
     gamma_ckv: pl.Tensor[[HEAD_DIM], pl.BF16],
     freqs_cos: pl.Tensor[[MAX_SEQ_LEN, ROPE_HEAD_DIM], pl.BF16],
     freqs_sin: pl.Tensor[[MAX_SEQ_LEN, ROPE_HEAD_DIM], pl.BF16],
-    hca_cmp_wkv: pl.Tensor[[HCA_MAIN_OUT_DIM, D], pl.BF16],
-    hca_cmp_wgate: pl.Tensor[[HCA_MAIN_OUT_DIM, D], pl.BF16],
-    hca_cmp_ape: pl.Tensor[[HCA_COMPRESS_RATIO, HCA_MAIN_OUT_DIM], pl.FP32],
+    hca_cmp_wkv: pl.Tensor[[HCA_LAYOUT.main_out_dim, D], pl.BF16],
+    hca_cmp_wgate: pl.Tensor[[HCA_LAYOUT.main_out_dim, D], pl.BF16],
+    hca_cmp_ape: pl.Tensor[[HCA_LAYOUT.compress_ratio, HCA_LAYOUT.main_out_dim], pl.FP32],
     hca_cmp_norm_w: pl.Tensor[[HEAD_DIM], pl.BF16],
     hca_compress_state: pl.InOut[pl.Tensor[
-        [PREFILL_HCA_STATE_BLOCKS_DYN, HCA_STATE_BLOCK_SIZE, 2 * HCA_MAIN_OUT_DIM],
+        [PREFILL_HCA_STATE_BLOCKS_DYN, HCA_LAYOUT.state_block_size, 2 * HCA_LAYOUT.main_out_dim],
         pl.FP32,
     ]],
     hca_compress_state_block_table: pl.Tensor[[PREFILL_HCA_STATE_TABLE_DYN], pl.INT32],
-    csa_cmp_wkv: pl.Tensor[[CSA_MAIN_OUT_DIM, D], pl.BF16],
-    csa_cmp_wgate: pl.Tensor[[CSA_MAIN_OUT_DIM, D], pl.BF16],
-    csa_cmp_ape: pl.Tensor[[CSA_COMPRESS_RATIO, CSA_MAIN_OUT_DIM], pl.FP32],
+    csa_cmp_wkv: pl.Tensor[[CSA_LAYOUT.main_out_dim, D], pl.BF16],
+    csa_cmp_wgate: pl.Tensor[[CSA_LAYOUT.main_out_dim, D], pl.BF16],
+    csa_cmp_ape: pl.Tensor[[CSA_LAYOUT.compress_ratio, CSA_LAYOUT.main_out_dim], pl.FP32],
     csa_cmp_norm_w: pl.Tensor[[HEAD_DIM], pl.BF16],
     csa_compress_state: pl.InOut[
-        pl.Tensor[[PREFILL_CSA_STATE_BLOCKS_DYN, CSA_STATE_BLOCK_SIZE, 2 * CSA_MAIN_OUT_DIM], pl.FP32]
+        pl.Tensor[[PREFILL_CSA_STATE_BLOCKS_DYN, CSA_LAYOUT.state_block_size, 2 * CSA_LAYOUT.main_out_dim], pl.FP32]
     ],
     csa_compress_state_block_table: pl.Tensor[[PREFILL_CSA_STATE_TABLE_DYN], pl.INT32],
     csa_hadamard_idx: pl.Tensor[[IDX_HEAD_DIM, IDX_HEAD_DIM], pl.BF16],
     csa_idx_wq_b: pl.Tensor[[Q_LORA, IDX_N_HEADS * IDX_HEAD_DIM], pl.INT8],
     csa_idx_wq_b_scale: pl.Tensor[[IDX_N_HEADS * IDX_HEAD_DIM], pl.FP32],
     csa_weights_proj: pl.Tensor[[D, IDX_N_HEADS], pl.BF16],
-    csa_inner_wkv: pl.Tensor[[INNER_OUT_DIM, D], pl.BF16],
-    csa_inner_wgate: pl.Tensor[[INNER_OUT_DIM, D], pl.BF16],
-    csa_inner_ape: pl.Tensor[[CSA_COMPRESS_RATIO, INNER_OUT_DIM], pl.FP32],
+    csa_inner_wkv: pl.Tensor[[CSA_LAYOUT.inner_out_dim, D], pl.BF16],
+    csa_inner_wgate: pl.Tensor[[CSA_LAYOUT.inner_out_dim, D], pl.BF16],
+    csa_inner_ape: pl.Tensor[[CSA_LAYOUT.compress_ratio, CSA_LAYOUT.inner_out_dim], pl.FP32],
     csa_inner_norm_w: pl.Tensor[[IDX_HEAD_DIM], pl.BF16],
     csa_inner_compress_state: pl.InOut[
-        pl.Tensor[[PREFILL_INNER_STATE_BLOCKS_DYN, INNER_STATE_BLOCK_SIZE, 2 * INNER_OUT_DIM], pl.FP32]
+        pl.Tensor[[PREFILL_INNER_STATE_BLOCKS_DYN, CSA_LAYOUT.inner_state_block_size, 2 * CSA_LAYOUT.inner_out_dim], pl.FP32]
     ],
     csa_inner_compress_state_block_table: pl.Tensor[[PREFILL_INNER_STATE_TABLE_DYN], pl.INT32],
     kv_cache: pl.InOut[pl.Tensor[[PREFILL_ORI_CACHE_BLOCKS_DYN, BLOCK_SIZE, 1, HEAD_DIM], pl.BF16]],
@@ -284,9 +264,9 @@ def prefill_layer_core(
     ori_table_blocks: int = ORI_TABLE_BLOCKS,
     cmp_table_blocks: int = CMP_TABLE_BLOCKS,
     idx_table_blocks: int = IDX_TABLE_BLOCKS,
-    hca_state_max_blocks: int = HCA_STATE_MAX_BLOCKS,
-    csa_state_max_blocks: int = CSA_STATE_MAX_BLOCKS,
-    inner_state_max_blocks: int = INNER_STATE_MAX_BLOCKS,
+    hca_state_max_blocks: int = HCA_LAYOUT.state_max_blocks,
+    csa_state_max_blocks: int = CSA_LAYOUT.state_max_blocks,
+    inner_state_max_blocks: int = CSA_LAYOUT.inner_state_max_blocks,
 ) -> pl.Tensor[[PREFILL_TOKENS_DYN, HC_MULT, D], pl.FP32]:
     x_hc.bind_dynamic(0, PREFILL_TOKENS_DYN)
     ori_slot_mapping.bind_dynamic(0, PREFILL_TOKENS_DYN)
@@ -464,33 +444,33 @@ def l3_prefill_layer(
     gamma_ckv: pl.Tensor[[N_RANKS, HEAD_DIM], pl.BF16],
     freqs_cos: pl.Tensor[[N_RANKS, MAX_SEQ_LEN, ROPE_HEAD_DIM], pl.BF16],
     freqs_sin: pl.Tensor[[N_RANKS, MAX_SEQ_LEN, ROPE_HEAD_DIM], pl.BF16],
-    hca_cmp_wkv: pl.Tensor[[N_RANKS, HCA_MAIN_OUT_DIM, D], pl.BF16],
-    hca_cmp_wgate: pl.Tensor[[N_RANKS, HCA_MAIN_OUT_DIM, D], pl.BF16],
-    hca_cmp_ape: pl.Tensor[[N_RANKS, HCA_COMPRESS_RATIO, HCA_MAIN_OUT_DIM], pl.FP32],
+    hca_cmp_wkv: pl.Tensor[[N_RANKS, HCA_LAYOUT.main_out_dim, D], pl.BF16],
+    hca_cmp_wgate: pl.Tensor[[N_RANKS, HCA_LAYOUT.main_out_dim, D], pl.BF16],
+    hca_cmp_ape: pl.Tensor[[N_RANKS, HCA_LAYOUT.compress_ratio, HCA_LAYOUT.main_out_dim], pl.FP32],
     hca_cmp_norm_w: pl.Tensor[[N_RANKS, HEAD_DIM], pl.BF16],
     hca_compress_state: pl.InOut[pl.Tensor[
-        [N_RANKS, PREFILL_HCA_STATE_BLOCKS_DYN, HCA_STATE_BLOCK_SIZE, 2 * HCA_MAIN_OUT_DIM],
+        [N_RANKS, PREFILL_HCA_STATE_BLOCKS_DYN, HCA_LAYOUT.state_block_size, 2 * HCA_LAYOUT.main_out_dim],
         pl.FP32,
     ]],
     hca_compress_state_block_table: pl.Tensor[[N_RANKS, PREFILL_HCA_STATE_TABLE_DYN], pl.INT32],
-    csa_cmp_wkv: pl.Tensor[[N_RANKS, CSA_MAIN_OUT_DIM, D], pl.BF16],
-    csa_cmp_wgate: pl.Tensor[[N_RANKS, CSA_MAIN_OUT_DIM, D], pl.BF16],
-    csa_cmp_ape: pl.Tensor[[N_RANKS, CSA_COMPRESS_RATIO, CSA_MAIN_OUT_DIM], pl.FP32],
+    csa_cmp_wkv: pl.Tensor[[N_RANKS, CSA_LAYOUT.main_out_dim, D], pl.BF16],
+    csa_cmp_wgate: pl.Tensor[[N_RANKS, CSA_LAYOUT.main_out_dim, D], pl.BF16],
+    csa_cmp_ape: pl.Tensor[[N_RANKS, CSA_LAYOUT.compress_ratio, CSA_LAYOUT.main_out_dim], pl.FP32],
     csa_cmp_norm_w: pl.Tensor[[N_RANKS, HEAD_DIM], pl.BF16],
     csa_compress_state: pl.InOut[
-        pl.Tensor[[N_RANKS, PREFILL_CSA_STATE_BLOCKS_DYN, CSA_STATE_BLOCK_SIZE, 2 * CSA_MAIN_OUT_DIM], pl.FP32]
+        pl.Tensor[[N_RANKS, PREFILL_CSA_STATE_BLOCKS_DYN, CSA_LAYOUT.state_block_size, 2 * CSA_LAYOUT.main_out_dim], pl.FP32]
     ],
     csa_compress_state_block_table: pl.Tensor[[N_RANKS, PREFILL_CSA_STATE_TABLE_DYN], pl.INT32],
     csa_hadamard_idx: pl.Tensor[[N_RANKS, IDX_HEAD_DIM, IDX_HEAD_DIM], pl.BF16],
     csa_idx_wq_b: pl.Tensor[[N_RANKS, Q_LORA, IDX_N_HEADS * IDX_HEAD_DIM], pl.INT8],
     csa_idx_wq_b_scale: pl.Tensor[[N_RANKS, IDX_N_HEADS * IDX_HEAD_DIM], pl.FP32],
     csa_weights_proj: pl.Tensor[[N_RANKS, D, IDX_N_HEADS], pl.BF16],
-    csa_inner_wkv: pl.Tensor[[N_RANKS, INNER_OUT_DIM, D], pl.BF16],
-    csa_inner_wgate: pl.Tensor[[N_RANKS, INNER_OUT_DIM, D], pl.BF16],
-    csa_inner_ape: pl.Tensor[[N_RANKS, CSA_COMPRESS_RATIO, INNER_OUT_DIM], pl.FP32],
+    csa_inner_wkv: pl.Tensor[[N_RANKS, CSA_LAYOUT.inner_out_dim, D], pl.BF16],
+    csa_inner_wgate: pl.Tensor[[N_RANKS, CSA_LAYOUT.inner_out_dim, D], pl.BF16],
+    csa_inner_ape: pl.Tensor[[N_RANKS, CSA_LAYOUT.compress_ratio, CSA_LAYOUT.inner_out_dim], pl.FP32],
     csa_inner_norm_w: pl.Tensor[[N_RANKS, IDX_HEAD_DIM], pl.BF16],
     csa_inner_compress_state: pl.InOut[
-        pl.Tensor[[N_RANKS, PREFILL_INNER_STATE_BLOCKS_DYN, INNER_STATE_BLOCK_SIZE, 2 * INNER_OUT_DIM], pl.FP32]
+        pl.Tensor[[N_RANKS, PREFILL_INNER_STATE_BLOCKS_DYN, CSA_LAYOUT.inner_state_block_size, 2 * CSA_LAYOUT.inner_out_dim], pl.FP32]
     ],
     csa_inner_compress_state_block_table: pl.Tensor[[N_RANKS, PREFILL_INNER_STATE_TABLE_DYN], pl.INT32],
     kv_cache: pl.InOut[pl.Tensor[[N_RANKS, PREFILL_ORI_CACHE_BLOCKS_DYN, BLOCK_SIZE, 1, HEAD_DIM], pl.BF16]],
@@ -597,7 +577,7 @@ def l3_prefill_layer(
             layer_id,
             rank,
             TOK_TILE, ORI_TABLE_BLOCKS, CMP_TABLE_BLOCKS, IDX_TABLE_BLOCKS,
-            HCA_STATE_MAX_BLOCKS, CSA_STATE_MAX_BLOCKS, INNER_STATE_MAX_BLOCKS,
+            HCA_LAYOUT.state_max_blocks, CSA_LAYOUT.state_max_blocks, CSA_LAYOUT.inner_state_max_blocks,
             device=rank,
         )
     )
@@ -749,13 +729,13 @@ def _req_block_count(kind, child_name):
     if child_name == "idx_block_table":
         return IDX_TABLE_BLOCKS
     if child_name == "compress_state":
-        return HCA_STATE_BLOCK_NUM if kind == "hca" else CSA_STATE_BLOCK_NUM
+        return HCA_LAYOUT.state_block_num if kind == "hca" else CSA_LAYOUT.state_block_num
     if child_name == "compress_state_block_table":
-        return HCA_STATE_MAX_BLOCKS if kind == "hca" else CSA_STATE_MAX_BLOCKS
+        return HCA_LAYOUT.state_max_blocks if kind == "hca" else CSA_LAYOUT.state_max_blocks
     if child_name == "inner_compress_state":
-        return INNER_STATE_BLOCK_NUM
+        return CSA_LAYOUT.inner_state_block_num
     if child_name == "inner_compress_state_block_table":
-        return INNER_STATE_MAX_BLOCKS
+        return CSA_LAYOUT.inner_state_max_blocks
     raise KeyError(child_name)
 
 

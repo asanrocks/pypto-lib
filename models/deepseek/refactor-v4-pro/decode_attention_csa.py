@@ -118,6 +118,51 @@ ORI_BLOCK_NUM = DECODE_ORI_BLOCK_NUM
 CMP_MAX_BLOCKS = KV_CMP_MAX_BLOCKS
 CMP_BLOCK_NUM = DECODE_CMP_BLOCK_NUM
 
+
+@dataclasses.dataclass(frozen=True)
+class Layout:
+    """The kind's cache/pool geometry, as one object.
+
+    The composition tier (decode_layer, decode_fwd) consumes this
+    instead of importing the module constants individually; the CAPS
+    names above stay bound for this module's own fixtures. The values
+    derive exactly as before -- the object only groups them.
+    """
+    compress_ratio: int
+    main_out_dim: int
+    main_state_dim: int
+    main_state_block_size: int
+    main_state_block_num: int
+    main_state_max_blocks: int
+    inner_out_dim: int
+    inner_state_dim: int
+    inner_state_block_size: int
+    inner_state_block_num: int
+    inner_state_max_blocks: int
+    idx_cache_block_num: int
+    idx_cache_max_blocks: int
+    cmp_block_num: int
+    cmp_max_blocks: int
+
+
+LAYOUT = Layout(
+    compress_ratio=COMPRESS_RATIO,
+    main_out_dim=MAIN_OUT_DIM,
+    main_state_dim=MAIN_STATE_DIM,
+    main_state_block_size=MAIN_STATE_BLOCK_SIZE,
+    main_state_block_num=MAIN_STATE_BLOCK_NUM,
+    main_state_max_blocks=MAIN_STATE_MAX_BLOCKS,
+    inner_out_dim=INNER_OUT_DIM,
+    inner_state_dim=INNER_STATE_DIM,
+    inner_state_block_size=INNER_STATE_BLOCK_SIZE,
+    inner_state_block_num=INNER_STATE_BLOCK_NUM,
+    inner_state_max_blocks=INNER_STATE_MAX_BLOCKS,
+    idx_cache_block_num=IDX_CACHE_BLOCK_NUM,
+    idx_cache_max_blocks=IDX_CACHE_MAX_BLOCKS,
+    cmp_block_num=CMP_BLOCK_NUM,
+    cmp_max_blocks=CMP_MAX_BLOCKS,
+)
+
 # tiling
 CSA_WB_TOKEN_TILE = 8
 

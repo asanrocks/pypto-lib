@@ -126,6 +126,56 @@ CSA_CMP_BLOCK_NUM = CMP_BLOCK_NUM
 assert S == WIN, "packed CSA prefill currently assumes one static window page"
 
 
+@dataclasses.dataclass(frozen=True)
+class Layout:
+    """The kind's cache/pool geometry, as one object.
+
+    The composition tier (prefill_layer, prefill_fwd) consumes this
+    instead of importing the module constants individually; the CAPS
+    names above stay bound for this module's own fixtures and the
+    kernel's defaulted host knobs. The values derive exactly as before
+    -- the object only groups them.
+    """
+    compress_ratio: int
+    main_out_dim: int
+    compress_state_dim: int
+    inner_out_dim: int
+    inner_compress_state_dim: int
+    state_block_num: int
+    state_block_size: int
+    state_max_blocks: int
+    inner_state_block_num: int
+    inner_state_block_size: int
+    inner_state_max_blocks: int
+    idx_block_num: int
+    idx_cache_max_blocks: int
+    ori_block_num: int
+    cmp_block_num: int
+    sparse_ori_max_blocks: int
+    sparse_cmp_max_blocks: int
+
+
+LAYOUT = Layout(
+    compress_ratio=COMPRESS_RATIO,
+    main_out_dim=MAIN_OUT_DIM,
+    compress_state_dim=MAIN_COMPRESS_STATE_DIM,
+    inner_out_dim=INNER_OUT_DIM,
+    inner_compress_state_dim=INNER_COMPRESS_STATE_DIM,
+    state_block_num=CSA_STATE_BLOCK_NUM,
+    state_block_size=CSA_STATE_BLOCK_SIZE,
+    state_max_blocks=CSA_STATE_MAX_BLOCKS,
+    inner_state_block_num=INNER_STATE_BLOCK_NUM,
+    inner_state_block_size=INNER_STATE_BLOCK_SIZE,
+    inner_state_max_blocks=INNER_STATE_MAX_BLOCKS,
+    idx_block_num=PREFILL_IDX_BLOCK_NUM,
+    idx_cache_max_blocks=IDX_CACHE_MAX_BLOCKS,
+    ori_block_num=CSA_ORI_BLOCK_NUM,
+    cmp_block_num=CSA_CMP_BLOCK_NUM,
+    sparse_ori_max_blocks=SPARSE_ORI_MAX_BLOCKS,
+    sparse_cmp_max_blocks=SPARSE_CMP_MAX_BLOCKS,
+)
+
+
 # ---- the kind's per-layer operand contract (the kind view) ----
 #
 # One CSA kind-layer's operand groups, as the composition tier (prefill_steps,

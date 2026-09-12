@@ -15,6 +15,8 @@ Companion files: attention_csa_draft.py (ratio=4)
                  attention_hca_draft.py (ratio=128)."""
 
 
+import dataclasses
+
 import pypto.language as pl
 
 from config import (
@@ -63,6 +65,27 @@ T = B * S
 ORI_MAX_BLOCKS = KV_ORI_MAX_BLOCKS
 ORI_TABLE_MAX_BLOCKS = KV_ORI_TABLE_MAX_BLOCKS
 ORI_BLOCK_NUM = DECODE_ORI_BLOCK_NUM
+
+
+@dataclasses.dataclass(frozen=True)
+class Layout:
+    """The kind's cache/pool geometry, as one object.
+
+    The composition tier (decode_layer, decode_fwd) consumes this
+    instead of importing the module constants individually; the CAPS
+    names above stay bound for this module's own fixtures. The values
+    derive exactly as before -- the object only groups them.
+    """
+    ori_block_num: int
+    ori_max_blocks: int
+    ori_table_max_blocks: int
+
+
+LAYOUT = Layout(
+    ori_block_num=ORI_BLOCK_NUM,
+    ori_max_blocks=ORI_MAX_BLOCKS,
+    ori_table_max_blocks=ORI_TABLE_MAX_BLOCKS,
+)
 
 # tiling
 

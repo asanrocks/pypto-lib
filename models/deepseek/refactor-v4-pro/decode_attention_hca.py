@@ -91,6 +91,37 @@ COMPRESS_STATE_PHYSICAL_BLOCKS = 64
 COMPRESS_STATE_MAX_BLOCKS = (MAX_SEQ_LEN + COMPRESS_STATE_BLOCK_SIZE - 1) // COMPRESS_STATE_BLOCK_SIZE
 COMPRESS_STATE_BLOCK_NUM = COMPRESS_STATE_PHYSICAL_BLOCKS
 COMPRESS_STATE_DIM = 2 * MAIN_OUT_DIM
+
+
+@dataclasses.dataclass(frozen=True)
+class Layout:
+    """The kind's cache/pool geometry, as one object.
+
+    The composition tier (decode_layer, decode_fwd) consumes this
+    instead of importing the module constants individually; the CAPS
+    names above stay bound for this module's own fixtures. The values
+    derive exactly as before -- the object only groups them.
+    """
+    compress_ratio: int
+    main_out_dim: int
+    compress_state_dim: int
+    compress_state_block_size: int
+    compress_state_block_num: int
+    compress_state_max_blocks: int
+    cmp_block_num: int
+    cmp_max_blocks: int
+
+
+LAYOUT = Layout(
+    compress_ratio=COMPRESS_RATIO,
+    main_out_dim=MAIN_OUT_DIM,
+    compress_state_dim=COMPRESS_STATE_DIM,
+    compress_state_block_size=COMPRESS_STATE_BLOCK_SIZE,
+    compress_state_block_num=COMPRESS_STATE_BLOCK_NUM,
+    compress_state_max_blocks=COMPRESS_STATE_MAX_BLOCKS,
+    cmp_block_num=CMP_BLOCK_NUM,
+    cmp_max_blocks=CMP_MAX_BLOCKS,
+)
 COMPRESS_TOPK = MAX_SEQ_LEN // COMPRESS_RATIO   # demo 32; flash/pro 8192 (= 1048576/128); max compressed positions
 SPARSE_IDX_TOPK = IDX_TOPK                 # sparse_attn module's name (static shape contract)
 HCA_TOPK_LIMIT = min(COMPRESS_TOPK, SPARSE_IDX_TOPK)

@@ -93,6 +93,38 @@ START_POS = 0
 HCA_ORI_BLOCK_NUM = PREFILL_ORI_BLOCK_NUM
 HCA_CMP_BLOCK_NUM = SPARSE_CMP_BLOCK_NUM
 
+
+@dataclasses.dataclass(frozen=True)
+class Layout:
+    """The kind's cache/pool geometry, as one object.
+
+    The composition tier (prefill_layer, prefill_fwd) consumes this
+    instead of importing the module constants individually; the CAPS
+    names above stay bound for this module's own fixtures and the
+    kernel's defaulted host knobs. The values derive exactly as before
+    -- the object only groups them.
+    """
+    compress_ratio: int
+    main_out_dim: int
+    compress_state_dim: int
+    state_block_num: int
+    state_block_size: int
+    state_max_blocks: int
+    ori_block_num: int
+    cmp_block_num: int
+
+
+LAYOUT = Layout(
+    compress_ratio=COMPRESS_RATIO,
+    main_out_dim=MAIN_OUT_DIM,
+    compress_state_dim=MAIN_COMPRESS_STATE_DIM,
+    state_block_num=HCA_STATE_BLOCK_NUM,
+    state_block_size=HCA_STATE_BLOCK_SIZE,
+    state_max_blocks=HCA_STATE_MAX_BLOCKS,
+    ori_block_num=HCA_ORI_BLOCK_NUM,
+    cmp_block_num=HCA_CMP_BLOCK_NUM,
+)
+
 assert S == COMPRESS_RATIO, "first prefill HCA bring-up targets one ratio-128 prompt chunk"
 assert WIN == BLOCK_SIZE, "prefill HCA currently assumes one window page per batch"
 assert SPARSE_ORI_MAX_BLOCKS * BLOCK_SIZE >= S, "prefill HCA ori cache pool is too small"
