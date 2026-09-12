@@ -27,6 +27,30 @@ verifier's constraints, several of which no longer bind):
   any same-shaped model shares the vocabulary. Also hosts the `Staging`
   policy dataclass (caller-tweakable staging capacity — see the capacity
   rule below).
+- **`geometry.py`** — the model's EP-invariant geometry, derived from the
+  config once (``D = M.hidden_size`` and friends previously appeared in
+  30+ modules as host-side instantiation boilerplate). Block modules
+  import the names they consume — which re-binds them in the module
+  namespace, so cross-module consumers bind unchanged. Scope is
+  deliberate, both directions: EP-invariant fields only (the
+  expert-count family `moe`/`gate`/`expert_*` stays config-direct —
+  `moe`'s import-time EP shrink is a load-bearing order), and model
+  geometry only (phase extents `B`/`S`/`T` and kind-specific facts stay
+  in the owning block module).
+- **`quant.py`** — the shared INT8 activation-quantization vocabulary
+  (the amax/scale half and the cast-ladder half), each atom an expansion
+  with a jit-inline shim. It also fixes the shared-block idiom the
+  corpus's extracted atoms follow — splice sharp edges included (read
+  its module docstring before writing a new atom).
+- **`compressor.py`** — the ratio-4 KV compressor's shared leading stages
+  (kv/score projection grid, the per-token state scatter, the prefill
+  write-map), split out of the main/indexer compressor pair.
+- **`sparse_merge.py`** — the sparse-attention shared tail: `sparse_merge`
+  (online-softmax block-stats merge, sink norm, fused inverse RoPE, the
+  `o_packed` pack — returns the `merge_norm` TaskId) and `sparse_oproj`
+  (the back-to-back grouped INT8 output projection with its per-group
+  dep chain and swept tiling policy). The attention kinds own only their
+  gather, their rope-table build, and their qk/quant feeding form.
 - **`schedule.py`** — the model's layer schedule in one place: the layer
   counts derived from `MODEL_CONFIG.compress_ratios`, the
   compress-ratio→attention-kind lookup, layer-id validation, and the MTP
