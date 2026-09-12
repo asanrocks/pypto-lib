@@ -21,7 +21,7 @@ only the knobs' defaults and the test wrapper's fixture shapes."""
 
 import pypto.language as pl
 from quant import int8_quant_ladder_shim, int8_row_scales_shim
-from compressor import compressor_scatter_shim, kv_score_proj_shim, online_softmax_fold_shim
+from compressor import compressor_scatter_shim, kv_score_proj_shim, online_softmax_fold_shim, rmsnorm_rope_tail_shim
 
 from packs import CmpState, CmpWeights
 
@@ -115,7 +115,6 @@ def indexer_compressor(
     out_dim = 2 * head_dim
     state_dim = 2 * out_dim
     nope_dim = head_dim - rope_head_dim
-    head_dim_inv = 1.0 / head_dim
     compress_ratio = 4
     # tiling policy (the block's own scheduling decision)
     k_tile = 512
@@ -213,50 +212,11 @@ def indexer_compressor(
         sin_b = pl.full([rms_pad_tile, rope_head_dim // 2], dtype=pl.FP32, value=0.0)
         cos_b[0:b, 0 : rope_head_dim // 2] = cos[0:b, 0 : rope_head_dim // 2]
         sin_b[0:b, 0 : rope_head_dim // 2] = sin[0:b, 0 : rope_head_dim // 2]
-        partial_sq = pl.full([1, rms_pad_tile], dtype=pl.FP32, value=0.0)
-        for k0 in pl.range(0, head_dim, head_tile):
-            kv_rms_chunk = pooled_kv[0 : rms_pad_tile, k0 : k0 + head_tile]
-            kv_rms_sq = pl.mul(kv_rms_chunk, kv_rms_chunk)
-            kv_rms_rowsum = pl.reshape(pl.row_sum(kv_rms_sq), [1, rms_pad_tile])
-            partial_sq = pl.add(partial_sq, kv_rms_rowsum)
-
-        variance = pl.reshape(pl.add(pl.mul(partial_sq, head_dim_inv), eps), [rms_pad_tile, 1])
-        inv_rms = pl.recip(pl.sqrt(variance))
-        for k0 in pl.range(0, nope_dim, head_tile):
-            kv_norm_chunk = pooled_kv[0 : rms_pad_tile, k0 : k0 + head_tile]
-            gamma = pl.cast(norm_w_2d[:, k0 : k0 + head_tile], pl.FP32)
-            normed_chunk = pl.col_expand_mul(pl.row_expand_mul(kv_norm_chunk, inv_rms), gamma)
-            normed_kv[0 : rms_pad_tile, k0 : k0 + head_tile] = pl.cast(
-                normed_chunk,
-                target_type=pl.BF16,
-                mode="rint",
-            )
-
-        kv_rope_norm = pooled_kv[0 : rms_pad_tile, nope_dim : head_dim]
-        gamma_rope = pl.cast(norm_w_2d[:, nope_dim : head_dim], pl.FP32)
-        # A3 interleaved swap-gather (same form as kv_rms_norm_rope in qkv_proj_rope),
-        # replacing the de-interleave gather + rotate + re-interleave scatter. gamma+inv_rms
-        # are folded into rope_normed BEFORE the swap, so the swapped lane n[j^1] correctly
-        # carries gamma[j^1]; inv_rms is per-row so it commutes. swap_idx (j^1), sign
-        # ([-1,+1,...]) and dup_idx (j>>1) are built IN-KERNEL from pl.arange; cos_il/sin_il
-        # are dup-gathered from the per-batch cos/sin rows. normed_kv is BF16 -> cast on write.
-        #   out[j] = n[j]*cos_il[j] + n[j^1]*sign[j]*sin_il[j]
-        rope_normed = pl.col_expand_mul(pl.row_expand_mul(kv_rope_norm, inv_rms), gamma_rope)
-        rope_ones = pl.full([rms_pad_tile, rope_head_dim], dtype=pl.FP32, value=1.0)
-        rope_col = pl.col_expand_mul(rope_ones, pl.cast(pl.arange(0, [1, rope_head_dim], dtype=pl.INT32), target_type=pl.FP32))
-        rope_dup_f = pl.cast(pl.cast(pl.mul(rope_col, 0.5), target_type=pl.INT32, mode="trunc"), target_type=pl.FP32)
-        rope_dup_idx = pl.cast(rope_dup_f, target_type=pl.INT32)                                       # j>>1
-        rope_lane = pl.sub(rope_col, pl.mul(rope_dup_f, 2.0))                                          # j%2
-        rope_swap_idx = pl.cast(pl.sub(pl.add(rope_col, 1.0), pl.mul(rope_lane, 2.0)), target_type=pl.INT32)  # j^1
-        rope_sign = pl.sub(pl.mul(rope_lane, 2.0), 1.0)                                                # [-1,+1,...]
-        cos_il = pl.gather(cos_b, dim=-1, index=rope_dup_idx)
-        sin_il = pl.gather(sin_b, dim=-1, index=rope_dup_idx)
-        swapped = pl.gather(rope_normed, dim=-1, index=rope_swap_idx)
-        rope_rot = pl.add(pl.mul(rope_normed, cos_il), pl.mul(pl.mul(swapped, rope_sign), sin_il))
-        normed_kv[0 : rms_pad_tile, nope_dim : head_dim] = pl.cast(
-            rope_rot,
-            target_type=pl.BF16,
-            mode="rint",
+        # the shared rms+rope tail (normed_kv is BF16 here -> rint cast on write)
+        rmsnorm_rope_tail_shim(
+            pooled_kv, norm_w_2d, cos_b, sin_b, normed_kv,
+            0, rms_pad_tile, head_dim, nope_dim, rope_head_dim, head_tile,
+            eps, True,
         )
 
     kv_final = pl.create_tensor([rms_pad_rows, head_dim], dtype=pl.FP32)

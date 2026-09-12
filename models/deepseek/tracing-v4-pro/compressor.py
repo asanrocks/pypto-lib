@@ -21,12 +21,20 @@ facade annotations on the shims (packs cannot cross a jit-call boundary;
 the weight tensors pass individually), host knobs unannotated, and every
 call as a plain top-level assignment / bare expression statement (the
 splice contract — see quant.py's sharp-edges note).
+
 The online-softmax fold — the (mi, li, oi) accumulator step every
 compressor's pool runs per window slot — is shared here as a pure value
 atom (``online_softmax_fold``). What stays at each site is everything
 layout- or scheduling-bearing: the window arithmetic, the state reads
 that produce each slot's score/kv operands, and the buffer/variable
 write-backs the fold's result feeds.
+
+The RMSNorm + interleaved-RoPE tail — run by every ratio-4 compressor
+over its pooled rows (decode main, decode indexer, and the prefill
+atom's per-block body) — is shared as ``rmsnorm_rope_tail``. The site
+keeps the region/scope, the cos_b/sin_b fill (its addressing is
+kind-specific: per-batch rows at decode, write-map gathers at prefill),
+and everything after the tail (cache write, hadamard, encoders).
 """
 
 import pypto.language as pl
@@ -301,7 +309,6 @@ def prefill_rmsnorm_rope(
     pl.arange; cos_il/sin_il dup-gather the half-width cos_b/sin_b.
     out[j] = n[j]*cos_il[j] + n[j^1]*sign[j]*sin_il[j].
     """
-    head_dim_inv = 1.0 / head_dim
     norm_w_2d = pl.reshape(norm_w, [1, head_dim])
     for final_block in pl.spmd(max_cmp_writes // packed_rms_tile, name_hint="prefill_c4_rmsnorm_rope"):
         final_base = final_block * packed_rms_tile
@@ -322,43 +329,12 @@ def prefill_rmsnorm_rope(
                     target_type=pl.FP32,
                 )
 
-        partial_sq = pl.full([1, packed_rms_tile], dtype=pl.FP32, value=0.0)
-        for k0 in pl.range(0, head_dim, head_tile):
-            kv_rms_chunk = pooled_kv[final_base : final_base + packed_rms_tile, k0 : k0 + head_tile]
-            kv_rms_sq = pl.mul(kv_rms_chunk, kv_rms_chunk)
-            partial_sq = pl.add(partial_sq, pl.reshape(pl.row_sum(kv_rms_sq), [1, packed_rms_tile]))
-        variance = pl.reshape(pl.add(pl.mul(partial_sq, head_dim_inv), eps), [packed_rms_tile, 1])
-        inv_rms = pl.recip(pl.sqrt(variance))
-        for k0 in pl.range(0, nope_dim, head_tile):
-            kv_norm_chunk = pooled_kv[final_base : final_base + packed_rms_tile, k0 : k0 + head_tile]
-            gamma = pl.cast(norm_w_2d[:, k0 : k0 + head_tile], pl.FP32)
-            normed_chunk = pl.col_expand_mul(pl.row_expand_mul(kv_norm_chunk, inv_rms), gamma)
-            if bf16_out:
-                normed_kv[final_base : final_base + packed_rms_tile, k0 : k0 + head_tile] = pl.cast(
-                    normed_chunk, target_type=pl.BF16, mode="rint"
-                )
-            else:
-                normed_kv[final_base : final_base + packed_rms_tile, k0 : k0 + head_tile] = normed_chunk
-        kv_rope_norm = pooled_kv[final_base : final_base + packed_rms_tile, nope_dim : head_dim]
-        gamma_rope = pl.cast(norm_w_2d[:, nope_dim : head_dim], pl.FP32)
-        rope_normed = pl.col_expand_mul(pl.row_expand_mul(kv_rope_norm, inv_rms), gamma_rope)
-        rope_ones = pl.full([packed_rms_tile, rope_head_dim], dtype=pl.FP32, value=1.0)
-        rope_col = pl.col_expand_mul(rope_ones, pl.cast(pl.arange(0, [1, rope_head_dim], dtype=pl.INT32), target_type=pl.FP32))
-        rope_dup_f = pl.cast(pl.cast(pl.mul(rope_col, 0.5), target_type=pl.INT32, mode="trunc"), target_type=pl.FP32)
-        rope_dup_idx = pl.cast(rope_dup_f, target_type=pl.INT32)                                       # j>>1
-        rope_lane = pl.sub(rope_col, pl.mul(rope_dup_f, 2.0))                                          # j%2
-        rope_swap_idx = pl.cast(pl.sub(pl.add(rope_col, 1.0), pl.mul(rope_lane, 2.0)), target_type=pl.INT32)  # j^1
-        rope_sign = pl.sub(pl.mul(rope_lane, 2.0), 1.0)                                                # [-1,+1,...]
-        cos_il = pl.gather(cos_b, dim=-1, index=rope_dup_idx)
-        sin_il = pl.gather(sin_b, dim=-1, index=rope_dup_idx)
-        swapped = pl.gather(rope_normed, dim=-1, index=rope_swap_idx)
-        rope_rot = pl.add(pl.mul(rope_normed, cos_il), pl.mul(pl.mul(swapped, rope_sign), sin_il))
-        if bf16_out:
-            normed_kv[final_base : final_base + packed_rms_tile, nope_dim : head_dim] = pl.cast(
-                rope_rot, target_type=pl.BF16, mode="rint"
-            )
-        else:
-            normed_kv[final_base : final_base + packed_rms_tile, nope_dim : head_dim] = rope_rot
+        # the shared rms+rope tail, block-windowed at the staged spmd base
+        rmsnorm_rope_tail_block_shim(
+            pooled_kv, norm_w_2d, cos_b, sin_b, normed_kv,
+            final_base, packed_rms_tile, head_dim, nope_dim, rope_head_dim,
+            head_tile, eps, bf16_out,
+        )
 
 
 @pl.jit.inline
@@ -386,4 +362,147 @@ def prefill_rmsnorm_rope_shim(
         pooled_kv, norm_w, freqs_cos, freqs_sin, write_dst_map, write_pos_map, normed_kv,
         max_cmp_writes, packed_rms_tile, head_dim, rope_head_dim, nope_dim, head_tile,
         compress_ratio, eps, bf16_out,
+    )
+
+@pl.expand
+def rmsnorm_rope_tail(
+    pooled_kv,
+    norm_w_2d,
+    cos_b,
+    sin_b,
+    normed_kv,
+    base_row,
+    rows,
+    head_dim,
+    nope_dim,
+    rope_head_dim,
+    head_tile,
+    eps,
+    bf16_out,
+):
+    """RMSNorm the pooled rows + apply interleaved RoPE, one packed block.
+
+    Contract: ``pooled_kv`` is the ``[t, head_dim]`` FP32 pool rows;
+    ``norm_w_2d`` the pre-reshaped ``[1, head_dim]`` gamma (built OUTSIDE
+    the caller's region — a reshape inside the region materializes a tile
+    and the gamma cast's tile subview then fails ptoas shape checks);
+    ``cos_b``/``sin_b`` the caller's
+    ``[rows, rope_head_dim // 2]`` FP32 rotation tables (pre-filled — the
+    addressing is kind-specific and stays at the site); ``normed_kv`` the
+    ``[t, head_dim]`` output, written through rows ``[base_row,
+    base_row + rows)`` — FP32 direct, or BF16 through the rint cast when
+    ``bf16_out``. ``base_row`` is a host int at the decode sites (the
+    single packed block) and a staged index at prefill (the spmd block
+    base); ``rows`` and the tiling knobs are host ints, ``eps`` a host
+    float.
+
+    The RoPE is the A3 interleaved swap-gather: single data gather + sign
+    trick instead of the de-interleave gather + rotate + re-interleave
+    scatter. gamma+inv_rms are folded into rope_normed BEFORE the swap, so
+    the swapped lane n[j^1] correctly carries gamma[j^1]; inv_rms is
+    per-row so it commutes. swap_idx (j^1), sign ([-1,+1,...]) and dup_idx
+    (j>>1) are built in-kernel from pl.arange; cos_il/sin_il dup-gather
+    the half-width cos_b/sin_b:
+    ``out[j] = n[j]*cos_il[j] + n[j^1]*sign[j]*sin_il[j]``.
+    """
+    head_dim_inv = 1.0 / head_dim
+    partial_sq = pl.full([1, rows], dtype=pl.FP32, value=0.0)
+    for k0 in pl.range(0, head_dim, head_tile):
+        kv_rms_chunk = pooled_kv[base_row : base_row + rows, k0 : k0 + head_tile]
+        kv_rms_sq = pl.mul(kv_rms_chunk, kv_rms_chunk)
+        kv_rms_rowsum = pl.reshape(pl.row_sum(kv_rms_sq), [1, rows])
+        partial_sq = pl.add(partial_sq, kv_rms_rowsum)
+
+    variance = pl.reshape(pl.add(pl.mul(partial_sq, head_dim_inv), eps), [rows, 1])
+    inv_rms = pl.recip(pl.sqrt(variance))
+    for k0 in pl.range(0, nope_dim, head_tile):
+        kv_norm_chunk = pooled_kv[base_row : base_row + rows, k0 : k0 + head_tile]
+        gamma = pl.cast(norm_w_2d[:, k0 : k0 + head_tile], pl.FP32)
+        normed_chunk = pl.col_expand_mul(pl.row_expand_mul(kv_norm_chunk, inv_rms), gamma)
+        if bf16_out:
+            normed_kv[base_row : base_row + rows, k0 : k0 + head_tile] = pl.cast(
+                normed_chunk,
+                target_type=pl.BF16,
+                mode="rint",
+            )
+        else:
+            normed_kv[base_row : base_row + rows, k0 : k0 + head_tile] = normed_chunk
+
+    kv_rope_norm = pooled_kv[base_row : base_row + rows, nope_dim : head_dim]
+    gamma_rope = pl.cast(norm_w_2d[:, nope_dim : head_dim], pl.FP32)
+    rope_normed = pl.col_expand_mul(pl.row_expand_mul(kv_rope_norm, inv_rms), gamma_rope)
+    rope_ones = pl.full([rows, rope_head_dim], dtype=pl.FP32, value=1.0)
+    rope_col = pl.col_expand_mul(rope_ones, pl.cast(pl.arange(0, [1, rope_head_dim], dtype=pl.INT32), target_type=pl.FP32))
+    rope_dup_f = pl.cast(pl.cast(pl.mul(rope_col, 0.5), target_type=pl.INT32, mode="trunc"), target_type=pl.FP32)
+    rope_dup_idx = pl.cast(rope_dup_f, target_type=pl.INT32)                                       # j>>1
+    rope_lane = pl.sub(rope_col, pl.mul(rope_dup_f, 2.0))                                          # j%2
+    rope_swap_idx = pl.cast(pl.sub(pl.add(rope_col, 1.0), pl.mul(rope_lane, 2.0)), target_type=pl.INT32)  # j^1
+    rope_sign = pl.sub(pl.mul(rope_lane, 2.0), 1.0)                                                # [-1,+1,...]
+    cos_il = pl.gather(cos_b, dim=-1, index=rope_dup_idx)
+    sin_il = pl.gather(sin_b, dim=-1, index=rope_dup_idx)
+    swapped = pl.gather(rope_normed, dim=-1, index=rope_swap_idx)
+    rope_rot = pl.add(pl.mul(rope_normed, cos_il), pl.mul(pl.mul(swapped, rope_sign), sin_il))
+    if bf16_out:
+        normed_kv[base_row : base_row + rows, nope_dim : head_dim] = pl.cast(
+            rope_rot,
+            target_type=pl.BF16,
+            mode="rint",
+        )
+    else:
+        normed_kv[base_row : base_row + rows, nope_dim : head_dim] = rope_rot
+
+
+@pl.jit.inline
+def rmsnorm_rope_tail_shim(
+    pooled_kv: pl.Tensor,
+    norm_w_2d: pl.Tensor,
+    cos_b: pl.Tensor,
+    sin_b: pl.Tensor,
+    normed_kv: pl.Tensor,
+    base_row,
+    rows,
+    head_dim,
+    nope_dim,
+    rope_head_dim,
+    head_tile,
+    eps,
+    bf16_out,
+):
+    """The jit-inline ABI hop over ``rmsnorm_rope_tail`` (see
+    ``quant.int8_row_scales_shim``) — the single-block decode ABI:
+    ``base_row`` is a host int (the packed block's base row, baked at
+    trace time so the block addressing folds into constants). The prefill
+    block-windowed ABI is ``rmsnorm_rope_tail_block_shim``; the expansion
+    itself binds ``base_row`` either way (annotations play no role in
+    expansion)."""
+    return rmsnorm_rope_tail(
+        pooled_kv, norm_w_2d, cos_b, sin_b, normed_kv,
+        base_row, rows, head_dim, nope_dim, rope_head_dim, head_tile,
+        eps, bf16_out,
+    )
+
+
+@pl.jit.inline
+def rmsnorm_rope_tail_block_shim(
+    pooled_kv: pl.Tensor,
+    norm_w_2d: pl.Tensor,
+    cos_b: pl.Tensor,
+    sin_b: pl.Tensor,
+    normed_kv: pl.Tensor,
+    base_row: pl.Scalar[pl.INDEX],
+    rows,
+    head_dim,
+    nope_dim,
+    rope_head_dim,
+    head_tile,
+    eps,
+    bf16_out,
+):
+    """The jit-inline ABI hop over ``rmsnorm_rope_tail`` — the prefill
+    block-windowed ABI: ``base_row`` is the staged spmd block base (a
+    runtime INDEX parameter, not a baked constant)."""
+    return rmsnorm_rope_tail(
+        pooled_kv, norm_w_2d, cos_b, sin_b, normed_kv,
+        base_row, rows, head_dim, nope_dim, rope_head_dim, head_tile,
+        eps, bf16_out,
     )
